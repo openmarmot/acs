@@ -50,12 +50,21 @@ function pick<T>(rng: () => number, values: readonly T[]): T {
   return values[index]!;
 }
 
-/** Map a server class onto a hull. Unknown classes stay stable for that name. */
+const warnedClasses = new Set<string>();
+
+/**
+ * Map a server class onto a hull. An unknown class still gets a real hull
+ * (stable for that name) and warns once, instead of a placeholder square.
+ */
 export function roleForClass(shipClass: string | undefined): ShipRole {
   const key = (shipClass ?? "").trim().toLowerCase();
   if (key === "tanker") return "tanker";
   if (key === "tug" || key === "miner" || key === "utility") return "utility";
   if (key === "hauler" || key === "freighter" || key === "") return "freighter";
+  if (!warnedClasses.has(key)) {
+    warnedClasses.add(key);
+    console.warn(`Unknown ship class "${shipClass}". Drawing a generated hull instead of a placeholder.`);
+  }
   const roles: readonly ShipRole[] = ["freighter", "tanker", "utility"];
   return roles[hashString(key) % roles.length]!;
 }

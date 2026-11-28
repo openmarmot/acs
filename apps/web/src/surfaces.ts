@@ -84,6 +84,31 @@ function tintFor(id: string): number {
   return 0xffffff;
 }
 
+function warnMissingTexture(url: string): void {
+  console.warn(`Texture failed to load (${url}). Using a generated fallback instead of an untextured surface.`);
+}
+
+/** Soft annulus used when saturn_ring.png cannot be loaded. */
+function ringFallbackTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 32;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("canvas 2d unavailable");
+  const grd = ctx.createLinearGradient(0, 0, 512, 0);
+  grd.addColorStop(0, "rgba(170, 160, 140, 0)");
+  grd.addColorStop(0.18, "rgba(206, 192, 164, 0.9)");
+  grd.addColorStop(0.62, "rgba(140, 128, 110, 0.45)");
+  grd.addColorStop(0.84, "rgba(168, 154, 128, 0.75)");
+  grd.addColorStop(1, "rgba(90, 82, 70, 0)");
+  ctx.fillStyle = grd;
+  ctx.fillRect(0, 0, 512, 32);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 function prepareTexture(texture: THREE.Texture, renderer: THREE.WebGLRenderer, colorSpace: THREE.ColorSpace): void {
   texture.colorSpace = colorSpace;
   texture.wrapS = THREE.RepeatWrapping;
@@ -255,6 +280,7 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
         undefined,
         () => {
           if (node.disposed) return;
+          warnMissingTexture(`/textures/${file}`);
           applyMap(node, proceduralTexture(body.id), renderer);
         },
       );
@@ -292,6 +318,10 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
           cloudMat.opacity = 0.88;
           cloudMat.needsUpdate = true;
         },
+        undefined,
+        () => {
+          console.warn("Texture failed to load (/textures/earth_clouds.jpg). Clouds stay hidden instead of an untextured shell.");
+        },
       );
     }
 
@@ -313,7 +343,7 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
       rings.renderOrder = 2;
       pivot.add(rings);
       node.rings = rings;
-      loader.load("/textures/saturn_ring.png", (texture) => {
+      const applyRing = (texture: THREE.Texture) => {
         if (node.disposed) {
           texture.dispose();
           return;
@@ -323,7 +353,17 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
         const ringMat = rings.material as THREE.MeshStandardMaterial;
         ringMat.map = texture;
         ringMat.needsUpdate = true;
-      });
+      };
+      loader.load(
+        "/textures/saturn_ring.png",
+        applyRing,
+        undefined,
+        () => {
+          if (node.disposed) return;
+          warnMissingTexture("/textures/saturn_ring.png");
+          applyRing(ringFallbackTexture());
+        },
+      );
     }
 
     if (body.id === "sun") {
@@ -331,7 +371,9 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
       canvas.width = 256;
       canvas.height = 256;
       const ctx = canvas.getContext("2d");
-      if (ctx) {
+      if (!ctx) {
+        console.warn("Could not draw the solar halo. Skipping it so an untextured sprite is not added to the Sun.");
+      } else {
         const grd = ctx.createRadialGradient(128, 128, 20, 128, 128, 128);
         grd.addColorStop(0, "rgba(255, 246, 224, 0.42)");
         grd.addColorStop(0.62, "rgba(255, 214, 150, 0.2)");
@@ -339,26 +381,26 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
         grd.addColorStop(1, "rgba(255, 150, 40, 0)");
         ctx.fillStyle = grd;
         ctx.fillRect(0, 0, 256, 256);
+        const glowTex = new THREE.CanvasTexture(canvas);
+        glowTex.colorSpace = THREE.SRGBColorSpace;
+        const glow = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: glowTex,
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            toneMapped: false,
+            opacity: 0.95,
+          }),
+        );
+        // Sprite height is 2.45 local units. The mesh scale is the solar radius,
+        // so the halo ends about 1.22 radii out and stays clear of Mercury.
+        glow.scale.set(2.45, 2.45, 1);
+        glow.raycast = () => undefined;
+        glow.renderOrder = 1;
+        mesh.add(glow);
+        node.glow = glow;
       }
-      const glowTex = new THREE.CanvasTexture(canvas);
-      glowTex.colorSpace = THREE.SRGBColorSpace;
-      const glow = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: glowTex,
-          transparent: true,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-          toneMapped: false,
-          opacity: 0.95,
-        }),
-      );
-      // Sprite height is 2.45 local units. The mesh scale is the solar radius,
-      // so the halo ends about 1.22 radii out and stays clear of Mercury.
-      glow.scale.set(2.45, 2.45, 1);
-      glow.raycast = () => undefined;
-      glow.renderOrder = 1;
-      mesh.add(glow);
-      node.glow = glow;
     }
 
     nodes.push(node);

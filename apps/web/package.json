@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc -p tsconfig.json --noEmit && vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --experimental-strip-types --test test/shipShape.test.ts",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
     "preview": "vite preview --host 127.0.0.1 --port 5173"
   },
   "dependencies": {

@@ -31,6 +31,25 @@ test("class selects the role, and an unknown class stays put", () => {
   assert.ok(tanker.tankCount >= 4 && tanker.tankCount <= 7);
 });
 
+test("an unknown ship class warns once and still builds a real hull", () => {
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    const role = roleForClass("skiff-not-a-class");
+    assert.ok(role === "freighter" || role === "tanker" || role === "utility");
+    assert.equal(hullParams("ship_skiff", "skiff-not-a-class").role, role);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0] ?? "", /skiff-not-a-class/);
+    roleForClass("skiff-not-a-class");
+    assert.equal(warnings.length, 1);
+  } finally {
+    console.warn = original;
+  }
+});
+
 test("ships of one class are not all the same shape", () => {
   const seen = new Set<string>();
   for (let i = 0; i < 48; i++) seen.add(variantKey(hullParams(`ship_${i}`, "hauler")));
