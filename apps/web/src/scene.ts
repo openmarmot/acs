@@ -14,6 +14,7 @@ import {
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { ShipField } from "./shipField";
+import { CAMERA_MAX_DISTANCE, createStarfield, disposeStarfield } from "./stars";
 import { createBodies, disposeBodies, setRingRadii, spinBody, type BodyNode } from "./surfaces";
 
 export type Focus = ViewFocus;
@@ -90,23 +91,14 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   controls.enableDamping = true;
   controls.target.set(0, 0, 0);
   controls.minDistance = 0.35;
-  controls.maxDistance = 6000;
+  controls.maxDistance = CAMERA_MAX_DISTANCE;
 
   scene.add(new THREE.AmbientLight(0xc5ced8, 0.11));
   scene.add(new THREE.HemisphereLight(0x1a2433, 0x07080c, 0.03));
   const sunLight = new THREE.PointLight(0xfff4e0, 9, 0, 0);
   scene.add(sunLight);
 
-  const stars = new THREE.Points(
-    new THREE.BufferGeometry().setAttribute(
-      "position",
-      new THREE.BufferAttribute(
-        Float32Array.from({ length: 1200 * 3 }, () => (Math.random() - 0.5) * 1400),
-        3,
-      ),
-    ),
-    new THREE.PointsMaterial({ color: 0x9aa6b8, size: 0.6, sizeAttenuation: true }),
-  );
+  const stars = createStarfield();
   scene.add(stars);
 
   const nodes = createBodies(renderer);
@@ -406,6 +398,7 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     shipField.dispose();
     scene.remove(shipField.root);
     disposeBodies(nodes);
+    disposeStarfield(stars);
     renderer.dispose();
   };
 }
