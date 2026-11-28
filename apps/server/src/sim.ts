@@ -153,6 +153,60 @@ export interface FlightPlan {
   propellantPerTonneDry: number;
 }
 
+interface ObserverFlight {
+  fromBodyId: string;
+  toBodyId: string;
+  departAt: number;
+  arriveAt: number;
+  departIso: string;
+  arriveIso: string;
+}
+
+interface ObserverShip {
+  id: string;
+  name: string;
+  class: string;
+  ownerId: string;
+  ownerName: string;
+  state: string;
+  status: "orbiting" | "departing" | "in_transit";
+  bodyId: string;
+  tank: number;
+  tankCapacity: number;
+  cargo: Record<string, number>;
+  askPrice: number | null;
+  flight: ObserverFlight | null;
+}
+
+interface CorpLocation {
+  key: string;
+  kind: "body" | "in_transit";
+  bodyId: string | null;
+  name: string;
+  facilities: Array<{ id: string; name: string; kind: string; condition: number; active: boolean; askPrice: number | null }>;
+  warehouses: Array<{
+    id: string;
+    name: string;
+    capacity: number;
+    listedTons: number;
+    listedRate: number | null;
+    askPrice: number | null;
+    inventory: Record<string, number>;
+  }>;
+  bays: Array<{
+    id: string;
+    warehouseId: string;
+    warehouseName: string;
+    landlordName: string;
+    tons: number;
+    rate: number;
+    unpaid: number;
+    inventory: Record<string, number>;
+  }>;
+  ships: ObserverShip[];
+  inventory: Record<string, number>;
+}
+
 type Listener = () => void;
 
 export class Simulation {
@@ -1124,7 +1178,18 @@ export class Simulation {
       run(this.db, "UPDATE warehouses SET owner_corp_id = ?, ask_price = NULL WHERE id = ?", corpId, assetId);
       run(this.db, "UPDATE containers SET owner_corp_id = ? WHERE warehouse_id = ? AND kind = 'warehouse_owner'", corpId, assetId);
     }
-    this.log("asset_sale", `${buyer.name} bought ${label} from ${seller.name} for ${price} cr.`, { public: true, payload: { assetType, assetId, price } });
+    const sale = `${buyer.name} bought ${label} from ${seller.name} for ${price} cr.`;
+    this.log("asset_sale", sale, { public: true, payload: { assetType, assetId, price } });
+    this.log("asset_sale", `${buyer.name} bought ${assetType} ${label} from ${seller.name} for ${price} cr.`, {
+      corpId: buyer.id,
+      public: false,
+      payload: { assetType, assetId, price, role: "buyer" },
+    });
+    this.log("asset_sale", `${seller.name} sold ${assetType} ${label} to ${buyer.name} for ${price} cr.`, {
+      corpId: seller.id,
+      public: false,
+      payload: { assetType, assetId, price, role: "seller" },
+    });
     return { price, fee };
   }
 
@@ -1430,6 +1495,7 @@ export class Simulation {
       this.simTime,
     );
     this.log("offer", `${corp.name} sent you an offer at ${bodyId}.`, { corpId: to.id, public: false, payload: { id } });
+    this.log("offer", `${corp.name} sent ${to.name} an offer at ${bodyId}.`, { corpId, public: false, payload: { id } });
     return { id };
   }
 
@@ -1496,6 +1562,11 @@ export class Simulation {
     run(this.db, "UPDATE offers SET status = 'accepted' WHERE id = ?", offer.id);
     this.log("deal", `Offer ${offer.id} settled at ${offer.body_id}.`, { public: true, payload: { offerId: offer.id, bodyId: offer.body_id } });
     this.log("deal", `Your offer to ${accepter.name} was accepted.`, { corpId: from.id, public: false });
+    this.log("deal", `${accepter.name} accepted ${from.name}'s offer at ${offer.body_id}.`, {
+      corpId,
+      public: false,
+      payload: { offerId: offer.id },
+    });
   }
 
   rejectOffer(corpId: string, offerId: string): void {
@@ -1840,10 +1911,74 @@ export class Simulation {
 
   profile(corpId: string): unknown {
     const corp = this.requireCorp(corpId);
-    const row = this.leaderboard().find((c) => (c as { id: string }).id === corp.id) as Record<string, unknown>;
-    const ships = all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ?", corp.id).map((s) => this.shipView(s));
+    const row = this.leaderboard().find((c) => (c as { id: string }).id === corp.id) as
+      | {
+          id: string;
+          name: string;
+          credits: number;
+          population: number;
+          ships: number;
+          facilities: number;
+          legacy: boolean;
+          lastActiveMs: number | null;
+        }
+      | undefined;
+    if (!row) throw new ApiError(404, "not_found", `No corporation ${corp.id}.`);
+    const ships = all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ?", corp.id);
     const facilities = all<Facility>(this.db, "SELECT id, name, kind, body_id, condition, ask_price FROM facilities WHERE owner_corp_id = ?", corp.id);
-    return { ...row, ships, facilities };
+    return {
+      ...row,
+      shipCount: row.ships,
+      facilityCount: row.facilities,
+      ships: ships.map((s) => this.shipView(s)),
+      facilities,
+      locations: this.locationsFor(corp.id, ships),
+    };
+  }
+
+  /** Public ship list. No tokens, no trajectory samples. */
+  shipList(): { ships: ObserverShip[] } {
+    const ships = all<Ship>(this.db, "SELECT * FROM ships").map((ship) => this.observerShip(ship));
+    ships.sort((a, b) => a.ownerName.localeCompare(b.ownerName) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    return { ships };
+  }
+
+  /**
+   * Corporation actions, newest first. Daily shortage notes stay on the
+   * authenticated feed; this list is the trades, flights, sales, and builds.
+   */
+  corpEvents(corpId: string, limit: number): Array<{ id: number; t: number; iso: string; type: string; message: string }> {
+    this.requireCorp(corpId);
+    const types = [
+      "corp_founded",
+      "trade",
+      "deal",
+      "offer",
+      "asset_sale",
+      "launch",
+      "launch_cancelled",
+      "departure",
+      "arrival",
+      "construction",
+      "construction_done",
+      "lease",
+      "seizure",
+    ];
+    const marks = types.map(() => "?").join(", ");
+    const rows = all<{ id: number; sim_time: number; type: string; message: string }>(
+      this.db,
+      `SELECT id, sim_time, type, message FROM events WHERE corp_id = ? AND type IN (${marks}) ORDER BY id DESC LIMIT ?`,
+      corpId,
+      ...types,
+      limit,
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      t: row.sim_time,
+      iso: simTimeToIso(row.sim_time),
+      type: row.type,
+      message: row.message,
+    }));
   }
 
   bodiesPayload(): unknown[] {
@@ -1940,6 +2075,125 @@ export class Simulation {
   private plan(ship: Ship): FlightPlan | null {
     if (!ship.flight_json) return null;
     return JSON.parse(ship.flight_json) as FlightPlan;
+  }
+
+  private locationsFor(corpId: string, ships: Ship[]): CorpLocation[] {
+    const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ?", corpId);
+    const warehouses = all<Warehouse>(this.db, "SELECT * FROM warehouses WHERE owner_corp_id = ?", corpId);
+    const leases = all<Lease>(this.db, "SELECT * FROM leases WHERE tenant_corp_id = ? AND status = 'active'", corpId);
+    const bodyIds = new Set<string>();
+    for (const row of facilities) bodyIds.add(row.body_id);
+    for (const row of warehouses) bodyIds.add(row.body_id);
+    for (const row of ships) if (row.state !== "in_transit") bodyIds.add(row.body_id);
+    for (const lease of leases) bodyIds.add(this.warehouse(lease.warehouse_id).body_id);
+
+    const locations: CorpLocation[] = [...bodyIds].map((bodyId) => {
+      const atBody = ships
+        .filter((ship) => ship.state !== "in_transit" && ship.body_id === bodyId)
+        .map((ship) => this.observerShip(ship))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const facs = facilities
+        .filter((row) => row.body_id === bodyId)
+        .map((row) => ({
+          id: row.id,
+          name: row.name,
+          kind: row.kind,
+          condition: row.condition,
+          active: row.active === 1,
+          askPrice: row.ask_price,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const whs = warehouses
+        .filter((row) => row.body_id === bodyId)
+        .map((row) => ({
+          id: row.id,
+          name: row.name,
+          capacity: row.capacity_tons,
+          listedTons: row.listed_tons,
+          listedRate: row.listed_rate,
+          askPrice: row.ask_price,
+          inventory: this.holdInventory(this.ownerContainer(row.id).id),
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const bays = leases
+        .filter((lease) => this.warehouse(lease.warehouse_id).body_id === bodyId)
+        .map((lease) => {
+          const wh = this.warehouse(lease.warehouse_id);
+          const bay = get<Container>(this.db, "SELECT * FROM containers WHERE lease_id = ?", lease.id);
+          return {
+            id: lease.id,
+            warehouseId: wh.id,
+            warehouseName: wh.name,
+            landlordName: this.requireCorp(wh.owner_corp_id).name,
+            tons: lease.tons,
+            rate: lease.rate_per_ton_day,
+            unpaid: lease.accrued_unpaid,
+            inventory: bay ? this.holdInventory(bay.id) : {},
+          };
+        })
+        .sort((a, b) => a.warehouseName.localeCompare(b.warehouseName));
+      return {
+        key: bodyId,
+        kind: "body" as const,
+        bodyId,
+        name: tryBody(bodyId)?.name ?? bodyId,
+        facilities: facs,
+        warehouses: whs,
+        bays,
+        ships: atBody,
+        inventory: this.inventoryMap(corpId, bodyId),
+      };
+    });
+    locations.sort((a, b) => a.name.localeCompare(b.name));
+
+    const transit = ships
+      .filter((ship) => ship.state === "in_transit")
+      .map((ship) => this.observerShip(ship))
+      .sort((a, b) => (a.flight?.arriveAt ?? 0) - (b.flight?.arriveAt ?? 0) || a.name.localeCompare(b.name));
+    if (transit.length > 0) {
+      locations.push({
+        key: "in_transit",
+        kind: "in_transit",
+        bodyId: null,
+        name: "In transit",
+        facilities: [],
+        warehouses: [],
+        bays: [],
+        ships: transit,
+        inventory: {},
+      });
+    }
+    return locations;
+  }
+
+  private observerShip(ship: Ship): ObserverShip {
+    const owner = this.requireCorp(ship.owner_corp_id);
+    const plan = this.plan(ship);
+    const status = ship.state === "in_transit" ? "in_transit" : plan ? "departing" : "orbiting";
+    return {
+      id: ship.id,
+      name: ship.name,
+      class: ship.class,
+      ownerId: owner.id,
+      ownerName: owner.name,
+      state: ship.state,
+      status,
+      bodyId: ship.body_id,
+      tank: ship.tank_tons,
+      tankCapacity: ship.tank_capacity,
+      cargo: this.holdInventory(this.hold(ship.id).id),
+      askPrice: ship.ask_price,
+      flight: plan
+        ? {
+            fromBodyId: plan.fromBodyId,
+            toBodyId: plan.toBodyId,
+            departAt: plan.departAt,
+            arriveAt: plan.arriveAt,
+            departIso: simTimeToIso(plan.departAt),
+            arriveIso: simTimeToIso(plan.arriveAt),
+          }
+        : null,
+    };
   }
 
   private shipView(ship: Ship): unknown {

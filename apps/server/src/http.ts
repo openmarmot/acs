@@ -97,6 +97,15 @@ function jsonBody(body: unknown): Record<string, unknown> {
   return {};
 }
 
+function eventLimit(raw: string | undefined): number {
+  if (raw === undefined || raw === "") return 40;
+  const limit = Number(raw);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+    throw new ApiError(400, "bad_number", "Query `limit` must be an integer from 1 to 200. Omit it for the latest 40 events.");
+  }
+  return limit;
+}
+
 export async function createApp(opts: AppOptions): Promise<AppContext> {
   const sim = new Simulation(opts.dbPath, opts.now);
   const app = Fastify({ logger: false });
@@ -156,7 +165,13 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
   );
   app.get("/api/leaderboard", async () => sim.leaderboard());
   app.get("/api/markets/:bodyId", async (req) => sim.market((req.params as { bodyId: string }).bodyId));
+  app.get("/api/ships", async () => sim.shipList());
   app.get("/api/corporations/:id/token", async (req) => sim.corpToken((req.params as { id: string }).id));
+  app.get("/api/corporations/:id/events", async (req) => {
+    const id = (req.params as { id: string }).id;
+    const raw = (req.query as { limit?: string }).limit;
+    return { events: sim.corpEvents(id, eventLimit(raw)) };
+  });
   app.get("/api/corporations/:id", async (req) => sim.profile((req.params as { id: string }).id));
   app.get("/api/routes/plan", async (req) => {
     const query = req.query as { from?: string; to?: string; at?: string };

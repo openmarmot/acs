@@ -63,9 +63,14 @@ curl -s http://127.0.0.1:8787/api/world/snapshot
 curl -s http://127.0.0.1:8787/api/leaderboard
 curl -s http://127.0.0.1:8787/api/world/recipes
 curl -s http://127.0.0.1:8787/api/markets/earth
+curl -s http://127.0.0.1:8787/api/ships
+curl -s http://127.0.0.1:8787/api/corporations/CORP_ID
+curl -s "http://127.0.0.1:8787/api/corporations/CORP_ID/events?limit=40"
 ```
 
 `/api/markets/:bodyId` has commodity bids and asks, warehouse space for rent, and ships, facilities, and warehouses listed for sale.
+
+`/api/ships` lists every ship. `/api/corporations/CORP_ID` is the public profile: credits, population, and assets grouped by location. `/api/corporations/CORP_ID/events` is that corporation's recent activity, newest first. None of these return a token. Your own feed is still `GET /api/me/events`.
 
 ## Rent warehouse space
 

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { getBody } from "@acs/astro";
 import { activityBand, activityPhrase } from "./activity";
+import { CorpPanel, type CorpDetail, type CorpEvent, type CorpShip } from "./corporation";
 import { PromptModal } from "./PromptModal";
 import { connectPrompt, createCorpPrompt } from "./prompts";
 import { mountScene, type Focus, type ShipView } from "./scene";
+import { ShipsPanel, type ShipListRow } from "./ships";
 
 interface Clock {
   simTime: number;
@@ -14,7 +16,7 @@ interface Clock {
 
 interface Snapshot {
   clock: Clock;
-  ships: Array<ShipView & { ownerName: string }>;
+  ships: Array<ShipView & { ownerName: string; ownerId: string }>;
   facilities: Array<{ id: string; name: string; kind: string; bodyId: string; ownerName: string; askPrice: number | null; condition: number }>;
   warehouses: Array<{ id: string; name: string; bodyId: string; ownerName: string; capacity: number; listedTons: number; listedRate: number | null; storedTons: number; leasedTons: number }>;
   events: Array<{ id: number; sim_time: number; type: string; message: string }>;
@@ -41,7 +43,15 @@ function parentOf(id: string): string | null {
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelRef = useRef<HTMLDivElement>(null);
-  const live = useRef({ simTime: 0, speed: 60, paused: false, at: performance.now(), focus: { level: "system" } as Focus, ships: [] as ShipView[] });
+  const live = useRef({
+    simTime: 0,
+    speed: 60,
+    paused: false,
+    at: performance.now(),
+    focus: { level: "system" } as Focus,
+    ships: [] as ShipView[],
+    highlight: null as string | null,
+  });
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [focus, setFocus] = useState<Focus>({ level: "system" });
   const [selected, setSelected] = useState("earth");
@@ -51,12 +61,21 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [shipsOpen, setShipsOpen] = useState(false);
+  const [shipRows, setShipRows] = useState<ShipListRow[]>([]);
+  const [shipsLoading, setShipsLoading] = useState(false);
+  const [shipsError, setShipsError] = useState<string | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [corpDetail, setCorpDetail] = useState<CorpDetail | null>(null);
+  const [corpEvents, setCorpEvents] = useState<CorpEvent[]>([]);
+  const [corpLoading, setCorpLoading] = useState(false);
+  const [corpError, setCorpError] = useState<string | null>(null);
   const connectSeq = useRef(0);
-  const corpPanelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     live.current.focus = focus;
-  }, [focus]);
+    live.current.highlight = highlightId;
+  }, [focus, highlightId]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -64,14 +83,14 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!corpId) return;
-    corpPanelRef.current?.scrollIntoView({ block: "nearest" });
-  }, [corpId]);
-
-  useEffect(() => {
-    if (!modal) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setModal(null);
+      if (event.key !== "Escape") return;
+      if (modal) {
+        setModal(null);
+        return;
+      }
+      setShipsOpen(false);
+      setCorpId(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -89,6 +108,7 @@ export function App() {
       },
       getFocus: () => live.current.focus,
       getShips: () => live.current.ships,
+      getHighlight: () => live.current.highlight,
       onPick: (id) => {
         if (id === "sun") {
           setFocus({ level: "system" });
@@ -166,6 +186,78 @@ export function App() {
     };
   }, [selected]);
 
+  const shipSig = (snapshot?.ships ?? [])
+    .map((ship) => `${ship.id}:${ship.state}:${ship.ownerId}:${ship.bodyId}:${ship.flight?.departAt ?? ""}:${ship.flight?.toBodyId ?? ""}`)
+    .join("|");
+
+  useEffect(() => {
+    if (!shipsOpen) return;
+    let cancel = false;
+    const load = async () => {
+      try {
+        const res = await fetch("/api/ships");
+        const body = (await res.json().catch(() => null)) as { ships?: ShipListRow[]; message?: string } | null;
+        if (cancel) return;
+        if (!res.ok || !body || !Array.isArray(body.ships)) {
+          setShipsError(body?.message ?? "Could not load ships.");
+          setShipsLoading(false);
+          return;
+        }
+        setShipRows(body.ships);
+        setShipsError(null);
+        setShipsLoading(false);
+      } catch (err) {
+        if (cancel) return;
+        setShipsError(err instanceof Error ? err.message : "Could not load ships.");
+        setShipsLoading(false);
+      }
+    };
+    setShipsLoading(shipRows.length === 0);
+    void load();
+    return () => {
+      cancel = true;
+    };
+  }, [shipsOpen, shipSig]);
+
+  useEffect(() => {
+    if (!corpId) return;
+    let cancel = false;
+    const load = async () => {
+      try {
+        const [detailRes, eventsRes] = await Promise.all([
+          fetch(`/api/corporations/${encodeURIComponent(corpId)}`),
+          fetch(`/api/corporations/${encodeURIComponent(corpId)}/events?limit=40`),
+        ]);
+        const detailBody = (await detailRes.json().catch(() => null)) as (CorpDetail & { message?: string }) | null;
+        const eventsBody = (await eventsRes.json().catch(() => null)) as { events?: CorpEvent[]; message?: string } | null;
+        if (cancel) return;
+        if (!detailRes.ok || !detailBody || !Array.isArray(detailBody.locations)) {
+          setCorpError(detailBody?.message ?? "Could not load this corporation.");
+          setCorpDetail(null);
+          setCorpLoading(false);
+          return;
+        }
+        setCorpDetail(detailBody);
+        setCorpEvents(eventsRes.ok && eventsBody && Array.isArray(eventsBody.events) ? eventsBody.events : []);
+        setCorpError(null);
+        setCorpLoading(false);
+      } catch (err) {
+        if (cancel) return;
+        setCorpError(err instanceof Error ? err.message : "Could not load this corporation.");
+        setCorpLoading(false);
+      }
+    };
+    setCorpLoading(true);
+    setCorpDetail(null);
+    setCorpEvents([]);
+    void load();
+    const timer = setInterval(() => void load(), 3000);
+    return () => {
+      cancel = true;
+      clearInterval(timer);
+    };
+  }, [corpId]);
+
   const setSpeed = async (speed: number) => {
     await fetch("/api/sim/clock", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ speed, paused: false }) });
   };
@@ -198,14 +290,31 @@ export function App() {
     }
   };
 
+  const showShip = (ship: { id: string; state: string; bodyId: string }) => {
+    setHighlightId(ship.id);
+    setShipsOpen(false);
+    setCorpId(null);
+    let body;
+    try {
+      body = getBody(ship.bodyId);
+    } catch {
+      return;
+    }
+    if (ship.state === "in_transit" || body.kind === "star") {
+      setFocus({ level: "system" });
+      if (body.kind === "star") setSelected("sun");
+      return;
+    }
+    if (body.kind === "moon") setFocus({ level: "moon", id: ship.bodyId });
+    else setFocus({ level: "planet", id: ship.bodyId });
+    setSelected(ship.bodyId);
+  };
+
   const planetId = focus.level === "planet" ? focus.id : focus.level === "moon" ? parentOf(focus.id) : null;
   const corp = snapshot?.leaderboard.find((row) => row.id === corpId) ?? null;
   const bodyFacilities = snapshot?.facilities.filter((row) => row.bodyId === selected) ?? [];
   const bodyShips = snapshot?.ships.filter((row) => row.state === "orbiting" && row.bodyId === selected) ?? [];
   const bodyWarehouses = snapshot?.warehouses.filter((row) => row.bodyId === selected) ?? [];
-  const corpShips = snapshot?.ships.filter((row) => corp && row.ownerName === corp.name) ?? [];
-  const corpPhrase = corp ? activityPhrase(corp.lastActiveMs, now) : "";
-  const corpBand = corp ? activityBand(corp.lastActiveMs, now) : "red";
   const connectPromptText =
     modal?.kind === "connect" && modal.token
       ? connectPrompt({ name: modal.name, id: modal.corpId, base: location.origin, token: modal.token })
@@ -224,6 +333,19 @@ export function App() {
         </div>
         <span className="status">{error ? error : connected ? "live" : "reconnecting"}</span>
         <div className="speeds">
+          <button
+            type="button"
+            className={shipsOpen ? "on" : ""}
+            onClick={() => {
+              setShipsOpen((open) => {
+                const next = !open;
+                if (next) setCorpId(null);
+                return next;
+              });
+            }}
+          >
+            Ships
+          </button>
           <button className={snapshot?.clock.paused ? "on" : ""} onClick={() => void setPaused(!snapshot?.clock.paused)}>
             {snapshot?.clock.paused ? "Resume" : "Pause"}
           </button>
@@ -278,7 +400,16 @@ export function App() {
             const phrase = activityPhrase(row.lastActiveMs, now);
             const band = activityBand(row.lastActiveMs, now);
             return (
-              <button key={row.id} type="button" className={row.id === corpId ? "rowbtn on" : "rowbtn"} data-corp-id={row.id} onClick={() => setCorpId(row.id)}>
+              <button
+                key={row.id}
+                type="button"
+                className={row.id === corpId ? "rowbtn on" : "rowbtn"}
+                data-corp-id={row.id}
+                onClick={() => {
+                  setShipsOpen(false);
+                  setCorpId((current) => (current === row.id ? null : row.id));
+                }}
+              >
                 <span className="corpname">
                   <span className={`dot ${band}`} data-activity={band} title={phrase} role="img" aria-label={phrase} />
                   <span>{row.name}</span>
@@ -287,28 +418,6 @@ export function App() {
               </button>
             );
           })}
-          {corp && (
-            <div ref={corpPanelRef}>
-              <h2 className="corptitle">
-                <span className={`dot ${corpBand}`} data-activity={corpBand} title={corpPhrase} role="img" aria-label={corpPhrase} />
-                {corp.name}
-              </h2>
-              <p className="activity">{corpPhrase}</p>
-              <button type="button" className="action" onClick={() => void openConnect(corp.id, corp.name)}>
-                Connect AI
-              </button>
-              <p className="muted">
-                {corp.legacy ? "Legacy agency. " : ""}
-                Population {corp.population.toLocaleString()}. {corp.ships} ships, {corp.facilities} facilities.
-              </p>
-              <p className="muted">Credits {Math.round(corp.credits).toLocaleString()}.</p>
-              {corpShips.map((ship) => (
-                <p key={ship.id} className="muted">
-                  {ship.name}: {ship.state === "in_transit" ? `in transit to ${ship.flight?.toBodyId}` : `orbiting ${ship.bodyId}`}
-                </p>
-              ))}
-            </div>
-          )}
           <h2>Events</h2>
           <ul className="feed">
             {(snapshot?.events ?? []).slice(-12).reverse().map((event) => (
@@ -383,6 +492,29 @@ export function App() {
           )}
         </aside>
       </div>
+      {shipsOpen && (
+        <ShipsPanel
+          ships={shipRows}
+          loading={shipsLoading}
+          error={shipsError}
+          highlightId={highlightId}
+          onClose={() => setShipsOpen(false)}
+          onSelect={showShip}
+        />
+      )}
+      {corp && !shipsOpen && (
+        <CorpPanel
+          corp={corp}
+          detail={corpDetail}
+          events={corpEvents}
+          loading={corpLoading}
+          error={corpError}
+          now={now}
+          onClose={() => setCorpId(null)}
+          onConnect={() => void openConnect(corp.id, corp.name)}
+          onSelectShip={(ship: CorpShip) => showShip(ship)}
+        />
+      )}
       {modal?.kind === "create" && (
         <PromptModal
           kind="create"
