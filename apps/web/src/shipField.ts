@@ -1,10 +1,11 @@
-import { arcPosition, position, type FlightArc, type Vec3, type ViewFocus } from "@acs/astro";
+import { type FlightArc, type Vec3, type ViewFocus } from "@acs/astro";
 import * as THREE from "three";
 import { Line2 } from "three/addons/lines/Line2.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { displayColor, parkSlot } from "./shipShape";
 import { createShipModel, disposeShipFactory } from "./shipMesh";
+import { COAST_DRAW_RANGE, arcViewHelio, isCoasting, shipDrawHelio, trailInView } from "./transit";
 
 /**
  * System view draws each ship's real hull at a fixed pixel size, with a
@@ -24,9 +25,13 @@ export interface FieldShip {
 
 /** Hull length on screen in the system view. It does not change with zoom. */
 const SYSTEM_HULL_PX = 38;
-const LOCAL_RANGE = 46;
 const HIGHLIGHT = "#7ee0ff";
-const HOVER_PX = 18;
+/**
+ * Hit radius in hull lengths. The system-view hull is a fixed 38px, and the
+ * reticle corners sit near 0.9, so a sphere of 1.45 catches the reticle and
+ * a margin around it instead of the thin hull triangles.
+ */
+const HIT_RADIUS = 1.05;
 
 /** Hull length in display units. Exaggerated, and the same fraction of the body it orbits. */
 function shipDisplayLength(hostRadius: number): number {
@@ -67,6 +72,7 @@ interface ModelRecord {
   group: THREE.Group;
   glow: THREE.Mesh;
   reticle: THREE.LineSegments;
+  hit: THREE.Object3D;
   className: string;
   ownerId: string;
   color: string;
@@ -93,9 +99,14 @@ export class ShipField {
   private readonly resolution = new THREE.Vector2(1, 1);
   private anchorLive = false;
   private centerLive = false;
+  private coastLive = false;
   private hoverId: string | null = null;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly hitCenter = new THREE.Vector3();
+  private readonly hitScale = new THREE.Vector3();
+  private readonly hitPoint = new THREE.Vector3();
+  private readonly hitSphere = new THREE.Sphere();
   private camera: THREE.PerspectiveCamera | null = null;
-  private cssWidth = 1;
   private cssHeight = 1;
   private pointer: { x: number; y: number } | null = null;
   private modelSig = "";
@@ -131,6 +142,57 @@ export class ShipField {
     return this.centerLive ? this.shipCenter : null;
   }
 
+  /** The highlighted ship is coasting and on screen, so the camera may follow it. */
+  framingCoast(): boolean {
+    return this.coastLive;
+  }
+
+  /** Pixel distance from an NDC pointer to a ship's center. Null when it is not drawn. */
+  pointerDistance(shipId: string, ndc: { x: number; y: number }): number | null {
+    const model = this.models.get(shipId);
+    const camera = this.camera;
+    if (!model?.group.visible || !camera) return null;
+    model.group.getWorldPosition(this.hitCenter);
+    this.hitCenter.project(camera);
+    const width = this.cssHeight * camera.aspect;
+    const dx = (this.hitCenter.x - ndc.x) * width * 0.5;
+    const dy = (this.hitCenter.y - ndc.y) * this.cssHeight * 0.5;
+    return Math.hypot(dx, dy);
+  }
+
+  /** Drop the hover for this frame when a body is the nearer target. */
+  suppressHover(): void {
+    this.hoverId = null;
+  }
+
+  /**
+   * Ship under the pointer, using the generous hit sphere. Pass ndc to test a
+   * click; otherwise the last pointer position is used.
+   */
+  pick(ndc?: { x: number; y: number } | null): string | null {
+    const pointer = ndc === undefined ? this.pointer : ndc;
+    const camera = this.camera;
+    if (!pointer || !camera) return null;
+    this.modelsRoot.updateMatrixWorld(true);
+    this.raycaster.setFromCamera(new THREE.Vector2(pointer.x, pointer.y), camera);
+    let best: { id: string; distance: number } | null = null;
+    for (const model of this.models.values()) {
+      if (!model.group.visible) continue;
+      const id = model.hit.userData.shipId as string | undefined;
+      if (!id) continue;
+      model.hit.getWorldPosition(this.hitCenter);
+      model.hit.getWorldScale(this.hitScale);
+      this.hitSphere.center.copy(this.hitCenter);
+      this.hitSphere.radius = HIT_RADIUS * Math.max(this.hitScale.x, this.hitScale.y, this.hitScale.z);
+      const point = this.raycaster.ray.intersectSphere(this.hitSphere, this.hitPoint);
+      if (!point) continue;
+      const distance = this.raycaster.ray.origin.distanceTo(point);
+      if (distance < this.raycaster.near || distance > this.raycaster.far) continue;
+      if (!best || distance < best.distance) best = { id, distance };
+    }
+    return best?.id ?? null;
+  }
+
   update(opts: {
     ships: FieldShip[];
     focus: ViewFocus;
@@ -138,7 +200,6 @@ export class ShipField {
     t: number;
     viewWidth: number;
     viewHeight: number;
-    cssWidth: number;
     cssHeight: number;
     camera: THREE.PerspectiveCamera;
     pointer: { x: number; y: number } | null;
@@ -146,7 +207,6 @@ export class ShipField {
     hostRadius: (bodyId: string) => number;
   }): void {
     this.camera = opts.camera;
-    this.cssWidth = Math.max(opts.cssWidth, 1);
     this.cssHeight = Math.max(opts.cssHeight, 1);
     this.pointer = opts.pointer;
     this.resolution.set(Math.max(opts.viewWidth, 1), Math.max(opts.viewHeight, 1));
@@ -159,9 +219,10 @@ export class ShipField {
       this.rebuildModels(opts.ships);
       this.modelSig = modelSig;
     }
-    const trailSig = `${opts.focus.level}:${opts.highlight ?? ""}:${opts.ships
+    const focusId = "id" in opts.focus ? opts.focus.id : "";
+    const trailSig = `${opts.focus.level}:${focusId}:${opts.highlight ?? ""}:${opts.ships
       .filter((ship) => ship.state === "in_transit" && ship.flight)
-      .map((ship) => `${ship.id}:${displayColor(ship.ownerColor)}:${ship.flight?.departAt}:${ship.flight?.arriveAt}`)
+      .map((ship) => `${ship.id}:${displayColor(ship.ownerColor)}:${ship.flight?.frameId}:${ship.flight?.departAt}:${ship.flight?.arriveAt}`)
       .join("|")}`;
     if (trailSig !== this.trailSig) {
       this.rebuildTrails(opts);
@@ -235,9 +296,13 @@ export class ShipField {
       reticle.visible = false;
       reticle.frustumCulled = false;
       built.group.add(reticle);
+      const hit = new THREE.Object3D();
+      hit.name = "hit";
+      hit.userData.shipId = ship.id;
+      built.group.add(hit);
       built.group.visible = false;
       this.modelsRoot.add(built.group);
-      this.models.set(ship.id, { group: built.group, glow: built.glow, reticle, className, ownerId: ship.ownerId, color });
+      this.models.set(ship.id, { group: built.group, glow: built.glow, reticle, hit, className, ownerId: ship.ownerId, color });
     }
   }
 
@@ -258,16 +323,16 @@ export class ShipField {
     project: (helio: Vec3, time: number) => THREE.Vector3;
   }): void {
     this.clearTrails();
-    if (opts.focus.level !== "system") return;
     const steps = 56;
     for (const ship of opts.ships) {
-      if (ship.state !== "in_transit" || !ship.flight) continue;
+      if (!isCoasting(ship, opts.t) || !ship.flight) continue;
+      if (!trailInView(ship.flight, opts.focus)) continue;
       const arc = ship.flight;
       const span = Math.max(arc.arriveAt - arc.departAt, 1);
       const points: THREE.Vector3[] = [];
       for (let i = 0; i <= steps; i++) {
         const at = arc.departAt + (span * i) / steps;
-        points.push(opts.project(arcPosition(arc, at), opts.t));
+        points.push(opts.project(arcViewHelio(arc, at, opts.t), opts.t));
       }
       const selected = ship.id === opts.highlight;
       const flat: number[] = [];
@@ -343,37 +408,51 @@ export class ShipField {
   }): void {
     const peers = new Map<string, string[]>();
     for (const ship of opts.ships) {
-      if (ship.state === "in_transit") continue;
+      if (isCoasting(ship, opts.t)) continue;
       const list = peers.get(ship.bodyId);
       if (list) list.push(ship.id);
       else peers.set(ship.bodyId, [ship.id]);
     }
 
     let highlightAt: THREE.Vector3 | null = null;
+    let highlightCoasting = false;
     const focus = opts.focus;
     const local = focus.level !== "system";
     const focusRadius = focus.level === "system" ? 0 : opts.hostRadius(focus.id);
-    const ndc = new THREE.Vector3();
-    let hoverId: string | null = null;
-    let hoverD2 = HOVER_PX * HOVER_PX;
 
     for (const ship of opts.ships) {
       const model = this.models.get(ship.id);
       if (!model) continue;
-      const underway = ship.state === "in_transit" && ship.flight != null;
+      const coasting = isCoasting(ship, opts.t);
       let showModel = false;
       this.scratch.set(0, 0, 0);
 
-      if (underway && ship.flight) {
+      if (coasting && ship.flight) {
         const arc = ship.flight;
         const at = Math.min(Math.max(opts.t, arc.departAt), arc.arriveAt);
-        this.scratch.copy(opts.project(arcPosition(arc, at), opts.t));
+        this.scratch.copy(opts.project(shipDrawHelio(ship, at, opts.t), opts.t));
         const span = Math.max(arc.arriveAt - arc.departAt, 1);
         const aheadAt = Math.min(arc.arriveAt, at + span * 0.004);
-        this.ahead.copy(opts.project(arcPosition(arc, aheadAt), opts.t)).sub(this.scratch);
-        if (!local || this.scratch.length() <= LOCAL_RANGE) showModel = true;
+        this.ahead.copy(opts.project(arcViewHelio(arc, aheadAt, opts.t), opts.t)).sub(this.scratch);
+        if (!local || this.scratch.length() <= COAST_DRAW_RANGE) showModel = true;
+        // A planet-frame coast collapses onto that planet in the system map.
+        // Park the fixed-size hull just outside the disk so the planet stays clickable.
+        if (showModel && !local && arc.frameId !== "sun") {
+          const anchorShip = { state: "orbiting", bodyId: arc.frameId, flight: null };
+          this.right.copy(opts.project(shipDrawHelio(anchorShip, opts.t, opts.t), opts.t));
+          const glyph = this.pixelsToWorld(this.right, SYSTEM_HULL_PX);
+          const clearance = opts.hostRadius(arc.frameId) + glyph * 1.75;
+          this.nose.copy(this.scratch).sub(this.right);
+          if (this.nose.length() < clearance) {
+            const slot = parkSlot(ship.id, [ship.id]);
+            this.scratch.copy(this.right);
+            this.scratch.x += Math.cos(slot.angle) * clearance;
+            this.scratch.z += Math.sin(slot.angle) * clearance;
+            this.ahead.set(-Math.sin(slot.angle), 0, Math.cos(slot.angle));
+          }
+        }
       } else {
-        this.scratch.copy(opts.project(position(ship.bodyId, opts.t), opts.t));
+        this.scratch.copy(opts.project(shipDrawHelio(ship, opts.t, opts.t), opts.t));
         const slot = parkSlot(ship.id, peers.get(ship.bodyId) ?? [ship.id]);
         const radius = opts.hostRadius(ship.bodyId);
         if (focus.level !== "system" && ship.bodyId === focus.id) {
@@ -405,7 +484,7 @@ export class ShipField {
       model.reticle.material = selected ? this.reticleCyan : this.reticleMaterial(displayColor(ship.ownerColor));
       if (showModel) {
         if (systemGlyph) model.group.scale.setScalar(this.pixelsToWorld(this.scratch, SYSTEM_HULL_PX));
-        else if (underway) model.group.scale.setScalar(shipDisplayLength(Math.max(focusRadius, 1.25)));
+        else if (coasting) model.group.scale.setScalar(shipDisplayLength(Math.max(focusRadius, 1.25)) * 1.4);
         model.group.position.copy(this.scratch);
         if (systemGlyph && this.camera) this.orientBroadside(model.group, this.ahead);
         else this.orient(model.group, this.ahead);
@@ -413,37 +492,35 @@ export class ShipField {
       const bracket = model.group.getObjectByName("select");
       if (bracket) bracket.visible = showModel && local && selected;
 
-      if (selected) highlightAt = this.scratch.clone();
-      if (systemGlyph && this.pointer && this.camera) {
-        ndc.copy(this.scratch).project(this.camera);
-        if (ndc.z <= 1) {
-          const sx = (ndc.x * 0.5 + 0.5) * this.cssWidth;
-          const sy = (-ndc.y * 0.5 + 0.5) * this.cssHeight;
-          const px = (this.pointer.x * 0.5 + 0.5) * this.cssWidth;
-          const py = (-this.pointer.y * 0.5 + 0.5) * this.cssHeight;
-          const d2 = (sx - px) ** 2 + (sy - py) ** 2;
-          if (d2 <= hoverD2) {
-            hoverD2 = d2;
-            hoverId = ship.id;
-            this.hoverMark.position.copy(this.scratch);
-          }
-        }
+      if (selected) {
+        highlightAt = this.scratch.clone();
+        highlightCoasting = coasting;
       }
     }
 
+    const hoverId = this.pick();
     this.hoverId = hoverId;
+    const hovered = hoverId ? this.models.get(hoverId) : undefined;
+    if (hovered?.group.visible) {
+      this.hoverMark.position.copy(hovered.group.position);
+      this.hoverMark.position.y += hovered.group.scale.x * 0.55;
+    }
 
     if (highlightAt) {
       this.shipCenter.copy(highlightAt);
       this.anchor.position.copy(highlightAt);
       const framed = opts.ships.find((ship) => ship.id === opts.highlight);
       const framedModel = framed ? this.models.get(framed.id) : undefined;
-      if (framedModel?.group.visible && local) this.anchor.position.y += framedModel.group.scale.x * 0.7;
-      this.centerLive = Boolean(framedModel?.group.visible && local);
-      this.anchorLive = true;
+      const visible = Boolean(framedModel?.group.visible);
+      if (visible && framedModel) this.anchor.position.y += framedModel.group.scale.x * (local ? 0.7 : 0.55);
+      // Parked hulls are framed only in a planet or moon focus. A coast is framed wherever it is drawn.
+      this.centerLive = visible && (local || highlightCoasting);
+      this.coastLive = visible && highlightCoasting;
+      this.anchorLive = visible;
     } else {
       this.anchorLive = false;
       this.centerLive = false;
+      this.coastLive = false;
     }
   }
 }

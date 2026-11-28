@@ -1156,6 +1156,93 @@ describe("acs world", () => {
     expect((await ctx.app.inject({ method: "GET", url: "/api/warehouses/wh_missing" })).statusCode).toBe(404);
     expect((await ctx.app.inject({ method: "GET", url: "/api/leases/lease_missing" })).statusCode).toBe(404);
   });
+
+  it("reads one ship with no token, including a coast and a filed departure", async () => {
+    const ctx = await boot();
+    const missing = await ctx.app.inject({ method: "GET", url: "/api/ships/ship_missing" });
+    expect(missing.statusCode).toBe(404);
+
+    const list = await ctx.app.inject({ method: "GET", url: "/api/ships" });
+    const listed = list.json().ships.find((row: { name: string }) => row.name === "Surplus Hauler");
+    const sale = await ctx.app.inject({ method: "GET", url: `/api/ships/${listed.id}` });
+    expect(sale.statusCode).toBe(200);
+    expect(sale.json()).toMatchObject({
+      id: listed.id,
+      name: "Surplus Hauler",
+      class: "hauler",
+      state: "orbiting",
+      status: "orbiting",
+      bodyId: "earth",
+      bodyName: "Earth",
+      crew: 6,
+      askPrice: 35000,
+      forSale: { askPrice: 35000 },
+      flight: null,
+    });
+    expect(sale.json().fuelCapacity).toBe(sale.json().tankCapacity);
+    expect(sale.json().cargoCapacity).toBeGreaterThan(0);
+    expect(sale.json().dryMassTons).toBeGreaterThan(0);
+    expect(sale.json().ispS).toBeGreaterThan(0);
+    expect(sale.json().ownerColor).toMatch(/^#[0-9a-f]{6}$/);
+    expect(Object.keys(sale.json().cargo).sort()).toEqual([...COMMODITY_KEYS].sort());
+    expect(sale.body).not.toMatch(/token/i);
+    expect(badKeys(sale.json())).toEqual([]);
+
+    const board = await ctx.app.inject({ method: "GET", url: "/api/leaderboard" });
+    const terra = board.json().find((row: { name: string }) => row.name === "Terra Directorate") as { id: string };
+    const token = (await ctx.app.inject({ method: "GET", url: `/api/corporations/${terra.id}/token` })).json().token as string;
+    const runner = list.json().ships.find((row: { name: string }) => row.name === "Directorate Runner") as { id: string };
+    const loaded = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${runner.id}/load`,
+      headers: auth(token),
+      payload: { commodity: "water_ice", tons: 4 },
+    });
+    expect(loaded.statusCode, loaded.body).toBe(200);
+    const launch = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${runner.id}/launch`,
+      headers: auth(token),
+      payload: { toBodyId: "moon", preference: "min_delta_v" },
+    });
+    expect(launch.statusCode, launch.body).toBe(200);
+
+    const filed = await ctx.app.inject({ method: "GET", url: `/api/ships/${runner.id}` });
+    expect(filed.statusCode).toBe(200);
+    const filedBody = filed.json();
+    expect(filedBody.flight.fromBodyId).toBe("earth");
+    expect(filedBody.flight.toBodyId).toBe("moon");
+    expect(filedBody.flight.departIso).toMatch(/^\d{4}-/);
+    expect(filedBody.flight.arriveIso).toMatch(/^\d{4}-/);
+    expect(filedBody.cargo.water_ice).toBeCloseTo(4, 3);
+    expect(filedBody.askPrice).toBeNull();
+    expect(filedBody.forSale).toBeNull();
+    expect(filedBody.flight).not.toHaveProperty("r0");
+    expect(filedBody.crew).toBe(6);
+    if (filedBody.status === "departing") {
+      expect(filedBody.state).toBe("orbiting");
+      expect(filedBody.flight.departAt).toBeGreaterThan(ctx.sim.simTime);
+    } else {
+      expect(filedBody.status).toBe("in_transit");
+      expect(filedBody.state).toBe("in_transit");
+    }
+
+    const departAt = filedBody.flight.departAt as number;
+    ctx.sim.advance(Math.max(0, departAt - ctx.sim.simTime) + 120);
+    const coast = await ctx.app.inject({ method: "GET", url: `/api/ships/${runner.id}` });
+    expect(coast.statusCode).toBe(200);
+    expect(coast.json()).toMatchObject({
+      state: "in_transit",
+      status: "in_transit",
+      bodyName: "Earth",
+    });
+    expect(coast.json().flight.fromBodyId).toBe("earth");
+    expect(coast.json().flight.toBodyId).toBe("moon");
+    expect(coast.json().tankTons).toBeLessThan(coast.json().fuelCapacity);
+    expect(coast.json().events.some((event: { type: string }) => event.type === "launch" || event.type === "departure")).toBe(true);
+    expect(coast.body).not.toContain(token);
+    expect(badKeys(coast.json())).toEqual([]);
+  });
 });
 
 const COMMODITY_KEYS = new Set([

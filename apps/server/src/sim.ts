@@ -2320,6 +2320,20 @@ export class Simulation {
     return { ships };
   }
 
+  /** Public read of one ship. No authentication and no token. */
+  shipDetail(id: string): unknown {
+    const row = this.ship(id);
+    const owner = this.requireCorp(row.owner_corp_id);
+    const view = this.observerShip(row);
+    return {
+      ...view,
+      ownerColor: this.storedColor(owner),
+      bodyName: this.bodyName(row.body_id),
+      crew: row.crew,
+      events: this.recentAssetEvents([row.id], [row.name]),
+    };
+  }
+
   /**
    * Corporation actions, newest first. Daily shortage notes stay on the
    * authenticated feed; this list is the trades, flights, sales, and builds.

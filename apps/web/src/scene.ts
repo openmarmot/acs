@@ -44,8 +44,11 @@ export interface SceneHooks {
   getFocus: () => Focus;
   getShips: () => ShipView[];
   getHighlight: () => string | null;
+  /** Bumped when the user chooses a ship or a body, so the camera frames again. */
+  getFrameRequest: () => number;
   getCallout: () => { bodyId: string; name: string } | null;
   onPick: (id: string) => void;
+  onPickShip: (id: string) => void;
 }
 
 function toThree(v: Vec3): THREE.Vector3 {
@@ -115,31 +118,55 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   const dynamic = new THREE.Group();
   scene.add(dynamic);
 
+  const shipField = new ShipField();
+  scene.add(shipField.root);
+
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   let downX = 0;
   let downY = 0;
+  let pointerNdc: { x: number; y: number } | null = null;
   const onDown = (event: PointerEvent) => {
     downX = event.clientX;
     downY = event.clientY;
   };
-  const onUp = (event: PointerEvent) => {
-    if (Math.hypot(event.clientX - downX, event.clientY - downY) > 5) return;
+  const ndcFrom = (event: PointerEvent) => {
     const rect = canvas.getBoundingClientRect();
-    pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-    raycaster.setFromCamera(pointer, camera);
-    const hit = raycaster.intersectObjects(pickables, false)[0];
-    const id = hit?.object.userData.bodyId as string | undefined;
-    if (id) hooks.onPick(id);
-  };
-  let pointerNdc: { x: number; y: number } | null = null;
-  const onMove = (event: PointerEvent) => {
-    const rect = canvas.getBoundingClientRect();
-    pointerNdc = {
+    return {
       x: ((event.clientX - rect.left) / rect.width) * 2 - 1,
       y: -((event.clientY - rect.top) / rect.height) * 2 + 1,
     };
+  };
+  const onUp = (event: PointerEvent) => {
+    if (Math.hypot(event.clientX - downX, event.clientY - downY) > 5) return;
+    const ndc = ndcFrom(event);
+    pointerNdc = ndc;
+    pointer.x = ndc.x;
+    pointer.y = ndc.y;
+    raycaster.setFromCamera(pointer, camera);
+    const hit = raycaster.intersectObjects(pickables, false)[0];
+    const bodyId = hit?.object.userData.bodyId as string | undefined;
+    const shipId = shipField.pick(ndc);
+    if (shipId && bodyId && hit?.object) {
+      const shipPx = shipField.pointerDistance(shipId, ndc);
+      hit.object.getWorldPosition(world);
+      const projected = world.clone().project(camera);
+      const width = canvas.clientWidth || 1;
+      const height = canvas.clientHeight || 1;
+      const bodyPx = Math.hypot((projected.x - ndc.x) * width * 0.5, (projected.y - ndc.y) * height * 0.5);
+      if (shipPx == null || bodyPx + 8 < shipPx) {
+        hooks.onPick(bodyId);
+        return;
+      }
+    }
+    if (shipId) {
+      hooks.onPickShip(shipId);
+      return;
+    }
+    if (bodyId) hooks.onPick(bodyId);
+  };
+  const onMove = (event: PointerEvent) => {
+    pointerNdc = ndcFrom(event);
   };
   const onLeave = () => {
     pointerNdc = null;
@@ -153,8 +180,15 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   let cameraFrame = "";
   let follow = new THREE.Vector3(0, 48, 110);
   let userDrag = false;
+  let trackCoast = false;
+  let coastReleased = false;
+  const radial = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  const upAxis = new THREE.Vector3(0, 1, 0);
   controls.addEventListener("start", () => {
     userDrag = true;
+    if (trackCoast) coastReleased = true;
+    trackCoast = false;
   });
   controls.addEventListener("end", () => {
     userDrag = false;
@@ -173,8 +207,6 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   resize();
 
   let frame = 0;
-  const shipField = new ShipField();
-  scene.add(shipField.root);
 
   const clearDynamic = () => {
     for (const child of [...dynamic.children]) {
@@ -281,23 +313,51 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       t,
       viewWidth: (canvas.clientWidth || 1) * renderer.getPixelRatio(),
       viewHeight: (canvas.clientHeight || 1) * renderer.getPixelRatio(),
-      cssWidth: canvas.clientWidth || 1,
       cssHeight: canvas.clientHeight || 1,
       camera,
       pointer: pointerNdc,
       project: (helio, time) => scenePosition(helio, time, focus),
       hostRadius: (id) => byId.get(id)?.shown ?? viewBodyRadius(id, focus),
     });
-    const parked =
-      focus.level !== "system" && highlight
-        ? ships.find((ship) => ship.id === highlight && ship.state !== "in_transit" && ship.bodyId === focus.id)
-        : undefined;
-    const shipCenter = parked ? shipField.framedCenter() : null;
-    const cameraKey = `${key}:${shipCenter ? "hull" : "body"}`;
+    const coasting = shipField.framingCoast();
+    const shipCenter = shipField.framedCenter();
+    const parkedCenter = !coasting && focus.level !== "system" ? shipCenter : null;
+    const aimAt = (look: THREE.Vector3, distance: number, profile: boolean) => {
+      controls.target.copy(look);
+      radial.copy(look);
+      if (radial.lengthSq() < 1e-8) radial.set(0.25, 0.15, 1);
+      else radial.normalize();
+      if (profile) {
+        // Sit beside the planet-to-ship line and a bit above it, so the planet
+        // lands on the left of the hull (the card covers the right).
+        radial.y = 0;
+        if (radial.lengthSq() < 1e-8) radial.set(0, 0, 1);
+        else radial.normalize();
+        side.crossVectors(radial, upAxis);
+        if (side.lengthSq() < 1e-8) side.set(1, 0, 0);
+        else side.normalize();
+        follow.copy(side).multiplyScalar(distance * 0.78);
+        follow.addScaledVector(upAxis, distance * 0.48);
+        follow.addScaledVector(radial, distance * 0.22);
+      } else {
+        follow.copy(radial).multiplyScalar(distance);
+        follow.y += distance * 0.22;
+      }
+      camera.position.copy(controls.target).add(follow);
+    };
+    const cameraKey = `${key}:${highlight ?? ""}:${hooks.getFrameRequest()}:${coasting ? "coast" : parkedCenter ? "hull" : "body"}`;
     if (cameraKey !== cameraFrame && !userDrag) {
       cameraFrame = cameraKey;
-      if (shipCenter) {
-        const look = shipCenter.clone();
+      coastReleased = false;
+      if (coasting && shipCenter) {
+        trackCoast = true;
+        const span = Math.max(shipCenter.length(), 6);
+        // Far enough that the planet sits in the open view beside the hull, not under a dock.
+        const dist = focus.level === "system" ? 16 : Math.min(110, Math.max(36, span * 3.3));
+        aimAt(shipCenter, dist, focus.level !== "system");
+      } else if (parkedCenter) {
+        trackCoast = false;
+        const look = parkedCenter.clone();
         const away = look.clone();
         if (away.lengthSq() < 1e-6) away.set(0.35, 0.15, 1);
         else away.normalize();
@@ -306,10 +366,12 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
         follow.y += 1.8;
         camera.position.copy(controls.target).add(follow);
       } else if (focus.level === "system") {
+        trackCoast = false;
         controls.target.set(0, 0, 0);
         follow.set(0, 48, 110);
         camera.position.copy(controls.target).add(follow);
       } else if (focus.level === "moon") {
+        trackCoast = false;
         const look = scenePosition(position(focus.id, t), t, focus);
         const parentId = getBody(focus.id).parentId ?? focus.id;
         const parent = scenePosition(position(parentId, t), t, focus);
@@ -321,18 +383,44 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
         follow.y += 1.6;
         camera.position.copy(controls.target).add(follow);
       } else {
+        trackCoast = false;
         const look = scenePosition(position(focus.id, t), t, focus);
         controls.target.copy(look);
         follow.set(0, 24, 64);
         camera.position.copy(controls.target).add(follow);
       }
     }
-    if (!userDrag && focus.level !== "system") {
-      const look = shipCenter ? shipCenter.clone() : scenePosition(position(focus.id, t), t, focus);
+    if (!userDrag && trackCoast && shipCenter) {
+      const look = shipCenter.clone();
+      const delta = look.sub(controls.target);
+      controls.target.copy(shipCenter);
+      camera.position.add(delta);
+    } else if (!userDrag && !coastReleased && focus.level !== "system") {
+      const look = parkedCenter ? parkedCenter.clone() : scenePosition(position(focus.id, t), t, focus);
       const delta = look.clone().sub(controls.target);
       controls.target.copy(look);
       camera.position.add(delta);
     }
+    if (pointerNdc) {
+      const hoverId = shipField.hovered();
+      if (hoverId) {
+        pointer.x = pointerNdc.x;
+        pointer.y = pointerNdc.y;
+        raycaster.setFromCamera(pointer, camera);
+        const bodyHit = raycaster.intersectObjects(pickables, false)[0];
+        const nearBody = bodyHit?.object.userData.bodyId as string | undefined;
+        if (nearBody && bodyHit?.object) {
+          const shipPx = shipField.pointerDistance(hoverId, pointerNdc);
+          bodyHit.object.getWorldPosition(world);
+          const projected = world.clone().project(camera);
+          const width = canvas.clientWidth || 1;
+          const height = canvas.clientHeight || 1;
+          const bodyPx = Math.hypot((projected.x - pointerNdc.x) * width * 0.5, (projected.y - pointerNdc.y) * height * 0.5);
+          if (shipPx == null || bodyPx + 8 < shipPx) shipField.suppressHover();
+        }
+      }
+    }
+    canvas.style.cursor = shipField.hovered() ? "pointer" : "";
     controls.update();
     const width = canvas.clientWidth || 1;
     const nextIds = new Set<string>();
