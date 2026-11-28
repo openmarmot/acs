@@ -24,6 +24,7 @@ export interface ShipView {
   name: string;
   class: string;
   ownerId: string;
+  ownerColor?: string;
   state: string;
   bodyId: string;
   flight: {
@@ -43,6 +44,7 @@ export interface SceneHooks {
   getFocus: () => Focus;
   getShips: () => ShipView[];
   getHighlight: () => string | null;
+  getCallout: () => { bodyId: string; name: string } | null;
   onPick: (id: string) => void;
 }
 
@@ -351,8 +353,30 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       span.style.top = `${(-projected.y * 0.5 + 0.5) * height}px`;
     }
     for (const span of [...labelRoot.querySelectorAll<HTMLSpanElement>("span")]) {
-      if (span.dataset.ship) continue;
+      if (span.dataset.ship || span.dataset.asset) continue;
       if (!span.dataset.id || !nextIds.has(span.dataset.id)) span.remove();
+    }
+    const callout = hooks.getCallout();
+    const focusedId = focus.level === "system" ? null : focus.id;
+    const calloutNode = callout && focusedId === callout.bodyId ? byId.get(callout.bodyId) : undefined;
+    let assetLabel = labelRoot.querySelector<HTMLSpanElement>('[data-asset="selected"]');
+    if (!callout || !calloutNode?.pivot.visible) {
+      assetLabel?.remove();
+    } else {
+      calloutNode.pivot.getWorldPosition(world);
+      const projected = world.clone().project(camera);
+      if (projected.z > 1) {
+        assetLabel?.remove();
+      } else {
+        if (!assetLabel) {
+          assetLabel = document.createElement("span");
+          assetLabel.dataset.asset = "selected";
+          labelRoot.appendChild(assetLabel);
+        }
+        assetLabel.textContent = callout.name;
+        assetLabel.style.left = `${(projected.x * 0.5 + 0.5) * width}px`;
+        assetLabel.style.top = `${(-projected.y * 0.5 + 0.5) * height}px`;
+      }
     }
     const highlighted = highlight ? ships.find((ship) => ship.id === highlight) : undefined;
     const hoveredId = shipField.hovered();

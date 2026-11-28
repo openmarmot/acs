@@ -1,6 +1,7 @@
 import { activityBand, activityPhrase } from "./activity";
+import type { AssetRef } from "./asset";
 import { bodyLabel, flightBlurb, formatGoods, formatTons, formatWhen, statusLabel } from "./format";
-import { corpColor } from "./shipShape";
+import { displayColor } from "./shipShape";
 
 export interface CorpShip {
   id: string;
@@ -72,6 +73,7 @@ interface LeaderCorp {
   facilities: number;
   legacy: boolean;
   lastActiveMs: number | null;
+  color?: string;
 }
 
 function ShipBlock(props: { ship: CorpShip; onSelect: (ship: CorpShip) => void }) {
@@ -91,7 +93,7 @@ function ShipBlock(props: { ship: CorpShip; onSelect: (ship: CorpShip) => void }
   );
 }
 
-function LocationBlock(props: { location: CorpLocation; onSelectShip: (ship: CorpShip) => void }) {
+function LocationBlock(props: { location: CorpLocation; onSelectShip: (ship: CorpShip) => void; onSelectAsset: (asset: AssetRef) => void }) {
   const location = props.location;
   if (location.kind === "in_transit") {
     return (
@@ -111,30 +113,84 @@ function LocationBlock(props: { location: CorpLocation; onSelectShip: (ship: Cor
       <h4>Facilities</h4>
       {location.facilities.length === 0 && <p className="muted">None.</p>}
       {location.facilities.map((row) => (
-        <p key={row.id} className="asset">
-          {row.name} · {row.kind.replaceAll("_", " ")} · {Math.round(row.condition * 100)}%
-          {row.active ? "" : " · idle"}
-          {row.askPrice != null ? ` · listed ${Math.round(row.askPrice).toLocaleString()} cr` : ""}
-        </p>
+        <button
+          key={row.id}
+          type="button"
+          className="shipbtn"
+          data-asset-id={row.id}
+          data-asset-type="facility"
+          onClick={() =>
+            props.onSelectAsset({
+              assetType: "facility",
+              id: row.id,
+              name: row.name,
+              bodyId: location.bodyId ?? "",
+            })
+          }
+        >
+          <b>{row.name}</b>
+          <span className="muted">
+            {" "}
+            · {row.kind.replaceAll("_", " ")} · {Math.round(row.condition * 100)}%
+            {row.active ? "" : " · idle"}
+            {row.askPrice != null ? ` · listed ${Math.round(row.askPrice).toLocaleString()} cr` : ""}
+          </span>
+        </button>
       ))}
       <h4>Stations</h4>
       {location.warehouses.length === 0 && <p className="muted">No warehouses here.</p>}
       {location.warehouses.map((row) => (
-        <p key={row.id} className="asset">
-          {row.name} · {formatTons(row.capacity)} t
-          {row.listedRate != null && row.listedTons > 0 ? ` · ${formatTons(row.listedTons)} t listed at ${row.listedRate} cr/t/day` : ""}
-          {row.askPrice != null ? ` · listed ${Math.round(row.askPrice).toLocaleString()} cr` : ""}
-          <span className="muted"> · {formatGoods(row.inventory)}</span>
-        </p>
+        <button
+          key={row.id}
+          type="button"
+          className="shipbtn"
+          data-asset-id={row.id}
+          data-asset-type="warehouse"
+          onClick={() =>
+            props.onSelectAsset({
+              assetType: "warehouse",
+              id: row.id,
+              name: row.name,
+              bodyId: location.bodyId ?? "",
+            })
+          }
+        >
+          <b>{row.name}</b>
+          <span className="muted">
+            {" "}
+            · {formatTons(row.capacity)} t
+            {row.listedRate != null && row.listedTons > 0 ? ` · ${formatTons(row.listedTons)} t listed at ${row.listedRate} cr/t/day` : ""}
+            {row.askPrice != null ? ` · listed ${Math.round(row.askPrice).toLocaleString()} cr` : ""} · {formatGoods(row.inventory)}
+          </span>
+        </button>
       ))}
       <h4>Rented bays</h4>
       {location.bays.length === 0 && <p className="muted">No rented space here.</p>}
       {location.bays.map((row) => (
-        <p key={row.id} className="asset">
-          {formatTons(row.tons)} t in {row.warehouseName} ({row.landlordName}) at {row.rate} cr/t/day
-          {row.unpaid > 1 ? <span className="warn"> · unpaid {Math.round(row.unpaid).toLocaleString()} cr</span> : null}
-          <span className="muted"> · {formatGoods(row.inventory)}</span>
-        </p>
+        <button
+          key={row.id}
+          type="button"
+          className="shipbtn"
+          data-asset-id={row.id}
+          data-asset-type="bay"
+          onClick={() =>
+            props.onSelectAsset({
+              assetType: "bay",
+              id: row.id,
+              name: `${formatTons(row.tons)} t in ${row.warehouseName}`,
+              bodyId: location.bodyId ?? "",
+            })
+          }
+        >
+          <b>
+            {formatTons(row.tons)} t in {row.warehouseName}
+          </b>
+          <span className="muted">
+            {" "}
+            · {row.landlordName} · {row.rate} cr/t/day
+            {row.unpaid > 1 ? <span className="warn"> · unpaid {Math.round(row.unpaid).toLocaleString()} cr</span> : null} · {formatGoods(row.inventory)}
+          </span>
+        </button>
       ))}
       <h4>Orbit</h4>
       {location.ships.length === 0 && <p className="muted">No ships at {bodyLabel(location.bodyId ?? location.name)}.</p>}
@@ -155,6 +211,7 @@ export function CorpPanel(props: {
   onClose: () => void;
   onConnect: () => void;
   onSelectShip: (ship: CorpShip) => void;
+  onSelectAsset: (asset: AssetRef) => void;
 }) {
   const corp = props.corp;
   const phrase = activityPhrase(corp.lastActiveMs, props.now);
@@ -172,7 +229,7 @@ export function CorpPanel(props: {
         <div className="sheet-head">
           <div>
             <h2 className="corptitle">
-              <span className="swatch" style={{ background: corpColor(corp.id) }} />
+              <span className="swatch" data-corp-color={corp.color ?? ""} style={{ background: displayColor(corp.color) }} />
               <span className={`dot ${band}`} data-activity={band} title={phrase} role="img" aria-label={phrase} />
               {corp.name}
             </h2>
@@ -198,7 +255,7 @@ export function CorpPanel(props: {
             <p className="kicker">Assets</p>
             {props.detail && locations.length === 0 && <p className="muted">No facilities, warehouses, bays, or ships yet.</p>}
             {locations.map((location) => (
-              <LocationBlock key={location.key} location={location} onSelectShip={props.onSelectShip} />
+              <LocationBlock key={location.key} location={location} onSelectShip={props.onSelectShip} onSelectAsset={props.onSelectAsset} />
             ))}
           </div>
           <div>

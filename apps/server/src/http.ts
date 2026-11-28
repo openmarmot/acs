@@ -211,6 +211,9 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     return { events: sim.corpEvents(id, eventLimit(raw)) };
   });
   app.get("/api/corporations/:id", async (req) => sim.profile((req.params as { id: string }).id));
+  app.get("/api/facilities/:id", async (req) => sim.facilityDetail((req.params as { id: string }).id));
+  app.get("/api/warehouses/:id", async (req) => sim.warehouseDetail((req.params as { id: string }).id));
+  app.get("/api/leases/:id", async (req) => sim.leaseDetail((req.params as { id: string }).id));
   app.get("/api/routes/plan", async (req) => {
     const query = req.query as { from?: string; to?: string; at?: string };
     const from = str(query.from, "from");

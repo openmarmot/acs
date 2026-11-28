@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS corporations (
   reserved_credits REAL NOT NULL DEFAULT 0,
   legacy INTEGER NOT NULL DEFAULT 0,
   created_sim_time REAL NOT NULL,
-  last_active_ms INTEGER
+  last_active_ms INTEGER,
+  color TEXT
 );
 CREATE TABLE IF NOT EXISTS warehouses (
   id TEXT PRIMARY KEY,
@@ -200,6 +201,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
   // Databases created before tokens and last-active were stored still open.
   if (!hasColumn(db, "corporations", "token")) db.exec("ALTER TABLE corporations ADD COLUMN token TEXT");
   if (!hasColumn(db, "corporations", "last_active_ms")) db.exec("ALTER TABLE corporations ADD COLUMN last_active_ms INTEGER");
+  if (!hasColumn(db, "corporations", "color")) db.exec("ALTER TABLE corporations ADD COLUMN color TEXT");
   if (!hasColumn(db, "events", "participants_json")) {
     db.exec("ALTER TABLE events ADD COLUMN participants_json TEXT NOT NULL DEFAULT '[]'");
   }

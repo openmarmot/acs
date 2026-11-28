@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { bodyLabel, flightBlurb, statusLabel } from "./format";
-import { corpColor } from "./shipShape";
+import { displayColor } from "./shipShape";
 
 export interface ShipListRow {
   id: string;
@@ -32,6 +32,7 @@ function placeKey(ship: ShipListRow): string {
 
 export function ShipsPanel(props: {
   ships: ShipListRow[];
+  colors: Record<string, string | undefined>;
   loading: boolean;
   error: string | null;
   highlightId: string | null;
@@ -120,7 +121,7 @@ export function ShipsPanel(props: {
                   </td>
                   <td>
                     <span className="owner">
-                      <span className="swatch" style={{ background: corpColor(ship.ownerId) }} />
+                      <span className="swatch" style={{ background: displayColor(props.colors[ship.ownerId]) }} />
                       {ship.ownerName}
                     </span>
                   </td>

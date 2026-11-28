@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { ACTIVITY_GREEN_MS, ACTIVITY_WRITE_INTERVAL_MS, ACTIVITY_YELLOW_MS, activityBand } from "../src/activity.js";
+import { LUNA_COLOR, MARS_COLOR, TERRA_COLOR, colorDistance, nextCorpColor } from "../src/colors.js";
 import { openDatabase } from "../src/db.js";
 import { createApp, type AppContext } from "../src/http.js";
 
@@ -24,11 +25,11 @@ afterEach(async () => {
   }
 });
 
-async function register(ctx: AppContext, name: string): Promise<{ token: string; id: string; credits: number }> {
+async function register(ctx: AppContext, name: string): Promise<{ token: string; id: string; credits: number; color: string }> {
   const res = await ctx.app.inject({ method: "POST", url: "/api/corporations", payload: { name } });
   expect(res.statusCode, res.body).toBe(200);
   const body = res.json();
-  return { token: body.token, id: body.corporation.id, credits: body.corporation.credits };
+  return { token: body.token, id: body.corporation.id, credits: body.corporation.credits, color: body.corporation.color };
 }
 
 function auth(token: string) {
@@ -380,12 +381,14 @@ describe("acs world", () => {
     const names = (db.prepare("PRAGMA table_info(corporations)").all() as { name: string }[]).map((column) => column.name);
     expect(names).toContain("token");
     expect(names).toContain("last_active_ms");
-    const row = db.prepare("SELECT name, token, last_active_ms FROM corporations WHERE id = ?").get("corp_old") as {
+    expect(names).toContain("color");
+    const row = db.prepare("SELECT name, token, last_active_ms, color FROM corporations WHERE id = ?").get("corp_old") as {
       name: string;
       token: string | null;
       last_active_ms: number | null;
+      color: string | null;
     };
-    expect(row).toEqual({ name: "Old Books", token: null, last_active_ms: null });
+    expect(row).toEqual({ name: "Old Books", token: null, last_active_ms: null, color: null });
     db.close();
   });
 
@@ -993,6 +996,165 @@ describe("acs world", () => {
     });
     expect(cancel.statusCode, cancel.body).toBe(200);
     expect((await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) })).json().corp.reservedCredits).toBeCloseTo(0, 4);
+  });
+
+  it("gives every corporation a distinct stored color, including rows that predate the column", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acs-"));
+    const dbPath = path.join(dir, "acs.db");
+    const first = await createApp({ dbPath, tick: false });
+    const created = await register(first, "Palette Mining");
+    expect(created.color).toMatch(/^#[0-9a-f]{6}$/);
+    const seen = new Set<string>([TERRA_COLOR, LUNA_COLOR, MARS_COLOR, created.color]);
+    expect(seen.size).toBe(4);
+    for (let i = 0; i < 10; i++) {
+      const next = await register(first, `Palette ${i} Mining`);
+      expect(seen.has(next.color)).toBe(false);
+      expect(colorDistance(next.color, "#7ee0ff")).toBeGreaterThan(24);
+      seen.add(next.color);
+    }
+    const board = await first.app.inject({ method: "GET", url: "/api/leaderboard" });
+    const rows = board.json() as Array<{ id: string; name: string; color: string }>;
+    const colors = rows.map((row) => row.color);
+    expect(new Set(colors).size).toBe(colors.length);
+    expect(rows.find((row) => row.name === "Terra Directorate")?.color).toBe(TERRA_COLOR);
+    expect(rows.find((row) => row.name === "Luna Compact")?.color).toBe(LUNA_COLOR);
+    expect(rows.find((row) => row.name === "Mars Authority")?.color).toBe(MARS_COLOR);
+    const terra = rows.find((row) => row.name === "Terra Directorate");
+    const profile = await first.app.inject({ method: "GET", url: `/api/corporations/${terra?.id}` });
+    expect(profile.json().color).toBe(TERRA_COLOR);
+    const snapshot = await first.app.inject({ method: "GET", url: "/api/world/snapshot" });
+    expect(snapshot.json().leaderboard.find((row: { name: string }) => row.name === "Luna Compact").color).toBe(LUNA_COLOR);
+    const briefing = await first.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(created.token) });
+    expect(briefing.json().corp.color).toBe(created.color);
+    expect(briefing.body).not.toContain(created.token);
+    expect(nextCorpColor("Palette Mining", colors.filter((color) => color !== created.color))).toBe(created.color);
+    await first.close();
+
+    const raw = new DatabaseSync(dbPath);
+    raw.prepare("UPDATE corporations SET color = NULL WHERE id = ?").run(created.id);
+    raw.close();
+    const second = await createApp({ dbPath, tick: false });
+    open.push(second);
+    const restored = await second.app.inject({ method: "GET", url: `/api/corporations/${created.id}` });
+    expect(restored.json().color).toBe(created.color);
+    const again = (await second.app.inject({ method: "GET", url: "/api/leaderboard" })).json() as Array<{ name: string; color: string }>;
+    expect(new Set(again.map((row) => row.color)).size).toBe(again.length);
+    expect(again.find((row) => row.name === "Mars Authority")?.color).toBe(MARS_COLOR);
+    expect(again.find((row) => row.name === "Terra Directorate")?.color).toBe(TERRA_COLOR);
+  });
+
+  it("serves facility, warehouse, and bay details without a token", async () => {
+    const ctx = await boot();
+    const board = await ctx.app.inject({ method: "GET", url: "/api/leaderboard" });
+    const terra = board.json().find((entry: { name: string }) => entry.name === "Terra Directorate") as { id: string };
+    const profile = await ctx.app.inject({ method: "GET", url: `/api/corporations/${terra.id}` });
+    const earth = profile.json().locations.find((location: { bodyId: string | null }) => location.bodyId === "earth");
+    const mine = earth.facilities.find((facility: { name: string }) => facility.name === "Atacama Open Pit");
+    const refinery = earth.facilities.find((facility: { name: string }) => facility.name === "Escondida Metals");
+    const yard = earth.facilities.find((facility: { name: string }) => facility.name === "Kourou Yard");
+    const depot = earth.warehouses[0];
+
+    const mined = await ctx.app.inject({ method: "GET", url: `/api/facilities/${mine.id}` });
+    expect(mined.statusCode).toBe(200);
+    expect(mined.json()).toMatchObject({
+      id: mine.id,
+      assetType: "facility",
+      name: "Atacama Open Pit",
+      kind: "mine_metal",
+      ownerName: "Terra Directorate",
+      bodyId: "earth",
+      bodyName: "Earth",
+      capacity: 18,
+      condition: 1,
+      active: true,
+      output: "metal_ore",
+      inputs: {},
+      tonnesPerDay: 9.9,
+      inventory: null,
+      askPrice: null,
+      forSale: null,
+    });
+    expect(mined.json().events).toEqual([]);
+    expect(mined.body).not.toMatch(/token/);
+
+    const refined = await ctx.app.inject({ method: "GET", url: `/api/facilities/${refinery.id}` });
+    expect(refined.json()).toMatchObject({
+      kind: "refinery_metals",
+      output: "refined_metals",
+      inputs: { metal_ore: 2 },
+      tonnesPerDay: 8,
+      active: true,
+    });
+    const shipyard = await ctx.app.inject({ method: "GET", url: `/api/facilities/${yard.id}` });
+    expect(shipyard.json().output).toBeNull();
+    expect(shipyard.json().tonnesPerDay).toBeNull();
+    expect(shipyard.json().productionNote).toMatch(/shipyard/i);
+
+    const station = await ctx.app.inject({ method: "GET", url: `/api/warehouses/${depot.id}` });
+    expect(station.statusCode).toBe(200);
+    expect(station.json()).toMatchObject({
+      assetType: "warehouse",
+      name: "Quito Depot",
+      kind: "warehouse",
+      ownerName: "Terra Directorate",
+      bodyId: "earth",
+      capacity: 12000,
+    });
+    expect(station.json().inventory.propellant).toBeGreaterThan(0);
+    expect(station.json().listedTons).toBeGreaterThan(0);
+    expect(station.body).not.toMatch(/token/);
+
+    const moon = await ctx.app.inject({ method: "GET", url: "/api/markets/moon" });
+    const listed = moon.json().assets.find((asset: { assetType: string }) => asset.assetType === "facility");
+    const before = await ctx.app.inject({ method: "GET", url: `/api/facilities/${listed.assetId}` });
+    expect(before.json().name).toBe("Retired Prospector");
+    expect(before.json().forSale).toEqual({ askPrice: 28000 });
+    const buyer = await register(ctx, "Detail Reader");
+    const bought = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/buy",
+      headers: auth(buyer.token),
+      payload: { assetType: "facility", assetId: listed.assetId },
+    });
+    expect(bought.statusCode, bought.body).toBe(200);
+    const after = await ctx.app.inject({ method: "GET", url: `/api/facilities/${listed.assetId}` });
+    expect(after.json().ownerId).toBe(buyer.id);
+    expect(after.json().askPrice).toBeNull();
+    expect(after.json().forSale).toBeNull();
+    expect(after.json().events.some((event: { type: string; message: string }) => event.type === "asset_sale" && event.message.includes("Retired Prospector"))).toBe(true);
+
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const ask = market.json().space.asks[0];
+    const lease = await ctx.app.inject({
+      method: "POST",
+      url: "/api/leases",
+      headers: auth(buyer.token),
+      payload: { warehouseId: ask.warehouseId, tons: 40 },
+    });
+    expect(lease.statusCode, lease.body).toBe(200);
+    const bay = await ctx.app.inject({ method: "GET", url: `/api/leases/${lease.json().leaseId}` });
+    expect(bay.statusCode).toBe(200);
+    expect(bay.json()).toMatchObject({
+      assetType: "bay",
+      kind: "bay",
+      ownerId: buyer.id,
+      ownerName: "Detail Reader",
+      landlordName: "Terra Directorate",
+      warehouseName: "Quito Depot",
+      bodyId: "earth",
+      capacity: 40,
+      active: true,
+      askPrice: null,
+    });
+    expect(bay.json().inventory.propellant).toBe(0);
+    expect(bay.json().events.some((event: { type: string; message: string }) => event.type === "lease" && event.message.includes("Quito Depot"))).toBe(true);
+    const stationAfter = await ctx.app.inject({ method: "GET", url: `/api/warehouses/${ask.warehouseId}` });
+    expect(stationAfter.json().events.some((event: { type: string }) => event.type === "lease")).toBe(true);
+    expect(bay.body).not.toMatch(/"token"/);
+
+    expect((await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_missing" })).statusCode).toBe(404);
+    expect((await ctx.app.inject({ method: "GET", url: "/api/warehouses/wh_missing" })).statusCode).toBe(404);
+    expect((await ctx.app.inject({ method: "GET", url: "/api/leases/lease_missing" })).statusCode).toBe(404);
   });
 });
 
