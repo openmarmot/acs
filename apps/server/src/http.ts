@@ -5,7 +5,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
-import { BUILD } from "./content.js";
+import { worldRules } from "./content.js";
 import { ApiError, str } from "./errors.js";
 import { Simulation, type GoodLine } from "./sim.js";
 
@@ -27,16 +27,16 @@ interface SocketLike {
   on: (event: string, listener: () => void) => void;
 }
 
-function playbookPath(): string {
+function repoMarkdown(name: string): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path.resolve(here, "../../../PLAY.md"),
-    path.resolve(here, "../../PLAY.md"),
-    path.resolve(process.cwd(), "PLAY.md"),
-    path.resolve(process.cwd(), "../../PLAY.md"),
+    path.resolve(here, "../../../", name),
+    path.resolve(here, "../../", name),
+    path.resolve(process.cwd(), name),
+    path.resolve(process.cwd(), "../../", name),
   ];
   const found = candidates.find((candidate) => existsSync(candidate));
-  if (!found) throw new Error(`PLAY.md not found. Looked in ${candidates.join(", ")}`);
+  if (!found) throw new Error(`${name} not found. Looked in ${candidates.join(", ")}`);
   return found;
 }
 
@@ -92,9 +92,33 @@ function resolveWebFile(root: string, urlPath: string): string | null {
   return file;
 }
 
+function snakeFields(value: unknown, found: string[] = []): string[] {
+  if (Array.isArray(value)) {
+    for (const item of value) snakeFields(item, found);
+    return found;
+  }
+  if (value && typeof value === "object") {
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      if (key.includes("_")) found.push(key);
+      snakeFields(child, found);
+    }
+  }
+  return found;
+}
+
 function jsonBody(body: unknown): Record<string, unknown> {
-  if (body && typeof body === "object" && !Array.isArray(body)) return body as Record<string, unknown>;
-  return {};
+  if (body == null || body === "") return {};
+  if (!body || typeof body !== "object" || Array.isArray(body)) return {};
+  const record = body as Record<string, unknown>;
+  const bad = [...new Set(snakeFields(record))];
+  if (bad.length > 0) {
+    throw new ApiError(
+      400,
+      "snake_case",
+      `JSON fields are camelCase. Rename ${bad.join(", ")}. For example body_id is bodyId, target_tons is targetTons, limit_price is limitPrice, and goods_requested is goodsRequested.`,
+    );
+  }
+  return record;
 }
 
 function eventLimit(raw: string | undefined): number {
@@ -109,6 +133,21 @@ function eventLimit(raw: string | undefined): number {
 export async function createApp(opts: AppOptions): Promise<AppContext> {
   const sim = new Simulation(opts.dbPath, opts.now);
   const app = Fastify({ logger: false });
+  // Clients often POST a cancel with Content-Type: application/json and no body. The default parser rejects that.
+  app.removeContentTypeParser("application/json");
+  app.addContentTypeParser("application/json", { parseAs: "string" }, (_req, raw, done) => {
+    const text = typeof raw === "string" ? raw : "";
+    if (text.trim() === "") {
+      done(null, {});
+      return;
+    }
+    try {
+      done(null, JSON.parse(text) as unknown);
+    } catch {
+      const error = new ApiError(400, "bad_json", "The request body is not valid JSON. Send a JSON object, or an empty body.");
+      done(error, undefined);
+    }
+  });
   await app.register(cors, { origin: true });
   await app.register(websocket);
 
@@ -153,16 +192,15 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
   app.get("/api/health", async () => ({ ok: true, ...sim.clockView() }));
   app.get("/play.md", async (_req, reply) => {
     reply.type("text/markdown; charset=utf-8");
-    return readFileSync(playbookPath(), "utf8");
+    return readFileSync(repoMarkdown("PLAY.md"), "utf8");
+  });
+  app.get("/ARCHITECTURE.md", async (_req, reply) => {
+    reply.type("text/markdown; charset=utf-8");
+    return readFileSync(repoMarkdown("ARCHITECTURE.md"), "utf8");
   });
   app.get("/api/world/bodies", async () => sim.bodiesPayload());
   app.get("/api/world/snapshot", async () => sim.snapshot());
-  app.get("/api/world/recipes", async () =>
-    Object.entries(BUILD).map(([id, recipe]) => ({
-      id,
-      ...recipe,
-    })),
-  );
+  app.get("/api/world/recipes", async () => worldRules());
   app.get("/api/leaderboard", async () => sim.leaderboard());
   app.get("/api/markets/:bodyId", async (req) => sim.market((req.params as { bodyId: string }).bodyId));
   app.get("/api/ships", async () => sim.shipList());
@@ -307,12 +345,28 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     const body = jsonBody(req.body);
     return sim.mutate(() => sim.buyAsset(corp.id, String(body.assetType ?? ""), String(body.assetId ?? "")));
   });
+  app.post("/api/assets/unlist", async (req) => {
+    const corp = auth(req.headers.authorization);
+    const body = jsonBody(req.body);
+    sim.mutate(() => sim.listAsset(corp.id, String(body.assetType ?? ""), String(body.assetId ?? ""), null));
+    return { ok: true, listed: false };
+  });
   app.post("/api/construction", async (req) => {
     const corp = auth(req.headers.authorization);
     const body = jsonBody(req.body);
     return sim.mutate(() => sim.construct(corp.id, String(body.bodyId ?? ""), String(body.recipe ?? "")));
   });
+  app.delete("/api/construction/:id", async (req) => {
+    const corp = auth(req.headers.authorization);
+    return sim.mutate(() => sim.cancelConstruction(corp.id, (req.params as { id: string }).id));
+  });
 
+  app.get("/api/ships/:id/quote", async (req) => {
+    const corp = auth(req.headers.authorization);
+    const query = req.query as { to?: string; preference?: string };
+    const preference = query.preference === undefined || query.preference === "" ? undefined : query.preference;
+    return sim.quoteFlight(corp.id, (req.params as { id: string }).id, str(query.to, "to"), preference);
+  });
   app.post("/api/ships/:id/load", async (req) => {
     const corp = auth(req.headers.authorization);
     const body = jsonBody(req.body);
@@ -327,7 +381,9 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     const corp = auth(req.headers.authorization);
     const body = jsonBody(req.body);
     const preference = body.preference === undefined ? undefined : String(body.preference);
-    return sim.mutate(() => sim.launch(corp.id, (req.params as { id: string }).id, String(body.toBodyId ?? ""), preference));
+    const shipId = (req.params as { id: string }).id;
+    if (body.dryRun === true) return sim.quoteFlight(corp.id, shipId, String(body.toBodyId ?? ""), preference);
+    return sim.mutate(() => sim.launch(corp.id, shipId, String(body.toBodyId ?? ""), preference));
   });
   app.post("/api/ships/:id/cancel-launch", async (req) => {
     const corp = auth(req.headers.authorization);
@@ -353,6 +409,7 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
         goodsOffered: (body.goodsOffered as GoodLine[] | undefined) ?? [],
         goodsRequested: (body.goodsRequested as GoodLine[] | undefined) ?? [],
         note: body.note === undefined ? undefined : String(body.note),
+        expiresAt: body.expiresAt === undefined || body.expiresAt === null ? undefined : Number(body.expiresAt),
       }),
     );
   });

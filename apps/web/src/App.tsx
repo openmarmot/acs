@@ -20,7 +20,7 @@ interface Snapshot {
   ships: Array<ShipView & { ownerName: string; ownerId: string }>;
   facilities: Array<{ id: string; name: string; kind: string; bodyId: string; ownerName: string; askPrice: number | null; condition: number }>;
   warehouses: Array<{ id: string; name: string; bodyId: string; ownerName: string; capacity: number; listedTons: number; listedRate: number | null; storedTons: number; leasedTons: number }>;
-  events: Array<{ id: number; sim_time: number; type: string; message: string }>;
+  events: Array<{ id: number; simTime: number; iso?: string; type: string; message: string }>;
   leaderboard: Array<{ id: string; name: string; credits: number; population: number; ships: number; facilities: number; legacy: boolean; lastActiveMs: number | null }>;
 }
 
@@ -30,7 +30,14 @@ type Modal =
   | { kind: "connect"; corpId: string; name: string; loading: boolean; token: string | null; error: string | null };
 
 interface Market {
-  commodities: Record<string, { bids: Array<{ qty: number; price: number }>; asks: Array<{ qty: number; price: number }> }>;
+  commodities: Record<
+    string,
+    {
+      bids: Array<{ qty: number; price: number }>;
+      asks: Array<{ qty: number; price: number }>;
+      depth?: { totalBidTons: number; bestBid: number | null; bidCount: number; totalAskTons: number; bestAsk: number | null; askCount: number };
+    }
+  >;
   space: { asks: Array<{ name: string; tons: number; rate: number; ownerCorpId: string }> };
   assets: Array<{ name: string; kind: string; price: number; assetType: string }>;
 }
@@ -437,7 +444,7 @@ export function App() {
             {getBody(selected).parentId ? ` of ${getBody(getBody(selected).parentId!).name}` : ""}. Click a body to focus its orbit.
           </p>
           <h2>Market</h2>
-          {market && Object.keys(market.commodities).length > 0 ? (
+          {market && Object.values(market.commodities).some((book) => (book.depth?.bidCount ?? book.bids.length) > 0 || (book.depth?.askCount ?? book.asks.length) > 0) ? (
             <table>
               <thead>
                 <tr>
@@ -447,13 +454,15 @@ export function App() {
                 </tr>
               </thead>
               <tbody>
-                {Object.entries(market.commodities).map(([name, book]) => (
-                  <tr key={name}>
-                    <td>{name}</td>
-                    <td className="num">{book.bids[0] ? book.bids[0].price : "—"}</td>
-                    <td className="num">{book.asks[0] ? book.asks[0].price : "—"}</td>
-                  </tr>
-                ))}
+                {Object.entries(market.commodities)
+                  .filter(([, book]) => (book.depth?.bidCount ?? book.bids.length) > 0 || (book.depth?.askCount ?? book.asks.length) > 0)
+                  .map(([name, book]) => (
+                    <tr key={name}>
+                      <td>{name}</td>
+                      <td className="num">{book.depth?.bestBid != null ? `${book.depth.bestBid} · ${book.depth.totalBidTons} t` : book.bids[0] ? book.bids[0].price : "—"}</td>
+                      <td className="num">{book.depth?.bestAsk != null ? `${book.depth.bestAsk} · ${book.depth.totalAskTons} t` : book.asks[0] ? book.asks[0].price : "—"}</td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           ) : (

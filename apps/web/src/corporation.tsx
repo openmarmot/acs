@@ -57,7 +57,7 @@ export interface CorpDetail {
 
 export interface CorpEvent {
   id: number;
-  t: number;
+  simTime: number;
   iso: string;
   type: string;
   message: string;

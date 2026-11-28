@@ -137,7 +137,8 @@ CREATE TABLE IF NOT EXISTS offers (
   goods_requested_json TEXT NOT NULL,
   note TEXT,
   status TEXT NOT NULL,
-  created_sim_time REAL NOT NULL
+  created_sim_time REAL NOT NULL,
+  expires_at REAL
 );
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
@@ -155,7 +156,9 @@ CREATE TABLE IF NOT EXISTS constructions (
   recipe TEXT NOT NULL,
   completes_at REAL NOT NULL,
   status TEXT NOT NULL,
-  created_sim_time REAL NOT NULL
+  created_sim_time REAL NOT NULL,
+  credits_paid REAL NOT NULL DEFAULT 0,
+  payee_corp_id TEXT
 );
 CREATE TABLE IF NOT EXISTS space_bids (
   id TEXT PRIMARY KEY,
@@ -173,7 +176,8 @@ CREATE TABLE IF NOT EXISTS events (
   corp_id TEXT,
   public INTEGER NOT NULL,
   message TEXT NOT NULL,
-  payload_json TEXT NOT NULL
+  payload_json TEXT NOT NULL,
+  participants_json TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_orders_book ON orders(body_id, commodity, status);
 CREATE INDEX IF NOT EXISTS idx_lots_container ON lots(container_id);
@@ -196,7 +200,20 @@ export function openDatabase(dbPath: string): DatabaseSync {
   // Databases created before tokens and last-active were stored still open.
   if (!hasColumn(db, "corporations", "token")) db.exec("ALTER TABLE corporations ADD COLUMN token TEXT");
   if (!hasColumn(db, "corporations", "last_active_ms")) db.exec("ALTER TABLE corporations ADD COLUMN last_active_ms INTEGER");
+  if (!hasColumn(db, "events", "participants_json")) {
+    db.exec("ALTER TABLE events ADD COLUMN participants_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!hasColumn(db, "offers", "expires_at")) db.exec("ALTER TABLE offers ADD COLUMN expires_at REAL");
+  if (!hasColumn(db, "constructions", "credits_paid")) {
+    db.exec("ALTER TABLE constructions ADD COLUMN credits_paid REAL NOT NULL DEFAULT 0");
+  }
+  if (!hasColumn(db, "constructions", "payee_corp_id")) db.exec("ALTER TABLE constructions ADD COLUMN payee_corp_id TEXT");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_corporations_token ON corporations(token)");
+  // Events written before participants existed still name one corporation in corp_id.
+  db.exec(
+    `UPDATE events SET participants_json = json_array(corp_id)
+     WHERE corp_id IS NOT NULL AND (participants_json IS NULL OR participants_json = '[]')`,
+  );
   return db;
 }
 
