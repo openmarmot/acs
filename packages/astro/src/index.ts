@@ -24,6 +24,7 @@ export {
   keplerState,
   propagate,
   propellantForDeltaV,
+  propellantForLoadedTank,
   rotatePerifocal,
   stateFromMeanAnomaly,
   stumpffC,

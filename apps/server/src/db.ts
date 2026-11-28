@@ -139,7 +139,8 @@ CREATE TABLE IF NOT EXISTS offers (
   note TEXT,
   status TEXT NOT NULL,
   created_sim_time REAL NOT NULL,
-  expires_at REAL
+  expires_at REAL,
+  expiry_warned INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
@@ -159,7 +160,8 @@ CREATE TABLE IF NOT EXISTS constructions (
   status TEXT NOT NULL,
   created_sim_time REAL NOT NULL,
   credits_paid REAL NOT NULL DEFAULT 0,
-  payee_corp_id TEXT
+  payee_corp_id TEXT,
+  name TEXT
 );
 CREATE TABLE IF NOT EXISTS space_bids (
   id TEXT PRIMARY KEY,
@@ -206,10 +208,12 @@ export function openDatabase(dbPath: string): DatabaseSync {
     db.exec("ALTER TABLE events ADD COLUMN participants_json TEXT NOT NULL DEFAULT '[]'");
   }
   if (!hasColumn(db, "offers", "expires_at")) db.exec("ALTER TABLE offers ADD COLUMN expires_at REAL");
+  if (!hasColumn(db, "offers", "expiry_warned")) db.exec("ALTER TABLE offers ADD COLUMN expiry_warned INTEGER NOT NULL DEFAULT 0");
   if (!hasColumn(db, "constructions", "credits_paid")) {
     db.exec("ALTER TABLE constructions ADD COLUMN credits_paid REAL NOT NULL DEFAULT 0");
   }
   if (!hasColumn(db, "constructions", "payee_corp_id")) db.exec("ALTER TABLE constructions ADD COLUMN payee_corp_id TEXT");
+  if (!hasColumn(db, "constructions", "name")) db.exec("ALTER TABLE constructions ADD COLUMN name TEXT");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_corporations_token ON corporations(token)");
   // Events written before participants existed still name one corporation in corp_id.
   db.exec(

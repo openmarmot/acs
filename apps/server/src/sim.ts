@@ -2,7 +2,7 @@ import {
   BODIES,
   DEFAULT_EPOCH_S,
   planRoutes,
-  propellantForDeltaV,
+  propellantForLoadedTank,
   simTimeToIso,
   tryBody,
   type RouteOption,
@@ -23,6 +23,7 @@ import {
   LIFE_PER_PERSON_DAY,
   MAX_OFFER_TTL_S,
   MINE_OUTPUT,
+  OFFER_EXPIRING_SOON_S,
   PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
   SHIP_CLASSES,
@@ -163,10 +164,19 @@ export interface FlightPlan {
 interface ObserverFlight {
   fromBodyId: string;
   toBodyId: string;
+  kind: string;
+  deltaV: number;
+  deltaVDepart: number;
+  deltaVArrive: number;
+  propellantBurn: number;
+  tankAfter: number;
+  shortfall: number;
+  feasible: boolean;
   departAt: number;
   arriveAt: number;
   departIso: string;
   arriveIso: string;
+  tofSeconds: number;
 }
 
 interface ObserverShip {
@@ -196,7 +206,17 @@ interface CorpLocation {
   kind: "body" | "in_transit";
   bodyId: string | null;
   name: string;
-  facilities: Array<{ id: string; name: string; kind: string; condition: number; active: boolean; askPrice: number | null }>;
+  facilities: Array<{
+    id: string;
+    name: string;
+    kind: string;
+    condition: number;
+    active: boolean;
+    askPrice: number | null;
+    capacity: number;
+    tonnesPerDay: number | null;
+    output: string | null;
+  }>;
   warehouses: Array<{
     id: string;
     name: string;
@@ -410,7 +430,7 @@ export class Simulation {
     });
   }
 
-  corpByToken(token: string): Corp {
+  corpByToken(token: string, opts?: { activity?: boolean }): Corp {
     const presented = token.trim();
     const byPlain = presented ? get<Corp>(this.db, "SELECT * FROM corporations WHERE token = ?", presented) : undefined;
     const row = byPlain ?? (presented ? get<Corp>(this.db, "SELECT * FROM corporations WHERE token_hash = ?", hashToken(presented)) : undefined);
@@ -421,7 +441,7 @@ export class Simulation {
         "That bearer token does not match a corporation. Register with POST /api/corporations and save the token, or copy one from the observer's Connect AI button.",
       );
     }
-    this.noteActivity(row);
+    if (opts?.activity !== false) this.noteActivity(row);
     return row;
   }
 
@@ -510,11 +530,14 @@ export class Simulation {
 
   private groundContainers(corpId: string, bodyId: string): Container[] {
     const rows = all<Container>(this.db, "SELECT * FROM containers WHERE owner_corp_id = ? AND body_id = ?", corpId, bodyId);
-    return rows.filter((c) => {
-      if (c.kind !== "hold" || !c.ship_id) return true;
-      const ship = get<Ship>(this.db, "SELECT * FROM ships WHERE id = ?", c.ship_id);
-      return !!ship && ship.state === "orbiting";
-    });
+    return rows.filter((c) => this.containerOnSite(c));
+  }
+
+  /** A filed flight takes the hold off the site, even while departAt is still ahead. */
+  private containerOnSite(container: Container): boolean {
+    if (container.kind !== "hold" || !container.ship_id) return true;
+    const ship = get<Ship>(this.db, "SELECT * FROM ships WHERE id = ?", container.ship_id);
+    return !!ship && ship.state === "orbiting" && !ship.flight_json;
   }
 
   private storedTons(containerId: string): number {
@@ -1206,13 +1229,17 @@ export class Simulation {
       if (ship.state !== "orbiting" || ship.flight_json) {
         throw new ApiError(400, "ship_busy", "Only an orbiting ship with no filed flight plan can be listed. Wait until it arrives, or cancel the launch.");
       }
+      const previous = ship.ask_price;
       run(this.db, "UPDATE ships SET ask_price = ? WHERE id = ?", price, ship.id);
+      this.noteDelist(corpId, "ship", ship.id, ship.name, previous, price);
       return;
     }
     if (assetType === "facility") {
       const fac = this.facility(assetId);
       if (fac.owner_corp_id !== corpId) throw new ApiError(403, "not_owner", "You do not own that facility.");
+      const previous = fac.ask_price;
       run(this.db, "UPDATE facilities SET ask_price = ? WHERE id = ?", price, fac.id);
+      this.noteDelist(corpId, "facility", fac.id, fac.name, previous, price);
       return;
     }
     if (assetType === "warehouse") {
@@ -1222,7 +1249,9 @@ export class Simulation {
       if (price != null && this.storedTons(owner.id) > 1e-6) {
         throw new ApiError(400, "warehouse_not_empty", `Move your ${tons(this.storedTons(owner.id))} t out of ${wh.name} before listing it. Leased bays can stay; your own cargo conveys and is blocked on purpose.`);
       }
+      const previous = wh.ask_price;
       run(this.db, "UPDATE warehouses SET ask_price = ? WHERE id = ?", price, wh.id);
+      this.noteDelist(corpId, "warehouse", wh.id, wh.name, previous, price);
       return;
     }
     throw new ApiError(400, "bad_asset", 'assetType must be "ship", "facility", or "warehouse".');
@@ -1309,7 +1338,7 @@ export class Simulation {
     return { price, fee, feeRate: FEE, buyerPaid, sellerReceived: price, conveyed };
   }
 
-  construct(corpId: string, bodyIdRaw: string, recipeId: string): { id: string; completesAt: number; creditsPaid: number } {
+  construct(corpId: string, bodyIdRaw: string, recipeId: string, nameRaw?: string): { id: string; completesAt: number; creditsPaid: number; name: string | null } {
     const bodyId = this.body(bodyIdRaw);
     const recipe = BUILD[recipeId];
     if (!recipe) {
@@ -1363,9 +1392,10 @@ export class Simulation {
     }
     const id = nid("job");
     const completesAt = this.simTime + recipe.days * 86400;
+    const name = this.optionalName(nameRaw);
     run(
       this.db,
-      "INSERT INTO constructions (id, corp_id, body_id, recipe, completes_at, status, created_sim_time, credits_paid, payee_corp_id) VALUES (?, ?, ?, ?, ?, 'building', ?, ?, ?)",
+      "INSERT INTO constructions (id, corp_id, body_id, recipe, completes_at, status, created_sim_time, credits_paid, payee_corp_id, name) VALUES (?, ?, ?, ?, ?, 'building', ?, ?, ?, ?)",
       id,
       corpId,
       bodyId,
@@ -1374,13 +1404,14 @@ export class Simulation {
       this.simTime,
       creditsLeave,
       payee,
+      name,
     );
-    this.log("construction", `${corp.name} started ${recipeId} at ${bodyId}.`, {
+    this.log("construction", `${corp.name} started ${recipeId} at ${bodyId}${name ? ` (${name})` : ""}.`, {
       corpId,
       public: true,
-      payload: { id, completesAt, creditsPaid: creditsLeave, payeeCorpId: payee },
+      payload: { id, completesAt, creditsPaid: creditsLeave, payeeCorpId: payee, name },
     });
-    return { id, completesAt, creditsPaid: creditsLeave };
+    return { id, completesAt, creditsPaid: creditsLeave, name };
   }
 
   /**
@@ -1548,31 +1579,38 @@ export class Simulation {
     };
   }
 
-  launch(corpId: string, shipId: string, toBodyIdRaw: string, preference?: string): FlightPlan & { dryRun: false; propellantBurn: number; tankAfter: number } {
+  launch(corpId: string, shipId: string, toBodyIdRaw: string, preference?: string): FlightLeg & {
+    dryRun: false;
+    shipId: string;
+    fromBodyId: string;
+    toBodyId: string;
+    askPrice: null;
+  } {
     const ship = this.ownShip(corpId, shipId);
     this.assertDocked(ship);
     const solved = this.solveFlight(ship, toBodyIdRaw, preference);
-    const option = solved.options.find((row) => row.kind === solved.pref) ?? solved.options[0]!;
-    const fuel = propellantForDeltaV(solved.dry, option.deltaV, ship.isp_s);
-    if (ship.tank_tons + 1e-6 < fuel.propellantTons) {
-      const legs = solved.options.map((row) => this.flightLeg(ship, solved.dry, row));
+    const legs = solved.options.map((row) => this.flightLeg(ship, solved.dry, row));
+    const leg = legs.find((row) => row.kind === solved.pref) ?? legs[0]!;
+    const option = solved.options.find((row) => row.kind === leg.kind) ?? solved.options[0]!;
+    if (!leg.feasible) {
       throw new ApiError(
         400,
         "insufficient_propellant",
-        `The ${option.kind} route from ${ship.body_id} to ${solved.toBodyId} needs ${fuel.propellantTons.toFixed(2)} t of tank propellant for ${option.deltaV.toFixed(2)} km/s (dry mass ${ship.dry_mass_tons} t + cargo ${solved.cargo.toFixed(2)} t, Isp ${ship.isp_s} s). The tank has ${ship.tank_tons.toFixed(2)} t of ${ship.tank_capacity} t. Load propellant or unload cargo, or POST again with preference "faster" or "min_delta_v". GET /api/ships/${ship.id}/quote quotes this without burning.`,
+        `The ${leg.kind} route from ${ship.body_id} to ${solved.toBodyId} needs ${leg.propellantBurn.toFixed(2)} t of tank propellant for ${leg.deltaV.toFixed(2)} km/s (hull ${ship.dry_mass_tons} t + cargo ${solved.cargo.toFixed(2)} t, Isp ${ship.isp_s} s). That figure is the exact load. Leftover propellant is payload, so a fuller tank burns more, but the tank must hold at least this much. The tank has ${ship.tank_tons.toFixed(2)} t of ${ship.tank_capacity} t. Load propellant or unload cargo, or POST again with preference "faster" or "min_delta_v". GET /api/ships/${ship.id}/quote quotes this without burning.`,
         {
-          needed: tons(fuel.propellantTons),
+          needed: leg.propellantBurn,
+          shortfall: leg.shortfall,
           tank: tons(ship.tank_tons),
           tankCapacity: ship.tank_capacity,
           fuelCapacity: ship.tank_capacity,
-          deltaV: option.deltaV,
+          deltaV: leg.deltaV,
           cargo: tons(solved.cargo),
           options: legs,
         },
       );
     }
-    const burned = tons(fuel.propellantTons);
-    const tankAfter = tons(ship.tank_tons - burned);
+    const burned = leg.propellantBurn;
+    const tankAfter = leg.tankAfter;
     run(this.db, "UPDATE ships SET tank_tons = ?, ask_price = NULL WHERE id = ?", tankAfter, ship.id);
     const plan: FlightPlan = {
       toBodyId: solved.toBodyId,
@@ -1593,12 +1631,22 @@ export class Simulation {
     const state = this.simTime + 1 >= plan.departAt ? "in_transit" : "orbiting";
     run(this.db, "UPDATE ships SET flight_json = ?, state = ? WHERE id = ?", JSON.stringify(plan), state, ship.id);
     const when = state === "in_transit" ? "departed" : `will depart at ${simTimeToIso(plan.departAt)}`;
-    this.log("launch", `${ship.name} ${when} for ${solved.toBodyId} (${option.deltaV.toFixed(2)} km/s, arrives ${simTimeToIso(plan.arriveAt)}).`, {
+    this.log("launch", `${ship.name} ${when} for ${solved.toBodyId} (${option.deltaV.toFixed(2)} km/s, arrives ${simTimeToIso(plan.arriveAt)}). The launch cleared the ship's ask price.`, {
       public: true,
       corpId,
-      payload: { shipId, toBodyId: solved.toBodyId, arriveAt: plan.arriveAt, departAt: plan.departAt, propellantBurn: burned, tankAfter },
+      payload: {
+        shipId,
+        toBodyId: solved.toBodyId,
+        arriveAt: plan.arriveAt,
+        departAt: plan.departAt,
+        departIso: leg.departIso,
+        arriveIso: leg.arriveIso,
+        propellantBurn: burned,
+        tankAfter,
+        askPrice: null,
+      },
     });
-    return { ...plan, dryRun: false, propellantBurn: burned, tankAfter };
+    return { ...leg, dryRun: false, shipId: ship.id, fromBodyId: ship.body_id, toBodyId: solved.toBodyId, askPrice: null };
   }
 
   cancelLaunch(corpId: string, shipId: string): void {
@@ -1840,12 +1888,34 @@ export class Simulation {
   }
 
   private expireOffers(): void {
+    this.noticeExpiringOffers();
     const rows = all<OfferRow>(
       this.db,
       "SELECT * FROM offers WHERE status = 'open' AND expires_at IS NOT NULL AND expires_at <= ?",
       this.simTime,
     );
     for (const offer of rows) this.expireOne(offer);
+  }
+
+  private noticeExpiringOffers(): void {
+    const rows = all<OfferRow>(
+      this.db,
+      "SELECT * FROM offers WHERE status = 'open' AND expires_at IS NOT NULL AND expiry_warned = 0 AND expires_at > ? AND expires_at <= ?",
+      this.simTime,
+      this.simTime + OFFER_EXPIRING_SOON_S,
+    );
+    for (const offer of rows) {
+      run(this.db, "UPDATE offers SET expiry_warned = 1 WHERE id = ?", offer.id);
+      this.log(
+        "offer_expiring",
+        `Offer ${offer.id} at ${offer.body_id} expires soon (${simTimeToIso(offer.expires_at ?? this.simTime)}). Accept, reject, or cancel it, or let it expire.`,
+        {
+          public: false,
+          corpIds: [offer.from_corp_id, offer.to_corp_id],
+          payload: { offerId: offer.id, bodyId: offer.body_id, expiresAt: offer.expires_at },
+        },
+      );
+    }
   }
 
   private expireOne(offer: OfferRow): void {
@@ -1895,7 +1965,7 @@ export class Simulation {
   }
 
   private finishConstruction(): void {
-    const jobs = all<{ id: string; corp_id: string; body_id: string; recipe: string; completes_at: number }>(
+    const jobs = all<{ id: string; corp_id: string; body_id: string; recipe: string; completes_at: number; name: string | null }>(
       this.db,
       "SELECT * FROM constructions WHERE status = 'building' AND completes_at <= ?",
       this.simTime,
@@ -1904,12 +1974,13 @@ export class Simulation {
       const recipe = BUILD[job.recipe];
       if (!recipe) continue;
       const corp = this.requireCorp(job.corp_id);
+      const named = job.name?.trim() ? job.name.trim() : null;
       if (recipe.kind === "facility" && recipe.facilityKind) {
-        this.insertFacility(job.corp_id, job.body_id, recipe.facilityKind, `${corp.name} ${recipe.facilityKind}`, recipe.capacity ?? 1, null);
+        this.insertFacility(job.corp_id, job.body_id, recipe.facilityKind, named ?? `${corp.name} ${recipe.facilityKind}`, recipe.capacity ?? 1, null);
       } else if (recipe.kind === "warehouse") {
-        this.insertWarehouse(job.corp_id, job.body_id, `${corp.name} warehouse`, recipe.warehouseTons ?? 400, 0, null, null);
+        this.insertWarehouse(job.corp_id, job.body_id, named ?? `${corp.name} warehouse`, recipe.warehouseTons ?? 400, 0, null, null);
       } else if (recipe.kind === "ship" && recipe.shipClass) {
-        this.insertShip(job.corp_id, job.body_id, `${corp.name} ${recipe.shipClass}`, recipe.shipClass, 0, null);
+        this.insertShip(job.corp_id, job.body_id, named ?? `${corp.name} ${recipe.shipClass}`, recipe.shipClass, 0, null);
       }
       run(this.db, "UPDATE constructions SET status = 'complete' WHERE id = ?", job.id);
       this.log("construction_done", `${recipe.kind} ${job.recipe} completed at ${job.body_id}.`, { corpId: job.corp_id, public: true, payload: { id: job.id } });
@@ -1947,12 +2018,9 @@ export class Simulation {
         }
       }
       const flying = all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ? AND state = 'in_transit'", corp.id);
-      for (const ship of flying) {
-        this.drawHold(ship.id, "life_support", ship.crew * LIFE_PER_PERSON_DAY * days);
-        this.drawHold(ship.id, "electronics", ship.crew * ELEC_PER_PERSON_DAY * days);
-        this.drawHold(ship.id, "machinery_parts", PARTS_PER_SHIP_DAY * days);
-      }
+      for (const ship of flying) this.drawTransitUpkeep(ship, days);
       this.produce(corp.id, days);
+      for (const message of this.reservationAlerts(corp.id)) this.noteAlert(corp.id, message);
     }
     this.accrueRent(days);
   }
@@ -2007,10 +2075,18 @@ export class Simulation {
   }
 
   private noteShortage(corpId: string, bodyId: string, message: string): void {
-    const key = `${corpId}:${bodyId}:${Math.floor(this.simTime / 86400)}`;
+    this.noteOnce(corpId, bodyId, "shortage", message);
+  }
+
+  private noteAlert(corpId: string, message: string): void {
+    this.noteOnce(corpId, "alert", "alert", message);
+  }
+
+  private noteOnce(corpId: string, scope: string, type: string, message: string): void {
+    const key = `${type}:${corpId}:${scope}:${Math.floor(this.simTime / 86400)}:${message}`;
     if (this.shortageDays.has(key)) return;
     this.shortageDays.add(key);
-    this.log("shortage", message, { corpId, public: false });
+    this.log(type, message, { corpId, public: false });
   }
 
   // --- reads -------------------------------------------------------------------
@@ -2058,32 +2134,19 @@ export class Simulation {
         askPrice: w.ask_price,
         forSale: w.ask_price == null ? null : { askPrice: w.ask_price },
       })),
-      facilities: facilities.filter((f) => f.body_id === bodyId).map((f) => ({
-        id: f.id,
-        kind: f.kind,
-        name: f.name,
-        active: f.active === 1,
-        condition: f.condition,
-        askPrice: f.ask_price,
-        forSale: f.ask_price == null ? null : { askPrice: f.ask_price },
-      })),
+      facilities: facilities.filter((f) => f.body_id === bodyId).map((f) => this.facilityCard(f)),
       ships: ships.filter((s) => s.body_id === bodyId || this.plan(s)?.fromBodyId === bodyId).map((s) => this.shipView(s)),
     }));
     const orders = all<Order>(this.db, "SELECT * FROM orders WHERE corp_id = ? AND status = 'open' ORDER BY created_sim_time", corpId);
     const standing = all<StandingRow>(this.db, "SELECT * FROM standing_orders WHERE corp_id = ? AND active = 1", corpId);
     const incoming = all<OfferRow>(this.db, "SELECT * FROM offers WHERE to_corp_id = ? AND status = 'open'", corpId);
     const outgoing = all<OfferRow>(this.db, "SELECT * FROM offers WHERE from_corp_id = ? AND status = 'open'", corpId);
-    const messages = all<{ id: string; from_corp_id: string; body_id: string | null; content: string; sim_time: number }>(
+    const jobs = all<{ id: string; body_id: string; recipe: string; completes_at: number; status: string; name: string | null }>(
       this.db,
-      "SELECT id, from_corp_id, body_id, content, sim_time FROM messages WHERE to_corp_id = ? ORDER BY sim_time DESC LIMIT 10",
+      "SELECT id, body_id, recipe, completes_at, status, name FROM constructions WHERE corp_id = ? AND status = 'building'",
       corpId,
     );
-    const jobs = all<{ id: string; body_id: string; recipe: string; completes_at: number; status: string }>(
-      this.db,
-      "SELECT id, body_id, recipe, completes_at, status FROM constructions WHERE corp_id = ? AND status = 'building'",
-      corpId,
-    );
-    const alerts: string[] = [];
+    const alerts: string[] = [...this.reservationAlerts(corpId)];
     for (const lease of leases) {
       if (this.leaseSeizable(lease)) alerts.push(`Lease ${lease.id} is seizable by the landlord (unpaid ${lease.accrued_unpaid.toFixed(0)} cr).`);
       else if (lease.accrued_unpaid > 1) alerts.push(`Lease ${lease.id} has unpaid rent of ${lease.accrued_unpaid.toFixed(0)} cr.`);
@@ -2091,13 +2154,16 @@ export class Simulation {
     for (const ship of ships) {
       if (ship.state === "in_transit") alerts.push(`${ship.name} is in transit to ${this.plan(ship)?.toBodyId}.`);
       else if (ship.flight_json) alerts.push(`${ship.name} is waiting to depart for ${this.plan(ship)?.toBodyId}.`);
+      const upkeep = this.transitUpkeepAlert(ship);
+      if (upkeep) alerts.push(upkeep);
     }
+    const orderRows = orders.map((order) => this.orderFillView(order));
     const creditReservations = this.creditReservations(corpId);
     const goodsReservations = this.goodsReservations(corpId);
     return {
       sim: this.clockView(),
       inventoryNote:
-        "Each site inventory is the sum of that site's containers, and each tonne is listed once. An orbiting ship's cargo is the same hold container already included there. In-transit cargo is only on the ship. Every commodity is present, with 0 when you hold none. Do not add ship cargo on top of site inventory.",
+        "Each site inventory is the sum of that site's containers, and each tonne is listed once. A hold is in that sum only while the ship is orbiting with no filed flight. Once a flight is filed, including while departAt is still ahead, the hold leaves the site. The crew draws it in transit. Every commodity is present, with 0 when you hold none. Do not add ship cargo on top of site inventory. Reserved tonnes are off-limits to production and upkeep until you cancel the order or offer.",
       corp: {
         id: corp.id,
         name: corp.name,
@@ -2109,30 +2175,53 @@ export class Simulation {
         population: this.population(corp.id),
       },
       sites,
-      orders: orders.map((o) => ({ id: o.id, bodyId: o.body_id, commodity: o.commodity, side: o.side, qty: o.qty_remaining, price: o.price })),
+      fleet: ships.map((ship) => this.fleetRow(ship)),
+      orders: orderRows,
+      unfillableOrders: orderRows
+        .filter((order) => !order.fillableNow)
+        .map((order) => ({
+          id: order.id,
+          reason: order.reason,
+          lockedCredits: order.lockedCredits,
+          lockedGoods: order.lockedGoods,
+        })),
       standingOrders: standing.map((row) => this.standingView(row)),
       offers: {
         incoming: incoming.map((o) => this.offerView(o)),
         outgoing: outgoing.map((o) => this.offerView(o)),
       },
-      messages: messages.map((m) => ({
-        id: m.id,
-        fromCorpId: m.from_corp_id,
-        bodyId: m.body_id,
-        text: m.content,
-        simTime: m.sim_time,
-        iso: simTimeToIso(m.sim_time),
-      })),
+      messages: this.mailbox(corpId, "inbox", 10),
+      sent: this.mailbox(corpId, "sent", 10),
       constructions: jobs.map((job) => ({
         id: job.id,
         bodyId: job.body_id,
         recipe: job.recipe,
+        name: job.name,
         completesAt: job.completes_at,
         completesIso: simTimeToIso(job.completes_at),
         status: job.status,
       })),
       alerts,
     };
+  }
+
+  mailbox(corpId: string, box: "inbox" | "sent", limit = 40): unknown[] {
+    const column = box === "sent" ? "from_corp_id" : "to_corp_id";
+    const rows = all<{ id: string; from_corp_id: string; to_corp_id: string; body_id: string | null; content: string; sim_time: number }>(
+      this.db,
+      `SELECT id, from_corp_id, to_corp_id, body_id, content, sim_time FROM messages WHERE ${column} = ? ORDER BY sim_time DESC LIMIT ?`,
+      corpId,
+      limit,
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      fromCorpId: row.from_corp_id,
+      toCorpId: row.to_corp_id,
+      bodyId: row.body_id,
+      text: row.content,
+      simTime: row.sim_time,
+      iso: simTimeToIso(row.sim_time),
+    }));
   }
 
   events(corpId: string, since: number): unknown[] {
@@ -2300,15 +2389,7 @@ export class Simulation {
       shipCount: row.ships,
       facilityCount: row.facilities,
       ships: ships.map((s) => this.shipView(s)),
-      facilities: facilities.map((f) => ({
-        id: f.id,
-        name: f.name,
-        kind: f.kind,
-        bodyId: f.body_id,
-        condition: f.condition,
-        askPrice: f.ask_price,
-        forSale: f.ask_price == null ? null : { askPrice: f.ask_price },
-      })),
+      facilities: facilities.map((f) => ({ ...this.facilityCard(f), bodyId: f.body_id })),
       locations: this.locationsFor(corp.id, ships),
     };
   }
@@ -2346,7 +2427,9 @@ export class Simulation {
       "deal",
       "offer",
       "offer_expired",
+      "offer_expiring",
       "asset_sale",
+      "asset_delisted",
       "launch",
       "launch_cancelled",
       "departure",
@@ -2590,14 +2673,7 @@ export class Simulation {
         .sort((a, b) => a.name.localeCompare(b.name));
       const facs = facilities
         .filter((row) => row.body_id === bodyId)
-        .map((row) => ({
-          id: row.id,
-          name: row.name,
-          kind: row.kind,
-          condition: row.condition,
-          active: row.active === 1,
-          askPrice: row.ask_price,
-        }))
+        .map((row) => this.facilityCard(row))
         .sort((a, b) => a.name.localeCompare(b.name));
       const whs = warehouses
         .filter((row) => row.body_id === bodyId)
@@ -2685,23 +2761,13 @@ export class Simulation {
       cargo: this.zeroFill(this.holdInventory(this.hold(ship.id).id)),
       askPrice: ship.ask_price,
       forSale: ship.ask_price == null ? null : { askPrice: ship.ask_price },
-      flight: plan
-        ? {
-            fromBodyId: plan.fromBodyId,
-            toBodyId: plan.toBodyId,
-            departAt: plan.departAt,
-            arriveAt: plan.arriveAt,
-            departIso: simTimeToIso(plan.departAt),
-            arriveIso: simTimeToIso(plan.arriveAt),
-          }
-        : null,
+      flight: this.flightFields(ship, plan),
     };
   }
 
   private shipView(ship: Ship): unknown {
     const plan = this.plan(ship);
     const hold = this.hold(ship.id);
-    const inTransit = ship.state === "in_transit";
     return {
       id: ship.id,
       name: ship.name,
@@ -2716,11 +2782,11 @@ export class Simulation {
       fuelCapacity: ship.tank_capacity,
       cargo: this.zeroFill(this.holdInventory(hold.id)),
       cargoContainerId: hold.id,
-      cargoCountedInSiteInventory: !inTransit,
+      cargoCountedInSiteInventory: ship.state === "orbiting" && !ship.flight_json,
       cargoCapacity: ship.cargo_capacity,
       askPrice: ship.ask_price,
       forSale: ship.ask_price == null ? null : { askPrice: ship.ask_price },
-      flight: plan ? { toBodyId: plan.toBodyId, fromBodyId: plan.fromBodyId, departAt: plan.departAt, arriveAt: plan.arriveAt, deltaV: plan.deltaV } : null,
+      flight: this.flightFields(ship, plan),
     };
   }
 
@@ -2793,8 +2859,11 @@ export class Simulation {
   private sweepExpired(): void {
     const due = get<{ id: string }>(
       this.db,
-      "SELECT id FROM offers WHERE status = 'open' AND expires_at IS NOT NULL AND expires_at <= ? LIMIT 1",
+      `SELECT id FROM offers WHERE status = 'open' AND expires_at IS NOT NULL AND (
+         expires_at <= ? OR (expiry_warned = 0 AND expires_at <= ?)
+       ) LIMIT 1`,
       this.simTime,
+      this.simTime + OFFER_EXPIRING_SOON_S,
     );
     if (!due) return;
     this.tx(() => this.expireOffers());
@@ -2803,6 +2872,7 @@ export class Simulation {
   private siteContainers(corpId: string, bodyId: string): unknown[] {
     return this.groundContainers(corpId, bodyId).map((container) => {
       const inventory = this.zeroFill(this.holdInventory(container.id));
+      const reservations = this.containerReservations(container.id);
       if (container.kind === "warehouse_owner" && container.warehouse_id) {
         const wh = this.warehouse(container.warehouse_id);
         return {
@@ -2814,6 +2884,7 @@ export class Simulation {
           leaseId: null,
           capacityTons: container.capacity_tons,
           inventory,
+          reservations,
         };
       }
       if (container.kind === "bay") {
@@ -2827,6 +2898,7 @@ export class Simulation {
           leaseId: container.lease_id,
           capacityTons: container.capacity_tons,
           inventory,
+          reservations,
         };
       }
       const ship = container.ship_id ? get<Ship>(this.db, "SELECT * FROM ships WHERE id = ?", container.ship_id) : undefined;
@@ -2839,6 +2911,7 @@ export class Simulation {
         leaseId: null,
         capacityTons: container.capacity_tons,
         inventory,
+        reservations,
       };
     });
   }
@@ -3100,17 +3173,16 @@ export class Simulation {
   }
 
   private flightLeg(ship: Ship, dry: number, option: RouteOption): FlightLeg {
-    const burn = tons(propellantForDeltaV(dry, option.deltaV, ship.isp_s).propellantTons);
-    const shortfall = tons(Math.max(0, burn - ship.tank_tons));
+    const fuel = propellantForLoadedTank(dry, ship.tank_tons, option.deltaV, ship.isp_s);
     return {
       kind: option.kind,
       deltaV: option.deltaV,
       deltaVDepart: option.deltaVDepart,
       deltaVArrive: option.deltaVArrive,
-      propellantBurn: burn,
-      tankAfter: tons(Math.max(0, ship.tank_tons - burn)),
-      shortfall,
-      feasible: shortfall <= 1e-6,
+      propellantBurn: tons(fuel.propellantTons),
+      tankAfter: tons(fuel.tankAfter),
+      shortfall: tons(fuel.shortfall),
+      feasible: fuel.feasible,
       departAt: option.departAt,
       arriveAt: option.arriveAt,
       departIso: simTimeToIso(option.departAt),
@@ -3128,6 +3200,274 @@ export class Simulation {
       dryMassTons: ship.dry_mass_tons,
       ispS: ship.isp_s,
     };
+  }
+
+  private flightFields(ship: Ship, plan: FlightPlan | null): ObserverFlight | null {
+    if (!plan) return null;
+    return {
+      fromBodyId: plan.fromBodyId,
+      toBodyId: plan.toBodyId,
+      kind: plan.preference,
+      deltaV: plan.deltaV,
+      deltaVDepart: plan.deltaVDepart,
+      deltaVArrive: plan.deltaVArrive,
+      propellantBurn: plan.burnedTons,
+      tankAfter: tons(ship.tank_tons),
+      shortfall: 0,
+      feasible: true,
+      departAt: plan.departAt,
+      arriveAt: plan.arriveAt,
+      departIso: simTimeToIso(plan.departAt),
+      arriveIso: simTimeToIso(plan.arriveAt),
+      tofSeconds: plan.arriveAt - plan.departAt,
+    };
+  }
+
+  private fleetRow(ship: Ship): {
+    id: string;
+    name: string;
+    state: string;
+    bodyId: string | null;
+    from: string | null;
+    to: string | null;
+    tank: number;
+    cargo: number;
+    capacity: number;
+    dryMass: number;
+  } {
+    const plan = this.plan(ship);
+    return {
+      id: ship.id,
+      name: ship.name,
+      state: ship.state,
+      bodyId: ship.state === "in_transit" ? null : ship.body_id,
+      from: plan?.fromBodyId ?? null,
+      to: plan?.toBodyId ?? null,
+      tank: tons(ship.tank_tons),
+      cargo: tons(this.holdMass(ship.id)),
+      capacity: ship.cargo_capacity,
+      dryMass: ship.dry_mass_tons,
+    };
+  }
+
+  private facilityCard(fac: Facility): {
+    id: string;
+    name: string;
+    kind: string;
+    condition: number;
+    active: boolean;
+    askPrice: number | null;
+    forSale: { askPrice: number } | null;
+    capacity: number;
+    tonnesPerDay: number | null;
+    output: string | null;
+  } {
+    const production = this.facilityProduction(fac);
+    return {
+      id: fac.id,
+      name: fac.name,
+      kind: fac.kind,
+      condition: fac.condition,
+      active: fac.active === 1,
+      askPrice: fac.ask_price,
+      forSale: fac.ask_price == null ? null : { askPrice: fac.ask_price },
+      capacity: fac.capacity,
+      tonnesPerDay: production.tonnesPerDay,
+      output: production.output,
+    };
+  }
+
+  private optionalName(name: string | undefined): string | null {
+    if (name === undefined || name.trim() === "") return null;
+    const trimmed = name.trim();
+    if (trimmed.length > 48 || !/^[A-Za-z0-9][A-Za-z0-9 .'\-]*$/.test(trimmed)) {
+      throw new ApiError(
+        400,
+        "bad_name",
+        "Construction name must be 1–48 characters and start with a letter or number (letters, numbers, spaces, apostrophes, dots, hyphens). Omit it to use the default name.",
+      );
+    }
+    return trimmed;
+  }
+
+  private noteDelist(corpId: string, assetType: string, assetId: string, name: string, previous: number | null, price: number | null): void {
+    if (price != null || previous == null) return;
+    const corp = this.requireCorp(corpId);
+    this.log("asset_delisted", `${corp.name} delisted ${assetType} ${name}.`, {
+      public: true,
+      corpId,
+      payload: { assetType, assetId, name },
+    });
+  }
+
+  private drawTransitUpkeep(ship: Ship, days: number): void {
+    const lines: Array<{ commodity: Commodity; need: number }> = [
+      { commodity: "life_support", need: ship.crew * LIFE_PER_PERSON_DAY * days },
+      { commodity: "electronics", need: ship.crew * ELEC_PER_PERSON_DAY * days },
+      { commodity: "machinery_parts", need: PARTS_PER_SHIP_DAY * days },
+    ];
+    const short: string[] = [];
+    for (const line of lines) {
+      if (line.need <= 1e-12) continue;
+      const got = this.drawHold(ship.id, line.commodity, line.need);
+      if (got + 1e-6 < line.need) short.push(line.commodity);
+    }
+    if (short.length === 0) return;
+    const dest = this.plan(ship)?.toBodyId ?? "its destination";
+    this.noteOnce(ship.owner_corp_id, ship.id, "alert", `${ship.name} in transit to ${dest} failed an upkeep draw from its hold: short of ${short.join(", ")}.`);
+  }
+
+  private transitUpkeepAlert(ship: Ship): string | null {
+    if (ship.state !== "in_transit") return null;
+    const hold = this.holdInventory(this.hold(ship.id).id);
+    const short: string[] = [];
+    if ((hold.life_support ?? 0) + 1e-9 < ship.crew * LIFE_PER_PERSON_DAY) short.push("life_support");
+    if ((hold.electronics ?? 0) + 1e-9 < ship.crew * ELEC_PER_PERSON_DAY) short.push("electronics");
+    if ((hold.machinery_parts ?? 0) + 1e-9 < PARTS_PER_SHIP_DAY) short.push("machinery_parts");
+    if (short.length === 0) return null;
+    const dest = this.plan(ship)?.toBodyId ?? "its destination";
+    return `${ship.name} in transit to ${dest} cannot cover a day of upkeep from its hold: short of ${short.join(", ")}.`;
+  }
+
+  private orderFillView(order: Order): {
+    id: string;
+    bodyId: string;
+    commodity: string;
+    side: string;
+    qty: number;
+    price: number;
+    fillableNow: boolean;
+    reason: string;
+    lockedCredits: number;
+    lockedGoods: { commodity: string; tons: number } | null;
+  } {
+    const counter = this.counterparty(order);
+    const base = {
+      id: order.id,
+      bodyId: order.body_id,
+      commodity: order.commodity,
+      side: order.side,
+      qty: tons(order.qty_remaining),
+      price: order.price,
+    };
+    if (order.side === "buy") {
+      const lockedCredits = tons(order.qty_remaining * order.price * (1 + FEE));
+      if (!counter) return { ...base, fillableNow: false, reason: "no counterparty asks", lockedCredits, lockedGoods: null };
+      const fillableNow = counter.price <= order.price + 1e-9;
+      return {
+        ...base,
+        fillableNow,
+        reason: fillableNow ? `best ask ${counter.price} is at or below your bid ${order.price}` : `best ask ${counter.price} is above your bid ${order.price}`,
+        lockedCredits,
+        lockedGoods: null,
+      };
+    }
+    const lockedGoods = { commodity: order.commodity, tons: tons(order.qty_remaining) };
+    if (!counter) return { ...base, fillableNow: false, reason: "no counterparty bids", lockedCredits: 0, lockedGoods };
+    const fillableNow = counter.price + 1e-9 >= order.price;
+    return {
+      ...base,
+      fillableNow,
+      reason: fillableNow ? `best bid ${counter.price} is at or above your ask ${order.price}` : `best bid ${counter.price} is below your ask ${order.price}`,
+      lockedCredits: 0,
+      lockedGoods,
+    };
+  }
+
+  private counterparty(order: Order): Order | undefined {
+    const side = order.side === "buy" ? "sell" : "buy";
+    const direction = order.side === "buy" ? "ASC" : "DESC";
+    return get<Order>(
+      this.db,
+      `SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = ? AND status = 'open' AND qty_remaining > 1e-8 AND corp_id != ? ORDER BY price ${direction} LIMIT 1`,
+      order.body_id,
+      order.commodity,
+      side,
+      order.corp_id,
+    );
+  }
+
+  private containerReservations(containerId: string): Array<{
+    commodity: string;
+    tons: number;
+    orderId: string | null;
+    offerId: string | null;
+    side: string | null;
+    price: number | null;
+    bodyId: string | null;
+  }> {
+    const rows = all<{ tons: number; commodity: string; order_id: string | null; offer_id: string | null }>(
+      this.db,
+      `SELECT r.tons AS tons, r.commodity AS commodity, r.order_id AS order_id, r.offer_id AS offer_id
+       FROM reservations r JOIN lots l ON l.id = r.lot_id
+       WHERE l.container_id = ? AND r.tons > 1e-9
+       ORDER BY r.commodity, r.order_id, r.offer_id`,
+      containerId,
+    );
+    return rows.map((row) => {
+      const order = row.order_id ? get<Order>(this.db, "SELECT * FROM orders WHERE id = ?", row.order_id) : undefined;
+      const offer = row.offer_id ? get<OfferRow>(this.db, "SELECT * FROM offers WHERE id = ?", row.offer_id) : undefined;
+      return {
+        commodity: row.commodity,
+        tons: tons(row.tons),
+        orderId: row.order_id,
+        offerId: row.offer_id,
+        side: order?.side ?? null,
+        price: order?.price ?? null,
+        bodyId: order?.body_id ?? offer?.body_id ?? null,
+      };
+    });
+  }
+
+  private reservationCauses(corpId: string, bodyId: string, commodity: string): Array<{ tons: number; orderId: string | null; offerId: string | null; side: string | null }> {
+    const ids = new Set(this.groundContainers(corpId, bodyId).map((container) => container.id));
+    const rows = all<{ tons: number; order_id: string | null; offer_id: string | null; container_id: string }>(
+      this.db,
+      `SELECT r.tons AS tons, r.order_id AS order_id, r.offer_id AS offer_id, l.container_id AS container_id
+       FROM reservations r JOIN lots l ON l.id = r.lot_id
+       WHERE r.corp_id = ? AND r.commodity = ? AND r.tons > 1e-9`,
+      corpId,
+      commodity,
+    );
+    return rows
+      .filter((row) => ids.has(row.container_id))
+      .map((row) => {
+        const order = row.order_id ? get<Order>(this.db, "SELECT * FROM orders WHERE id = ?", row.order_id) : undefined;
+        return { tons: tons(row.tons), orderId: row.order_id, offerId: row.offer_id, side: order?.side ?? null };
+      });
+  }
+
+  /** Plants that cannot run at their daily rate because reserved stock is what blocks an input. */
+  private reservationAlerts(corpId: string): string[] {
+    const alerts: string[] = [];
+    const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ? AND active = 1", corpId);
+    for (const fac of facilities) {
+      const recipe = TRANSFORMS[fac.kind];
+      if (!recipe) continue;
+      const dayOut = fac.capacity * fac.condition;
+      if (dayOut <= 1e-9) continue;
+      for (const [input, per] of Object.entries(recipe.inputs)) {
+        if (!per) continue;
+        const need = dayOut * per;
+        const have = this.available(corpId, fac.body_id, input);
+        if (have + 1e-6 >= need) continue;
+        const causes = this.reservationCauses(corpId, fac.body_id, input);
+        const reserved = causes.reduce((sum, cause) => sum + cause.tons, 0);
+        if (reserved <= 1e-6) continue;
+        const verb = have <= 1e-4 ? "idle" : "short";
+        const causeText = causes
+          .map((cause) => {
+            if (cause.orderId) {
+              const book = cause.side === "sell" ? "ask" : "bid";
+              return `${tons(cause.tons)} t reserved by your ${book} ${cause.orderId}`;
+            }
+            return `${tons(cause.tons)} t reserved by your offer ${cause.offerId}`;
+          })
+          .join(", ");
+        alerts.push(`${fac.name} ${verb}: needs ${tons(need)} t ${input}, ${causeText}`);
+      }
+    }
+    return alerts;
   }
 
   private formatCargo(cargo: Record<string, number>): string {
@@ -3360,6 +3700,7 @@ interface OfferRow {
   note: string | null;
   status: string;
   expires_at: number | null;
+  expiry_warned: number;
 }
 
 interface ConstructionRow {

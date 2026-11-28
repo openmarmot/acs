@@ -17,8 +17,13 @@ export const GRACE_S = 5 * 86400;
 export const DEFAULT_SPEED = 60;
 /** Open offers expire this many sim-seconds after they are sent, unless the sender sets expiresAt. */
 export const DEFAULT_OFFER_TTL_S = 5 * 86400;
-/** Upper bound on an offer's lifetime, measured from the sim time it is sent. */
-export const MAX_OFFER_TTL_S = 60 * 86400;
+/**
+ * Upper bound on an offer's lifetime, measured from the sim time it is sent.
+ * Two Julian years, so an offer can outlast an interplanetary transfer.
+ */
+export const MAX_OFFER_TTL_S = 2 * 365.25 * 86400;
+/** Both parties are told once when an open offer is this close to expiring. */
+export const OFFER_EXPIRING_SOON_S = 86400;
 /** Facility condition never falls below this. Output scales with condition. */
 export const CONDITION_FLOOR = 0.25;
 /** Condition lost per game-day when life-support fulfillment is 0. Scaled by (1 - fulfillment). */

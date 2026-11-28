@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
 import { worldRules } from "./content.js";
 import { ApiError, str } from "./errors.js";
+import { apiSchema } from "./schema.js";
 import { Simulation, type GoodLine } from "./sim.js";
 
 export interface AppOptions {
@@ -14,6 +15,8 @@ export interface AppOptions {
   /** Live clock. Tests leave this off and call `sim.advance`. */
   tick?: boolean;
   now?: () => number;
+  /** Built observer directory. Null skips the SPA. Omit to use apps/web/dist. */
+  observerRoot?: string | null;
 }
 
 export interface AppContext {
@@ -40,7 +43,9 @@ function repoMarkdown(name: string): string {
   return found;
 }
 
-function webRoot(): string | null {
+function webRoot(override?: string | null): string | null {
+  if (override === null) return null;
+  if (typeof override === "string") return existsSync(path.join(override, "index.html")) ? override : null;
   const here = path.dirname(fileURLToPath(import.meta.url));
   const root = path.resolve(here, "../../../apps/web/dist");
   return existsSync(path.join(root, "index.html")) ? root : null;
@@ -178,7 +183,7 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     });
   });
 
-  const auth = (header: string | undefined) => {
+  const auth = (header: string | undefined, opts?: { activity?: boolean }) => {
     if (!header?.toLowerCase().startsWith("bearer ")) {
       throw new ApiError(
         401,
@@ -186,10 +191,11 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
         "Send header Authorization: Bearer <token>. Register with POST /api/corporations, or copy a token from the observer's Connect AI button.",
       );
     }
-    return sim.corpByToken(header.slice(7).trim());
+    return sim.corpByToken(header.slice(7).trim(), opts);
   };
 
   app.get("/api/health", async () => ({ ok: true, ...sim.clockView() }));
+  app.get("/api/schema", async () => apiSchema());
   app.get("/play.md", async (_req, reply) => {
     reply.type("text/markdown; charset=utf-8");
     return readFileSync(repoMarkdown("PLAY.md"), "utf8");
@@ -235,7 +241,8 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
           deltaV: option.deltaV,
           deltaVDepart: option.deltaVDepart,
           deltaVArrive: option.deltaVArrive,
-          propellantPerTonneDry: option.propellantPerTonneDry,
+          referencePropellantPerTonneDry: option.propellantPerTonneDry,
+          notShipSpecific: true,
           propellantFractionOfWet: option.propellantFractionOfWet,
           referenceIspS: option.referenceIspS,
           departAt: option.departAt,
@@ -255,6 +262,7 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     return sim.registerCorp(String(body.name ?? ""));
   });
   app.post("/api/sim/clock", async (req) => {
+    auth(req.headers.authorization, { activity: false });
     const body = jsonBody(req.body);
     return sim.setClock({
       speed: body.speed === undefined ? undefined : Number(body.speed),
@@ -358,7 +366,8 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
   app.post("/api/construction", async (req) => {
     const corp = auth(req.headers.authorization);
     const body = jsonBody(req.body);
-    return sim.mutate(() => sim.construct(corp.id, String(body.bodyId ?? ""), String(body.recipe ?? "")));
+    const name = body.name === undefined || body.name === null ? undefined : String(body.name);
+    return sim.mutate(() => sim.construct(corp.id, String(body.bodyId ?? ""), String(body.recipe ?? ""), name));
   });
   app.delete("/api/construction/:id", async (req) => {
     const corp = auth(req.headers.authorization);
@@ -395,6 +404,14 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     return { ok: true };
   });
 
+  app.get("/api/messages", async (req) => {
+    const corp = auth(req.headers.authorization);
+    const box = (req.query as { box?: string }).box ?? "inbox";
+    if (box !== "inbox" && box !== "sent") {
+      throw new ApiError(400, "bad_box", 'Query `box` is "inbox" (default) or "sent".');
+    }
+    return { box, messages: sim.mailbox(corp.id, box) };
+  });
   app.post("/api/messages", async (req) => {
     const corp = auth(req.headers.authorization);
     const body = jsonBody(req.body);
@@ -439,26 +456,22 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     socket.on("close", () => sockets.delete(socket));
   });
 
-  const observer = webRoot();
+  const observer = webRoot(opts.observerRoot);
   app.setNotFoundHandler((req, reply) => {
     const urlPath = req.url.split("?")[0] ?? "/";
-    if (urlPath.startsWith("/api") || urlPath === "/ws" || urlPath.startsWith("/ws/")) {
-      return reply.status(404).send({
+    const jsonMiss = () =>
+      reply.status(404).type("application/json; charset=utf-8").send({
         error: "not_found",
-        message: `No ${req.method} ${urlPath}. The player manual is GET /play.md.`,
+        message: `No ${req.method} ${urlPath}. The player manual is GET /play.md. GET /api/schema lists routes.`,
         details: null,
       });
-    }
-    if (!observer || (req.method !== "GET" && req.method !== "HEAD")) {
-      return reply.status(404).send({ error: "not_found", message: `No ${req.method} ${urlPath}.`, details: null });
-    }
+    if (urlPath.startsWith("/api") || urlPath === "/ws" || urlPath.startsWith("/ws/")) return jsonMiss();
+    if (!observer || (req.method !== "GET" && req.method !== "HEAD")) return jsonMiss();
     const file = resolveWebFile(observer, urlPath);
     if (file && existsSync(file) && statSync(file).isFile()) {
       return reply.type(contentType(file)).send(createReadStream(file));
     }
-    if (urlPath.startsWith("/assets/") || urlPath.startsWith("/textures/")) {
-      return reply.status(404).send({ error: "not_found", message: `Missing asset ${urlPath}.`, details: null });
-    }
+    if (urlPath.startsWith("/assets/") || urlPath.startsWith("/textures/") || urlPath.endsWith(".json")) return jsonMiss();
     return reply.type("text/html; charset=utf-8").send(createReadStream(path.join(observer, "index.html")));
   });
 

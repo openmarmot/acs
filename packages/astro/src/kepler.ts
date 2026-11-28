@@ -184,6 +184,44 @@ export function propellantForDeltaV(
   };
 }
 
+/**
+ * Propellant burned when the tank is already loaded.
+ * Wet mass is dry mass (hull + cargo) plus every tonne in the tank. Leftover
+ * propellant after the burn is payload, so a fuller tank costs more than an
+ * exact load. `propellantTons` is that wet-mass burn when the tank can make
+ * the delta-v, and the exact-load minimum otherwise.
+ */
+export function propellantForLoadedTank(
+  dryMassTons: number,
+  tankTons: number,
+  deltaVKmS: number,
+  ispS = REFERENCE_ISP_S,
+): { propellantTons: number; tankAfter: number; shortfall: number; feasible: boolean; minimumTons: number } {
+  const exact = propellantForDeltaV(dryMassTons, deltaVKmS, ispS);
+  const minimumTons = exact.propellantTons;
+  const loaded = Math.max(0, tankTons);
+  if (deltaVKmS <= 0) {
+    return { propellantTons: 0, tankAfter: loaded, shortfall: 0, feasible: true, minimumTons: 0 };
+  }
+  if (loaded + 1e-9 < minimumTons) {
+    return {
+      propellantTons: minimumTons,
+      tankAfter: 0,
+      shortfall: Math.max(0, minimumTons - loaded),
+      feasible: false,
+      minimumTons,
+    };
+  }
+  const propellantTons = (dryMassTons + loaded) * exact.propellantFractionOfWet;
+  return {
+    propellantTons,
+    tankAfter: loaded - propellantTons,
+    shortfall: 0,
+    feasible: true,
+    minimumTons,
+  };
+}
+
 /** Circular-orbit velocity at position `r`, prograde about hint angular-momentum direction. */
 export function circularVelocity(r: Vec3, mu: number, hHint: Vec3): Vec3 {
   const rn = norm(r);
