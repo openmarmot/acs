@@ -71,9 +71,21 @@ button { cursor: pointer; }
   white-space: nowrap;
 }
 .labels span[data-ship] {
+  transform: translate(-50%, -170%);
+  color: #b7c2ce;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  font-weight: 500;
+}
+.labels span[data-ship="selected"] {
+  color: #8fdfff;
+}
+.labels span[data-ship][data-view="planet"],
+.labels span[data-ship][data-view="moon"] {
   transform: translate(-50%, -120%);
   color: #7ee0ff;
   font-size: 12px;
+  letter-spacing: 0.04em;
 }
 
 .dock {

@@ -139,8 +139,21 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     const id = hit?.object.userData.bodyId as string | undefined;
     if (id) hooks.onPick(id);
   };
+  let pointerNdc: { x: number; y: number } | null = null;
+  const onMove = (event: PointerEvent) => {
+    const rect = canvas.getBoundingClientRect();
+    pointerNdc = {
+      x: ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      y: -((event.clientY - rect.top) / rect.height) * 2 + 1,
+    };
+  };
+  const onLeave = () => {
+    pointerNdc = null;
+  };
   canvas.addEventListener("pointerdown", onDown);
   canvas.addEventListener("pointerup", onUp);
+  canvas.addEventListener("pointermove", onMove);
+  canvas.addEventListener("pointerleave", onLeave);
 
   let focusKey = "";
   let cameraFrame = "";
@@ -274,6 +287,10 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       t,
       viewWidth: (canvas.clientWidth || 1) * renderer.getPixelRatio(),
       viewHeight: (canvas.clientHeight || 1) * renderer.getPixelRatio(),
+      cssWidth: canvas.clientWidth || 1,
+      cssHeight: canvas.clientHeight || 1,
+      camera,
+      pointer: pointerNdc,
       project: (helio, time) => scenePosition(helio, time, focus),
       hostRadius: (id) => byId.get(id)?.shown ?? viewBodyRadius(id, focus),
     });
@@ -282,7 +299,7 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
         ? ships.find((ship) => ship.id === highlight && ship.state !== "in_transit" && ship.bodyId === focus.id)
         : undefined;
     const shipCenter = parked ? shipField.framedCenter() : null;
-    const cameraKey = `${key}:${highlight ?? ""}:${shipCenter ? "hull" : "body"}`;
+    const cameraKey = `${key}:${shipCenter ? "hull" : "body"}`;
     if (cameraKey !== cameraFrame && !userDrag) {
       cameraFrame = cameraKey;
       if (shipCenter) {
@@ -346,28 +363,33 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       if (!span.dataset.id || !nextIds.has(span.dataset.id)) span.remove();
     }
     const highlighted = highlight ? ships.find((ship) => ship.id === highlight) : undefined;
-    const highlightedAnchor = shipField.highlightedAnchor();
-    let shipLabel = labelRoot.querySelector<HTMLSpanElement>("[data-ship]");
-    if (highlighted && highlightedAnchor) {
-      highlightedAnchor.getWorldPosition(world);
-      const projected = world.clone().project(camera);
-      if (projected.z <= 1) {
-        if (!shipLabel) {
-          shipLabel = document.createElement("span");
-          shipLabel.dataset.ship = highlighted.id;
-          shipLabel.style.color = "#7ee0ff";
-          labelRoot.appendChild(shipLabel);
-        }
-        shipLabel.dataset.ship = highlighted.id;
-        shipLabel.textContent = highlighted.name;
-        shipLabel.style.left = `${(projected.x * 0.5 + 0.5) * width}px`;
-        shipLabel.style.top = `${(-projected.y * 0.5 + 0.5) * height}px`;
-      } else {
+    const hoveredId = shipField.hovered();
+    const hovered = hoveredId && hoveredId !== highlight ? ships.find((ship) => ship.id === hoveredId) : undefined;
+    const placeShipLabel = (role: "selected" | "hover", ship: { name: string } | undefined, anchor: THREE.Object3D | null) => {
+      const selector = `[data-ship="${role}"]`;
+      let shipLabel = labelRoot.querySelector<HTMLSpanElement>(selector);
+      if (!ship || !anchor) {
         shipLabel?.remove();
+        return;
       }
-    } else {
-      shipLabel?.remove();
-    }
+      anchor.getWorldPosition(world);
+      const projected = world.clone().project(camera);
+      if (projected.z > 1) {
+        shipLabel?.remove();
+        return;
+      }
+      if (!shipLabel) {
+        shipLabel = document.createElement("span");
+        shipLabel.dataset.ship = role;
+        labelRoot.appendChild(shipLabel);
+      }
+      shipLabel.dataset.view = focus.level;
+      shipLabel.textContent = ship.name;
+      shipLabel.style.left = `${(projected.x * 0.5 + 0.5) * width}px`;
+      shipLabel.style.top = `${(-projected.y * 0.5 + 0.5) * height}px`;
+    };
+    placeShipLabel("selected", highlighted, shipField.highlightedAnchor());
+    placeShipLabel("hover", hovered, shipField.hoverAnchor());
     renderer.render(scene, camera);
   };
   tick();
@@ -377,6 +399,8 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     observer.disconnect();
     canvas.removeEventListener("pointerdown", onDown);
     canvas.removeEventListener("pointerup", onUp);
+    canvas.removeEventListener("pointermove", onMove);
+    canvas.removeEventListener("pointerleave", onLeave);
     controls.dispose();
     clearDynamic();
     shipField.dispose();
