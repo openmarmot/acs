@@ -5,6 +5,7 @@ import { CorpPanel, type CorpDetail, type CorpEvent, type CorpShip } from "./cor
 import { PromptModal } from "./PromptModal";
 import { connectPrompt, createCorpPrompt } from "./prompts";
 import { mountScene, type Focus, type ShipView } from "./scene";
+import { corpColor } from "./shipShape";
 import { ShipsPanel, type ShipListRow } from "./ships";
 
 interface Clock {
@@ -411,6 +412,7 @@ export function App() {
                 }}
               >
                 <span className="corpname">
+                  <span className="swatch" style={{ background: corpColor(row.id) }} />
                   <span className={`dot ${band}`} data-activity={band} title={phrase} role="img" aria-label={phrase} />
                   <span>{row.name}</span>
                 </span>

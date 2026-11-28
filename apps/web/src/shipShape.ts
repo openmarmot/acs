@@ -1,0 +1,149 @@
+/**
+ * Deterministic hull proportions and corporation livery.
+ * The same ship id and class always rebuild the same shape, and the same
+ * corporation id always maps to the same accent color. Nothing here is stored.
+ */
+
+export type ShipRole = "freighter" | "tanker" | "utility";
+
+export interface HullParams {
+  role: ShipRole;
+  /** Cargo pods on a freighter. Ignored by the other roles. */
+  podCount: number;
+  /** Spherical tanks on a tanker. Ignored by the other roles. */
+  tankCount: number;
+  /** Radiator span, relative to the class baseline. */
+  radiator: number;
+  /** Utility ships carry either a grapple or a drill. */
+  tool: "grapple" | "drill";
+  spineSegments: number;
+  /** Nozzle exit width, relative to the class baseline. */
+  bellFlare: number;
+}
+
+const RADIATORS = [0.72, 1, 1.28] as const;
+const FLARES = [0.9, 1, 1.12] as const;
+
+/** FNV-1a, 32-bit. Stable across reloads and platforms. */
+export function hashString(value: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pick<T>(rng: () => number, values: readonly T[]): T {
+  const index = Math.min(values.length - 1, Math.floor(rng() * values.length));
+  return values[index]!;
+}
+
+/** Map a server class onto a hull. Unknown classes stay stable for that name. */
+export function roleForClass(shipClass: string | undefined): ShipRole {
+  const key = (shipClass ?? "").trim().toLowerCase();
+  if (key === "tanker") return "tanker";
+  if (key === "tug" || key === "miner" || key === "utility") return "utility";
+  if (key === "hauler" || key === "freighter" || key === "") return "freighter";
+  const roles: readonly ShipRole[] = ["freighter", "tanker", "utility"];
+  return roles[hashString(key) % roles.length]!;
+}
+
+export function hullParams(shipId: string, shipClass: string | undefined): HullParams {
+  const role = roleForClass(shipClass);
+  const rng = mulberry32(hashString(`${shipId}|${role}`));
+  const radiator = pick(rng, RADIATORS);
+  const bellFlare = pick(rng, FLARES);
+  if (role === "tanker") {
+    return {
+      role,
+      podCount: 0,
+      tankCount: pick(rng, [4, 5, 6, 7]),
+      radiator,
+      tool: "grapple",
+      spineSegments: pick(rng, [4, 5]),
+      bellFlare,
+    };
+  }
+  if (role === "utility") {
+    return {
+      role,
+      podCount: 0,
+      tankCount: 0,
+      radiator,
+      tool: rng() < 0.5 ? "grapple" : "drill",
+      spineSegments: pick(rng, [3, 4]),
+      bellFlare,
+    };
+  }
+  return {
+    role: "freighter",
+    podCount: pick(rng, [4, 5, 6, 7, 8]),
+    tankCount: 0,
+    radiator,
+    tool: "grapple",
+    spineSegments: pick(rng, [5, 6, 7]),
+    bellFlare,
+  };
+}
+
+/** Geometry cache key. Fields that do not change the mesh are left out. */
+export function variantKey(params: HullParams): string {
+  if (params.role === "tanker") return `tanker|${params.tankCount}|${params.radiator}|${params.spineSegments}|${params.bellFlare}`;
+  if (params.role === "utility") return `utility|${params.tool}|${params.radiator}|${params.spineSegments}|${params.bellFlare}`;
+  return `freighter|${params.podCount}|${params.radiator}|${params.spineSegments}|${params.bellFlare}`;
+}
+
+/**
+ * Where a parked ship sits around its body. Peers are spread evenly, with a
+ * small per-id jitter and a radial lane so two hulls do not occupy one point.
+ */
+export function parkSlot(shipId: string, peerIds: readonly string[]): { angle: number; lane: number } {
+  const peers = [...peerIds].sort();
+  const index = Math.max(0, peers.indexOf(shipId));
+  const turn = (Math.PI * 2) / Math.max(peers.length, 1);
+  const jitter = ((hashString(`${shipId}|park`) % 1000) / 1000 - 0.5) * turn * 0.35;
+  return {
+    angle: index * turn + jitter,
+    lane: hashString(`${shipId}|lane`) % 3,
+  };
+}
+
+function hslToHex(hue: number, saturation: number, lightness: number): string {
+  const sat = saturation / 100;
+  const lig = lightness / 100;
+  const chroma = (1 - Math.abs(2 * lig - 1)) * sat;
+  const hp = hue / 60;
+  const x = chroma * (1 - Math.abs((hp % 2) - 1));
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (hp < 1) [r, g, b] = [chroma, x, 0];
+  else if (hp < 2) [r, g, b] = [x, chroma, 0];
+  else if (hp < 3) [r, g, b] = [0, chroma, x];
+  else if (hp < 4) [r, g, b] = [0, x, chroma];
+  else if (hp < 5) [r, g, b] = [x, 0, chroma];
+  else [r, g, b] = [chroma, 0, x];
+  const match = lig - chroma / 2;
+  const channel = (value: number) => Math.round((value + match) * 255).toString(16).padStart(2, "0");
+  return `#${channel(r)}${channel(g)}${channel(b)}`;
+}
+
+/** Accent stripe and the swatch in the ships panel and corporation view. */
+export function corpColor(corpId: string): string {
+  const hue = hashString(corpId) % 360;
+  const saturation = 62 + (hashString(`${corpId}|s`) % 18);
+  const lightness = 54 + (hashString(`${corpId}|l`) % 12);
+  return hslToHex(hue, saturation, lightness);
+}

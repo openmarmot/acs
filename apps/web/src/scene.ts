@@ -1,6 +1,5 @@
 import {
   BODIES,
-  arcPosition,
   childBodies,
   getBody,
   orbitalPeriodS,
@@ -9,12 +8,12 @@ import {
   viewOffset,
   viewRingRadii,
   type BodyDef,
-  type FlightArc,
   type Vec3,
   type ViewFocus,
 } from "@acs/astro";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { ShipField } from "./shipField";
 import { createBodies, disposeBodies, setRingRadii, spinBody, type BodyNode } from "./surfaces";
 
 export type Focus = ViewFocus;
@@ -22,6 +21,8 @@ export type Focus = ViewFocus;
 export interface ShipView {
   id: string;
   name: string;
+  class: string;
+  ownerId: string;
   state: string;
   bodyId: string;
   flight: {
@@ -138,10 +139,24 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     const id = hit?.object.userData.bodyId as string | undefined;
     if (id) hooks.onPick(id);
   };
+  let pointerNdc: { x: number; y: number } | null = null;
+  const onMove = (event: PointerEvent) => {
+    const rect = canvas.getBoundingClientRect();
+    pointerNdc = {
+      x: ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      y: -((event.clientY - rect.top) / rect.height) * 2 + 1,
+    };
+  };
+  const onLeave = () => {
+    pointerNdc = null;
+  };
   canvas.addEventListener("pointerdown", onDown);
   canvas.addEventListener("pointerup", onUp);
+  canvas.addEventListener("pointermove", onMove);
+  canvas.addEventListener("pointerleave", onLeave);
 
   let focusKey = "";
+  let cameraFrame = "";
   let follow = new THREE.Vector3(0, 48, 110);
   let userDrag = false;
   controls.addEventListener("start", () => {
@@ -164,34 +179,28 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   resize();
 
   let frame = 0;
-  const shipDots = new Map<string, THREE.Mesh>();
-  const dotMaterial = new THREE.MeshBasicMaterial({ color: 0xffd48a });
-  const highlightMaterial = new THREE.MeshBasicMaterial({ color: 0x7ee0ff });
-  const dotGeo = new THREE.SphereGeometry(1, 12, 10);
+  const shipField = new ShipField();
+  scene.add(shipField.root);
 
   const clearDynamic = () => {
     for (const child of [...dynamic.children]) {
       dynamic.remove(child);
-      const mesh = child as THREE.Line | THREE.Mesh;
-      if (mesh.geometry && mesh.geometry !== dotGeo) mesh.geometry.dispose();
+      const mesh = child as THREE.Line;
+      mesh.geometry?.dispose();
       const material = mesh.material;
-      const shared = material === dotMaterial || material === highlightMaterial;
-      if (Array.isArray(material)) material.forEach((item) => item !== dotMaterial && item !== highlightMaterial && item.dispose());
-      else if (material && !shared) material.dispose();
+      if (Array.isArray(material)) material.forEach((item) => item.dispose());
+      else material?.dispose();
     }
-    shipDots.clear();
   };
 
-  const sampleCount = (focus: Focus, kind: "system" | "heliocentric" | "moon" | "ship") => {
+  const sampleCount = (focus: Focus, kind: "system" | "heliocentric" | "moon") => {
     if (kind === "system") return 160;
     if (kind === "heliocentric") return focus.level === "system" ? 160 : 96;
-    if (kind === "moon") return 72;
-    return 28;
+    return 72;
   };
 
-  const rebuildDynamics = (t: number, focus: Focus, ships: ShipView[]) => {
+  const rebuildDynamics = (t: number, focus: Focus) => {
     clearDynamic();
-    const dotScale = focus.level === "system" ? 0.26 : 0.22;
     if (focus.level === "system") {
       for (const body of BODIES) {
         if (!body.systemView || body.id === "sun") continue;
@@ -232,31 +241,6 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
         dynamic.add(line(pts, moon.color, focus.level === "moon" && moon.id !== focus.id ? 0.25 : 0.7));
       }
     }
-    for (const ship of ships) {
-      if (ship.state !== "in_transit" || !ship.flight) continue;
-      const arc: FlightArc = ship.flight;
-      const pts: THREE.Vector3[] = [];
-      const steps = sampleCount(focus, "ship");
-      for (let i = 0; i <= steps; i++) {
-        const at = arc.departAt + ((arc.arriveAt - arc.departAt) * i) / steps;
-        pts.push(scenePosition(arcPosition(arc, at), t, focus));
-      }
-      dynamic.add(line(pts, "#ffd48a", 0.85));
-      const dot = new THREE.Mesh(dotGeo, dotMaterial);
-      dot.scale.setScalar(dotScale);
-      dot.userData.shipId = ship.id;
-      dynamic.add(dot);
-      shipDots.set(ship.id, dot);
-    }
-    for (const ship of ships) {
-      if (ship.state !== "orbiting") continue;
-      const mark = new THREE.Mesh(dotGeo, dotMaterial);
-      mark.scale.setScalar(dotScale);
-      mark.userData.shipId = ship.id;
-      mark.userData.orbitBody = ship.bodyId;
-      dynamic.add(mark);
-      shipDots.set(ship.id, mark);
-    }
   };
 
   const world = new THREE.Vector3();
@@ -265,33 +249,10 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     const t = hooks.getSimTime();
     const focus = hooks.getFocus();
     const ships = hooks.getShips();
-    const key = `${focus.level}:${"id" in focus ? focus.id : ""}:${ships.map((s) => s.id + s.state + (s.flight?.departAt ?? "")).join("|")}`;
+    const key = `${focus.level}:${"id" in focus ? focus.id : ""}`;
     const keyChanged = key !== focusKey;
-    if (keyChanged) {
-      focusKey = key;
-      if (!userDrag) {
-        if (focus.level === "system") {
-          controls.target.set(0, 0, 0);
-          follow.set(0, 48, 110);
-        } else if (focus.level === "moon") {
-          const look = scenePosition(position(focus.id, t), t, focus);
-          const parentId = getBody(focus.id).parentId ?? focus.id;
-          const parent = scenePosition(position(parentId, t), t, focus);
-          const away = look.clone().sub(parent);
-          if (away.lengthSq() < 1e-8) away.set(0, 0.2, 1);
-          else away.normalize();
-          controls.target.copy(look);
-          follow.copy(away.multiplyScalar(7.2));
-          follow.y += 1.6;
-        } else {
-          const look = scenePosition(position(focus.id, t), t, focus);
-          controls.target.copy(look);
-          follow.set(0, 24, 64);
-        }
-        camera.position.copy(controls.target).add(follow);
-      }
-    }
-    if (keyChanged || focus.level !== "system") rebuildDynamics(t, focus, ships);
+    if (keyChanged) focusKey = key;
+    if (keyChanged || focus.level !== "system") rebuildDynamics(t, focus);
 
     const height = canvas.clientHeight || 1;
     for (const node of nodes) {
@@ -319,30 +280,61 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     }
 
     const highlight = hooks.getHighlight();
-    const baseScale = focus.level === "system" ? 0.26 : 0.22;
-    for (const ship of ships) {
-      const dot = shipDots.get(ship.id);
-      if (!dot) continue;
-      const hot = ship.id === highlight;
-      dot.material = hot ? highlightMaterial : dotMaterial;
-      dot.scale.setScalar(baseScale * (hot ? 2.8 : 1));
-      if (ship.state === "in_transit" && ship.flight) {
-        const at = Math.min(Math.max(t, ship.flight.departAt), ship.flight.arriveAt);
-        dot.position.copy(scenePosition(arcPosition(ship.flight, at), t, focus));
-        continue;
-      }
-      if (ship.state === "orbiting") {
-        const host = byId.get(ship.bodyId);
-        const base = scenePosition(position(ship.bodyId, t), t, focus);
-        const angle = ship.id.split("").reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
-        const gap = (host?.shown ?? viewBodyRadius(ship.bodyId, focus)) + 0.22;
-        base.x += Math.cos(angle) * gap;
-        base.z += Math.sin(angle) * gap;
-        dot.position.copy(base);
+    shipField.update({
+      ships,
+      focus,
+      highlight,
+      t,
+      viewWidth: (canvas.clientWidth || 1) * renderer.getPixelRatio(),
+      viewHeight: (canvas.clientHeight || 1) * renderer.getPixelRatio(),
+      cssWidth: canvas.clientWidth || 1,
+      cssHeight: canvas.clientHeight || 1,
+      camera,
+      pointer: pointerNdc,
+      project: (helio, time) => scenePosition(helio, time, focus),
+      hostRadius: (id) => byId.get(id)?.shown ?? viewBodyRadius(id, focus),
+    });
+    const parked =
+      focus.level !== "system" && highlight
+        ? ships.find((ship) => ship.id === highlight && ship.state !== "in_transit" && ship.bodyId === focus.id)
+        : undefined;
+    const shipCenter = parked ? shipField.framedCenter() : null;
+    const cameraKey = `${key}:${shipCenter ? "hull" : "body"}`;
+    if (cameraKey !== cameraFrame && !userDrag) {
+      cameraFrame = cameraKey;
+      if (shipCenter) {
+        const look = shipCenter.clone();
+        const away = look.clone();
+        if (away.lengthSq() < 1e-6) away.set(0.35, 0.15, 1);
+        else away.normalize();
+        controls.target.copy(look);
+        follow.copy(away.multiplyScalar(6.4));
+        follow.y += 1.8;
+        camera.position.copy(controls.target).add(follow);
+      } else if (focus.level === "system") {
+        controls.target.set(0, 0, 0);
+        follow.set(0, 48, 110);
+        camera.position.copy(controls.target).add(follow);
+      } else if (focus.level === "moon") {
+        const look = scenePosition(position(focus.id, t), t, focus);
+        const parentId = getBody(focus.id).parentId ?? focus.id;
+        const parent = scenePosition(position(parentId, t), t, focus);
+        const away = look.clone().sub(parent);
+        if (away.lengthSq() < 1e-8) away.set(0, 0.2, 1);
+        else away.normalize();
+        controls.target.copy(look);
+        follow.copy(away.multiplyScalar(7.2));
+        follow.y += 1.6;
+        camera.position.copy(controls.target).add(follow);
+      } else {
+        const look = scenePosition(position(focus.id, t), t, focus);
+        controls.target.copy(look);
+        follow.set(0, 24, 64);
+        camera.position.copy(controls.target).add(follow);
       }
     }
     if (!userDrag && focus.level !== "system") {
-      const look = scenePosition(position(focus.id, t), t, focus);
+      const look = shipCenter ? shipCenter.clone() : scenePosition(position(focus.id, t), t, focus);
       const delta = look.clone().sub(controls.target);
       controls.target.copy(look);
       camera.position.add(delta);
@@ -371,28 +363,33 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       if (!span.dataset.id || !nextIds.has(span.dataset.id)) span.remove();
     }
     const highlighted = highlight ? ships.find((ship) => ship.id === highlight) : undefined;
-    const highlightedDot = highlight ? shipDots.get(highlight) : undefined;
-    let shipLabel = labelRoot.querySelector<HTMLSpanElement>("[data-ship]");
-    if (highlighted && highlightedDot) {
-      highlightedDot.getWorldPosition(world);
-      const projected = world.clone().project(camera);
-      if (projected.z <= 1) {
-        if (!shipLabel) {
-          shipLabel = document.createElement("span");
-          shipLabel.dataset.ship = highlighted.id;
-          shipLabel.style.color = "#7ee0ff";
-          labelRoot.appendChild(shipLabel);
-        }
-        shipLabel.dataset.ship = highlighted.id;
-        shipLabel.textContent = highlighted.name;
-        shipLabel.style.left = `${(projected.x * 0.5 + 0.5) * width}px`;
-        shipLabel.style.top = `${(-projected.y * 0.5 + 0.5) * height}px`;
-      } else {
+    const hoveredId = shipField.hovered();
+    const hovered = hoveredId && hoveredId !== highlight ? ships.find((ship) => ship.id === hoveredId) : undefined;
+    const placeShipLabel = (role: "selected" | "hover", ship: { name: string } | undefined, anchor: THREE.Object3D | null) => {
+      const selector = `[data-ship="${role}"]`;
+      let shipLabel = labelRoot.querySelector<HTMLSpanElement>(selector);
+      if (!ship || !anchor) {
         shipLabel?.remove();
+        return;
       }
-    } else {
-      shipLabel?.remove();
-    }
+      anchor.getWorldPosition(world);
+      const projected = world.clone().project(camera);
+      if (projected.z > 1) {
+        shipLabel?.remove();
+        return;
+      }
+      if (!shipLabel) {
+        shipLabel = document.createElement("span");
+        shipLabel.dataset.ship = role;
+        labelRoot.appendChild(shipLabel);
+      }
+      shipLabel.dataset.view = focus.level;
+      shipLabel.textContent = ship.name;
+      shipLabel.style.left = `${(projected.x * 0.5 + 0.5) * width}px`;
+      shipLabel.style.top = `${(-projected.y * 0.5 + 0.5) * height}px`;
+    };
+    placeShipLabel("selected", highlighted, shipField.highlightedAnchor());
+    placeShipLabel("hover", hovered, shipField.hoverAnchor());
     renderer.render(scene, camera);
   };
   tick();
@@ -402,11 +399,12 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     observer.disconnect();
     canvas.removeEventListener("pointerdown", onDown);
     canvas.removeEventListener("pointerup", onUp);
+    canvas.removeEventListener("pointermove", onMove);
+    canvas.removeEventListener("pointerleave", onLeave);
     controls.dispose();
     clearDynamic();
-    dotGeo.dispose();
-    dotMaterial.dispose();
-    highlightMaterial.dispose();
+    shipField.dispose();
+    scene.remove(shipField.root);
     disposeBodies(nodes);
     renderer.dispose();
   };

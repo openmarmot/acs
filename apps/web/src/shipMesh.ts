@@ -1,0 +1,413 @@
+import * as THREE from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { hullParams, variantKey, type HullParams } from "./shipShape";
+
+/**
+ * Procedural hulls from shared primitives. One merged mesh per variant for the
+ * structure, one for the livery stripe, and a separate bell glow that can be
+ * toggled. Materials are shared. Local space is meters of a unit-length ship:
+ * +X is the nose, -X is the engine bell, +Y is up.
+ */
+
+const HULL = "#d7dee6";
+const HULL_DARK = "#a8b2be";
+const POD = "#c5ced8";
+const POD_BAND = "#8b97a5";
+const TRUSS = "#616c7a";
+const TANK = "#e3e9f0";
+const RADIATOR = "#1a222c";
+const RADIATOR_EDGE = "#3a4a5c";
+const CREW = "#eef2f6";
+const WINDOW = "#17212c";
+const ENGINE = "#6e655c";
+const SHIELD = "#3c4550";
+const DRILL = "#9aa3ab";
+const GRAPPLE = "#c0c8d0";
+
+const unitBox = new THREE.BoxGeometry(1, 1, 1);
+const unitSphere = new THREE.SphereGeometry(1, 22, 16);
+const unitCyl = new THREE.CylinderGeometry(1, 1, 1, 18);
+const axisX = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -Math.PI / 2));
+const identity = new THREE.Quaternion();
+
+const colors = new Map<string, THREE.Color>();
+
+function colorOf(hex: string): THREE.Color {
+  let color = colors.get(hex);
+  if (!color) {
+    color = new THREE.Color(hex);
+    colors.set(hex, color);
+  }
+  return color;
+}
+
+function paint(geo: THREE.BufferGeometry, hex: string): THREE.BufferGeometry {
+  const color = colorOf(hex);
+  const count = geo.getAttribute("position").count;
+  const data = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    data[i * 3] = color.r;
+    data[i * 3 + 1] = color.g;
+    data[i * 3 + 2] = color.b;
+  }
+  geo.setAttribute("color", new THREE.BufferAttribute(data, 3));
+  return geo;
+}
+
+function compose(position: THREE.Vector3, rotation: THREE.Quaternion, scale: THREE.Vector3): THREE.Matrix4 {
+  return new THREE.Matrix4().compose(position, rotation, scale);
+}
+
+function box(hex: string, position: [number, number, number], size: [number, number, number]): THREE.BufferGeometry {
+  return paint(slab(position, size), hex);
+}
+
+/** Unpainted box. Livery pieces share one material, so they carry no vertex color. */
+function slab(position: [number, number, number], size: [number, number, number]): THREE.BufferGeometry {
+  const geo = unitBox.clone();
+  geo.applyMatrix4(compose(new THREE.Vector3(...position), identity, new THREE.Vector3(...size)));
+  return geo;
+}
+
+function sphere(hex: string, position: [number, number, number], radius: number): THREE.BufferGeometry {
+  const geo = unitSphere.clone();
+  geo.applyMatrix4(compose(new THREE.Vector3(...position), identity, new THREE.Vector3(radius, radius, radius)));
+  return paint(geo, hex);
+}
+
+/** Cylinder along +X. `length` is the X extent, `radius` the cross-section. */
+function cylinder(hex: string, position: [number, number, number], radius: number, length: number): THREE.BufferGeometry {
+  const geo = unitCyl.clone();
+  geo.applyMatrix4(compose(new THREE.Vector3(...position), axisX, new THREE.Vector3(radius, length, radius)));
+  return paint(geo, hex);
+}
+
+function beam(hex: string, from: [number, number, number], to: [number, number, number], thickness: number): THREE.BufferGeometry {
+  const dir = new THREE.Vector3(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+  const length = Math.max(dir.length(), 1e-4);
+  dir.multiplyScalar(1 / length);
+  const rotation = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir);
+  const mid = new THREE.Vector3((from[0] + to[0]) / 2, (from[1] + to[1]) / 2, (from[2] + to[2]) / 2);
+  const geo = unitBox.clone();
+  geo.applyMatrix4(compose(mid, rotation, new THREE.Vector3(length, thickness, thickness)));
+  return paint(geo, hex);
+}
+
+/** Nozzle along X. The narrow throat is the +X end, the wide exit the -X end. */
+function bell(hex: string, position: [number, number, number], throat: number, exit: number, length: number): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(throat, exit, length, 22, 1, true);
+  geo.applyMatrix4(compose(new THREE.Vector3(...position), axisX, new THREE.Vector3(1, 1, 1)));
+  return paint(geo, hex);
+}
+
+function band(position: [number, number, number], radius: number, width: number): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(radius, radius, width, 22, 1, true);
+  geo.applyMatrix4(compose(new THREE.Vector3(...position), axisX, new THREE.Vector3(1, 1, 1)));
+  return geo;
+}
+
+interface Parts {
+  structure: THREE.BufferGeometry[];
+  accent: THREE.BufferGeometry[];
+  glow: THREE.BufferGeometry[];
+}
+
+function addTruss(parts: Parts, x0: number, x1: number, halfW: number, halfH: number, segments: number): void {
+  const beamT = 0.016;
+  const mid = (x0 + x1) / 2;
+  const length = x1 - x0;
+  const corners: Array<[number, number]> = [
+    [halfW, halfH],
+    [halfW, -halfH],
+    [-halfW, halfH],
+    [-halfW, -halfH],
+  ];
+  for (const [z, y] of corners) {
+    parts.structure.push(box(TRUSS, [mid, y, z], [length, beamT, beamT]));
+  }
+  const steps = Math.max(2, segments);
+  for (let i = 0; i <= steps; i++) {
+    const x = x0 + (length * i) / steps;
+    parts.structure.push(box(TRUSS, [x, 0, halfW], [beamT, halfH * 2, beamT]));
+    parts.structure.push(box(TRUSS, [x, 0, -halfW], [beamT, halfH * 2, beamT]));
+    parts.structure.push(box(TRUSS, [x, halfH, 0], [beamT, beamT, halfW * 2]));
+    parts.structure.push(box(TRUSS, [x, -halfH, 0], [beamT, beamT, halfW * 2]));
+    if (i === steps) continue;
+    const xNext = x0 + (length * (i + 1)) / steps;
+    for (const z of [halfW, -halfW]) {
+      parts.structure.push(beam(TRUSS, [x, -halfH, z], [xNext, halfH, z], 0.01));
+      parts.structure.push(beam(TRUSS, [x, halfH, z], [xNext, -halfH, z], 0.01));
+    }
+  }
+}
+
+function addEngine(parts: Parts, throatX: number, flare: number): void {
+  const throat = 0.05;
+  const exit = 0.155 * flare;
+  const bellLen = 0.24;
+  parts.structure.push(cylinder(SHIELD, [throatX + 0.11, 0, 0], 0.105, 0.03));
+  parts.structure.push(cylinder(ENGINE, [throatX + 0.045, 0, 0], 0.072, 0.1));
+  parts.structure.push(bell(ENGINE, [throatX - bellLen / 2, 0, 0], throat, exit, bellLen));
+  const exitX = throatX - bellLen;
+  const glowLen = bellLen * 0.72;
+  parts.glow.push(bell("#ffb060", [exitX + glowLen * 0.28, 0, 0], throat * 0.35, exit * 0.82, glowLen));
+}
+
+/** Vertical fins. The close-up camera looks along the ship's flanks, so the panel face points outward. */
+function addRadiators(parts: Parts, x: number, scale: number): void {
+  const len = 0.3 * Math.min(Math.max(scale, 0.75), 1.35);
+  const height = 0.34 * Math.min(Math.max(scale, 0.8), 1.25);
+  const count = scale < 0.9 ? 1 : 2;
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < count; i++) {
+      const z = side * (0.125 + i * 0.04);
+      parts.structure.push(box(RADIATOR, [x, 0, z], [len, height, 0.012]));
+      parts.structure.push(box(RADIATOR_EDGE, [x, 0, z], [len * 0.94, 0.012, 0.02]));
+    }
+  }
+}
+
+function addCrew(parts: Parts, x: number, radius: number): void {
+  parts.structure.push(cylinder(CREW, [x, 0, 0], radius, 0.16));
+  parts.structure.push(sphere(CREW, [x + 0.08, 0, 0], radius));
+  parts.structure.push(sphere(CREW, [x - 0.07, 0, 0], radius * 0.92));
+  parts.structure.push(box(WINDOW, [x + 0.04, radius * 0.62, 0], [0.07, 0.018, radius * 1.15]));
+  parts.accent.push(slab([x, radius + 0.01, 0], [0.22, 0.012, 0.02]));
+}
+
+function addFreighter(parts: Parts, params: HullParams): void {
+  const halfW = 0.085;
+  const halfH = 0.065;
+  const x0 = -0.32;
+  const x1 = 0.34;
+  addTruss(parts, x0, x1, halfW, halfH, params.spineSegments);
+  addEngine(parts, x0 - 0.01, params.bellFlare);
+  addRadiators(parts, -0.18, params.radiator);
+  addCrew(parts, x1 + 0.08, 0.068);
+  parts.accent.push(slab([(x0 + x1) / 2, halfH + 0.014, 0], [(x1 - x0) * 0.92, 0.012, 0.018]));
+
+  const perRow = Math.ceil(params.podCount / 2);
+  const span = x1 - x0 - 0.06;
+  const step = span / perRow;
+  for (let i = 0; i < params.podCount; i++) {
+    const above = i < perRow;
+    const row = above ? 1 : -1;
+    const col = i % perRow;
+    const x = x0 + 0.03 + step * (col + 0.5);
+    const y = row * (halfH + 0.078);
+    const podL = step * 0.8;
+    parts.structure.push(box(POD, [x, y, 0], [podL, 0.12, 0.15]));
+    parts.structure.push(box(POD_BAND, [x, y, 0], [podL * 0.1, 0.124, 0.154]));
+    parts.accent.push(slab([x, y + row * 0.064, 0], [podL * 0.62, 0.008, 0.07]));
+  }
+}
+
+function addTanker(parts: Parts, params: HullParams): void {
+  const x0 = -0.26;
+  const x1 = 0.28;
+  addTruss(parts, x0, x1, 0.055, 0.048, params.spineSegments);
+  addEngine(parts, x0 - 0.01, params.bellFlare);
+  addRadiators(parts, x0 + 0.04, params.radiator * 0.9);
+  addCrew(parts, x1 + 0.08, 0.062);
+  parts.accent.push(slab([(x0 + x1) / 2, 0.064, 0], [(x1 - x0) * 0.88, 0.012, 0.016]));
+
+  const cols = Math.ceil(params.tankCount / 2);
+  const span = (x1 - x0) * 0.84;
+  const step = span / cols;
+  for (let i = 0; i < params.tankCount; i++) {
+    const side = i % 2 === 0 ? 1 : -1;
+    const col = Math.floor(i / 2);
+    const radius = 0.1 + (i % 3) * 0.012;
+    const x = x0 + span * 0.08 + step * (col + 0.5);
+    const y = side * 0.012;
+    const z = side * (0.02 + radius);
+    parts.structure.push(sphere(TANK, [x, y, z], radius));
+    parts.accent.push(band([x, y, z], radius * 1.02, 0.016));
+  }
+}
+
+function addDrill(parts: Parts): void {
+  parts.structure.push(cylinder(DRILL, [0.48, 0, 0], 0.038, 0.26));
+  parts.structure.push(cylinder(SHIELD, [0.36, 0, 0], 0.07, 0.028));
+  const bit = new THREE.ConeGeometry(0.052, 0.14, 16);
+  bit.applyMatrix4(compose(new THREE.Vector3(0.66, 0, 0), axisX, new THREE.Vector3(1, 1, 1)));
+  parts.structure.push(paint(bit, DRILL));
+}
+
+function addGrapple(parts: Parts): void {
+  for (const side of [-1, 1]) {
+    const shoulder: [number, number, number] = [0.32, 0.02, side * 0.09];
+    const wrist: [number, number, number] = [0.54, -0.01, side * 0.22];
+    parts.structure.push(beam(GRAPPLE, shoulder, wrist, 0.03));
+    parts.structure.push(beam(GRAPPLE, wrist, [0.64, 0.07, side * 0.27], 0.016));
+    parts.structure.push(beam(GRAPPLE, wrist, [0.64, -0.09, side * 0.27], 0.016));
+  }
+}
+
+function addUtility(parts: Parts, params: HullParams): void {
+  parts.structure.push(box(HULL, [0.04, 0, 0], [0.48, 0.2, 0.26]));
+  parts.structure.push(box(HULL_DARK, [0.04, -0.09, 0], [0.42, 0.035, 0.28]));
+  parts.structure.push(box(HULL, [0.3, 0.01, 0], [0.12, 0.15, 0.18]));
+  parts.structure.push(box(CREW, [0.0, 0.145, 0], [0.2, 0.1, 0.16]));
+  parts.structure.push(box(WINDOW, [0.06, 0.17, 0], [0.08, 0.028, 0.12]));
+  parts.accent.push(slab([0.02, 0.108, 0], [0.52, 0.014, 0.028]));
+  addTruss(parts, -0.36, -0.18, 0.07, 0.055, params.spineSegments);
+  addEngine(parts, -0.36, params.bellFlare);
+  addRadiators(parts, -0.24, params.radiator * 0.75);
+  if (params.tool === "drill") addDrill(parts);
+  else addGrapple(parts);
+}
+
+function buildParts(params: HullParams): Parts {
+  const parts: Parts = { structure: [], accent: [], glow: [] };
+  if (params.role === "tanker") addTanker(parts, params);
+  else if (params.role === "utility") addUtility(parts, params);
+  else addFreighter(parts, params);
+  return parts;
+}
+
+function merge(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const merged = mergeGeometries(geos, false);
+  for (const geo of geos) geo.dispose();
+  if (!merged) throw new Error("Ship hull produced no triangles.");
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+interface VariantGeos {
+  structure: THREE.BufferGeometry;
+  accent: THREE.BufferGeometry;
+  glow: THREE.BufferGeometry;
+}
+
+const variants = new Map<string, VariantGeos>();
+
+function variantGeos(params: HullParams): VariantGeos {
+  const key = variantKey(params);
+  const cached = variants.get(key);
+  if (cached) return cached;
+  const parts = buildParts(params);
+  const built: VariantGeos = {
+    structure: merge(parts.structure),
+    accent: merge(parts.accent),
+    glow: merge(parts.glow),
+  };
+  variants.set(key, built);
+  return built;
+}
+
+let structureMat: THREE.MeshStandardMaterial | null = null;
+const accentMats = new Map<string, THREE.MeshStandardMaterial>();
+let glowMat: THREE.MeshBasicMaterial | null = null;
+let selectMat: THREE.LineBasicMaterial | null = null;
+
+function structureMaterial(): THREE.MeshStandardMaterial {
+  if (structureMat) return structureMat;
+  structureMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    metalness: 0.46,
+    roughness: 0.48,
+    emissive: new THREE.Color("#ffffff"),
+    emissiveIntensity: 0.22,
+  });
+  structureMat.customProgramCacheKey = () => "acs-hull-vertex-emissive";
+  structureMat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <emissivemap_fragment>",
+      "#include <emissivemap_fragment>\n#ifdef USE_COLOR\n\ttotalEmissiveRadiance *= vColor.rgb;\n#endif",
+    );
+  };
+  return structureMat;
+}
+
+function accentMaterial(hex: string): THREE.MeshStandardMaterial {
+  const cached = accentMats.get(hex);
+  if (cached) return cached;
+  const mat = new THREE.MeshStandardMaterial({
+    color: hex,
+    metalness: 0.34,
+    roughness: 0.4,
+    emissive: new THREE.Color(hex),
+    emissiveIntensity: 0.18,
+  });
+  accentMats.set(hex, mat);
+  return mat;
+}
+
+function selectionMaterial(): THREE.LineBasicMaterial {
+  if (selectMat) return selectMat;
+  selectMat = new THREE.LineBasicMaterial({ color: 0x7ee0ff, toneMapped: false, transparent: true, opacity: 0.95 });
+  return selectMat;
+}
+
+function glowMaterial(): THREE.MeshBasicMaterial {
+  if (glowMat) return glowMat;
+  glowMat = new THREE.MeshBasicMaterial({
+    color: 0xff9a3c,
+    transparent: true,
+    opacity: 0.85,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+    side: THREE.DoubleSide,
+  });
+  return glowMat;
+}
+
+function centerAndScale(inner: THREE.Group): void {
+  const box3 = new THREE.Box3().setFromObject(inner);
+  const size = box3.getSize(new THREE.Vector3());
+  const center = box3.getCenter(new THREE.Vector3());
+  const span = Math.max(size.x, 1e-4);
+  inner.scale.setScalar(1 / span);
+  inner.position.copy(center).multiplyScalar(-1 / span);
+}
+
+export interface ShipModel {
+  group: THREE.Group;
+  glow: THREE.Mesh;
+}
+
+/** A unit-length hull. The caller scales it into the view. */
+export function createShipModel(shipId: string, shipClass: string | undefined, accentHex: string): ShipModel {
+  const params = hullParams(shipId, shipClass);
+  const geos = variantGeos(params);
+  const structure = new THREE.Mesh(geos.structure, structureMaterial());
+  const accent = new THREE.Mesh(geos.accent, accentMaterial(accentHex));
+  const glow = new THREE.Mesh(geos.glow, glowMaterial());
+  glow.visible = false;
+  glow.renderOrder = 2;
+  const inner = new THREE.Group();
+  inner.add(structure, accent);
+  centerAndScale(inner);
+  const group = new THREE.Group();
+  group.add(inner);
+  const bounds = new THREE.Box3().setFromObject(group);
+  const size = bounds.getSize(new THREE.Vector3()).multiplyScalar(1.12);
+  const center = bounds.getCenter(new THREE.Vector3());
+  const bracket = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(size.x, size.y, size.z)), selectionMaterial());
+  bracket.position.copy(center);
+  bracket.name = "select";
+  bracket.visible = false;
+  group.add(bracket);
+  inner.add(glow);
+  group.userData.shipId = shipId;
+  return { group, glow };
+}
+
+export function disposeShipFactory(): void {
+  for (const variant of variants.values()) {
+    variant.structure.dispose();
+    variant.accent.dispose();
+    variant.glow.dispose();
+  }
+  variants.clear();
+  structureMat?.dispose();
+  structureMat = null;
+  for (const mat of accentMats.values()) mat.dispose();
+  accentMats.clear();
+  glowMat?.dispose();
+  glowMat = null;
+  selectMat?.dispose();
+  selectMat = null;
+}

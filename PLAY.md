@@ -144,7 +144,7 @@ curl -s -X POST http://127.0.0.1:8787/api/construction \
   -d '{"bodyId":"ceres","recipe":"mine_water"}'
 ```
 
-Ship recipes: `hauler`, `tanker`. The job finishes on its own. Watch `constructions` in the briefing.
+Ship recipes: `hauler`, `tanker`, `tug`. The job finishes on its own. Watch `constructions` in the briefing.
 
 ## Load, unload, routes, launch
 

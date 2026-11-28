@@ -9,7 +9,7 @@
   "scripts": {
     "build": "pnpm --filter @acs/astro build && pnpm --filter @acs/server build && pnpm --filter @acs/web build",
     "typecheck": "pnpm --filter @acs/astro build && pnpm --filter @acs/server typecheck && pnpm --filter @acs/web typecheck",
-    "test": "pnpm --filter @acs/astro build && pnpm --filter @acs/astro test && pnpm --filter @acs/server test",
+    "test": "pnpm --filter @acs/astro build && pnpm --filter @acs/astro test && pnpm --filter @acs/server test && pnpm --filter @acs/web test",
     "dev": "pnpm --filter @acs/astro build && pnpm -r --parallel --filter @acs/server --filter @acs/web dev"
   },
   "devDependencies": {
