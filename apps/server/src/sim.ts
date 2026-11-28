@@ -34,6 +34,7 @@ import {
   type Commodity,
 } from "./content.js";
 import { ACTIVITY_WRITE_INTERVAL_MS } from "./activity.js";
+import { LEGACY_COLORS, isHexColor, nextCorpColor } from "./colors.js";
 import { all, get, openDatabase, run } from "./db.js";
 import { ApiError, hashToken, newToken, nid, num, pos, str, tons } from "./errors.js";
 
@@ -47,6 +48,7 @@ interface Corp {
   legacy: number;
   created_sim_time: number;
   last_active_ms: number | null;
+  color: string | null;
 }
 
 interface Container {
@@ -253,6 +255,7 @@ export class Simulation {
     const seeded = get<{ value: string }>(this.db, "SELECT value FROM meta WHERE key = 'seeded'");
     if (!seeded) this.tx(() => this.seed());
     this.backfillTokens();
+    this.backfillColors();
   }
 
   close(): void {
@@ -374,7 +377,7 @@ export class Simulation {
 
   // --- identity ----------------------------------------------------------------
 
-  registerCorp(nameRaw: string): { corporation: { id: string; name: string; credits: number }; token: string } {
+  registerCorp(nameRaw: string): { corporation: { id: string; name: string; credits: number; color: string }; token: string } {
     const name = str(nameRaw, "name");
     if (!/^[A-Za-z0-9][A-Za-z0-9 .'\-]{1,38}$/.test(name)) {
       throw new ApiError(
@@ -390,18 +393,20 @@ export class Simulation {
       }
       const id = nid("corp");
       const token = newToken();
+      const color = this.assignColor(name);
       run(
         this.db,
-        "INSERT INTO corporations (id, name, token_hash, token, credits, reserved_credits, legacy, created_sim_time, last_active_ms) VALUES (?, ?, ?, ?, ?, 0, 0, ?, NULL)",
+        "INSERT INTO corporations (id, name, token_hash, token, credits, reserved_credits, legacy, created_sim_time, last_active_ms, color) VALUES (?, ?, ?, ?, ?, 0, 0, ?, NULL, ?)",
         id,
         name,
         hashToken(token),
         token,
         STARTING_CREDITS,
         this.simTime,
+        color,
       );
       this.log("corp_founded", `${name} was founded.`, { corpId: id, public: true, payload: { id, name } });
-      return { corporation: { id, name, credits: STARTING_CREDITS }, token };
+      return { corporation: { id, name, credits: STARTING_CREDITS, color }, token };
     });
   }
 
@@ -457,6 +462,42 @@ export class Simulation {
         run(this.db, "UPDATE corporations SET token = ? WHERE id = ? AND token IS NULL", newToken(), row.id);
       }
     });
+  }
+
+  /** Fill colors that predate the column. Existing colors stay where they are. */
+  private backfillColors(): void {
+    const rows = all<{ id: string; name: string; color: string | null; created_sim_time: number }>(
+      this.db,
+      "SELECT id, name, color, created_sim_time FROM corporations ORDER BY created_sim_time ASC, id ASC",
+    );
+    const missing = rows.filter((row) => !isHexColor(row.color));
+    if (missing.length === 0) return;
+    missing.sort((a, b) => {
+      const legacy = (LEGACY_COLORS[a.name] ? 0 : 1) - (LEGACY_COLORS[b.name] ? 0 : 1);
+      if (legacy !== 0) return legacy;
+      return a.created_sim_time - b.created_sim_time || a.id.localeCompare(b.id);
+    });
+    this.tx(() => {
+      for (const row of missing) {
+        const color = this.assignColor(row.name);
+        run(this.db, "UPDATE corporations SET color = ? WHERE id = ? AND (color IS NULL OR color = '')", color, row.id);
+      }
+    });
+  }
+
+  private usedColors(): string[] {
+    return all<{ color: string | null }>(this.db, "SELECT color FROM corporations")
+      .map((row) => row.color)
+      .filter((color): color is string => isHexColor(color));
+  }
+
+  private assignColor(name: string): string {
+    return nextCorpColor(name, this.usedColors());
+  }
+
+  private storedColor(corp: Corp): string {
+    if (isHexColor(corp.color)) return corp.color.toLowerCase();
+    return nextCorpColor(corp.name, this.usedColors());
   }
 
   requireCorp(id: string): Corp {
@@ -2060,6 +2101,7 @@ export class Simulation {
       corp: {
         id: corp.id,
         name: corp.name,
+        color: this.storedColor(corp),
         credits: corp.credits,
         reservedCredits: corp.reserved_credits,
         creditReservations,
@@ -2230,6 +2272,7 @@ export class Simulation {
         facilities: get<{ n: number }>(this.db, "SELECT COUNT(*) AS n FROM facilities WHERE owner_corp_id = ?", c.id)?.n ?? 0,
         legacy: c.legacy === 1,
         lastActiveMs: c.last_active_ms == null ? null : Number(c.last_active_ms),
+        color: this.storedColor(c),
       }))
       .sort((a, b) => b.credits - a.credits);
   }
@@ -2246,6 +2289,7 @@ export class Simulation {
           facilities: number;
           legacy: boolean;
           lastActiveMs: number | null;
+          color: string;
         }
       | undefined;
     if (!row) throw new ApiError(404, "not_found", `No corporation ${corp.id}.`);
@@ -2317,6 +2361,103 @@ export class Simulation {
       limit,
     ).map((row) => this.eventView(row));
     return this.dedupeEvents(rows);
+  }
+
+  /** Public facility read. No authentication and no token. */
+  facilityDetail(id: string): unknown {
+    const fac = this.facility(id);
+    const owner = this.requireCorp(fac.owner_corp_id);
+    const production = this.facilityProduction(fac);
+    return {
+      id: fac.id,
+      assetType: "facility",
+      name: fac.name,
+      kind: fac.kind,
+      ownerId: owner.id,
+      ownerName: owner.name,
+      bodyId: fac.body_id,
+      bodyName: this.bodyName(fac.body_id),
+      capacity: fac.capacity,
+      condition: fac.condition,
+      active: fac.active === 1,
+      output: production.output,
+      inputs: production.inputs,
+      tonnesPerDay: production.tonnesPerDay,
+      productionNote: production.note,
+      inventory: null,
+      askPrice: fac.ask_price,
+      forSale: fac.ask_price == null ? null : { askPrice: fac.ask_price },
+      events: this.recentAssetEvents([fac.id], [fac.name]),
+    };
+  }
+
+  /** Public station read. Warehouses are the stations on a body. */
+  warehouseDetail(id: string): unknown {
+    const wh = this.warehouse(id);
+    const owner = this.requireCorp(wh.owner_corp_id);
+    const box = this.ownerContainer(wh.id);
+    return {
+      id: wh.id,
+      assetType: "warehouse",
+      name: wh.name,
+      kind: "warehouse",
+      ownerId: owner.id,
+      ownerName: owner.name,
+      bodyId: wh.body_id,
+      bodyName: this.bodyName(wh.body_id),
+      capacity: wh.capacity_tons,
+      storedTons: tons(this.storedTons(box.id)),
+      leasedTons: tons(this.leasedTons(wh.id)),
+      listedTons: wh.listed_tons,
+      listedRate: wh.listed_rate,
+      condition: null,
+      active: null,
+      output: null,
+      inputs: {},
+      tonnesPerDay: null,
+      productionNote: null,
+      inventory: this.zeroFill(this.holdInventory(box.id)),
+      askPrice: wh.ask_price,
+      forSale: wh.ask_price == null ? null : { askPrice: wh.ask_price },
+      events: this.recentAssetEvents([wh.id], [wh.name]),
+    };
+  }
+
+  /** Public read of a rented bay. The owner is the tenant. */
+  leaseDetail(id: string): unknown {
+    const lease = this.lease(id);
+    const wh = this.warehouse(lease.warehouse_id);
+    const tenant = this.requireCorp(lease.tenant_corp_id);
+    const landlord = this.requireCorp(wh.owner_corp_id);
+    const bay = get<Container>(this.db, "SELECT * FROM containers WHERE lease_id = ?", lease.id);
+    return {
+      id: lease.id,
+      assetType: "bay",
+      name: `${wh.name} bay`,
+      kind: "bay",
+      ownerId: tenant.id,
+      ownerName: tenant.name,
+      landlordId: landlord.id,
+      landlordName: landlord.name,
+      warehouseId: wh.id,
+      warehouseName: wh.name,
+      bodyId: wh.body_id,
+      bodyName: this.bodyName(wh.body_id),
+      capacity: lease.tons,
+      rate: lease.rate_per_ton_day,
+      unpaid: lease.accrued_unpaid,
+      status: lease.status,
+      condition: null,
+      active: lease.status === "active",
+      output: null,
+      inputs: {},
+      tonnesPerDay: null,
+      productionNote: null,
+      inventory: this.zeroFill(bay ? this.holdInventory(bay.id) : {}),
+      askPrice: null,
+      forSale: null,
+      events: this.recentAssetEvents([lease.id], [wh.name]),
+    };
   }
 
   bodiesPayload(): unknown[] {
@@ -2783,6 +2924,74 @@ export class Simulation {
     });
   }
 
+  private bodyName(id: string): string {
+    return tryBody(id)?.name ?? id;
+  }
+
+  private facilityProduction(fac: Facility): { output: string | null; inputs: Record<string, number>; tonnesPerDay: number | null; note: string } {
+    const mine = MINE_OUTPUT[fac.kind];
+    if (mine) {
+      const richness = depositOf(fac.body_id, mine);
+      const rate = tons(fac.capacity * richness * fac.condition);
+      return {
+        output: mine,
+        inputs: {},
+        tonnesPerDay: rate,
+        note: `Mine output is capacity × richness × condition (${fac.capacity} × ${richness} × ${fac.condition}), ${rate} t/day of ${mine}. Deposits do not deplete.`,
+      };
+    }
+    const recipe = TRANSFORMS[fac.kind];
+    if (recipe) {
+      const inputs: Record<string, number> = {};
+      for (const [commodity, per] of Object.entries(recipe.inputs)) {
+        if (per) inputs[commodity] = per;
+      }
+      const rate = tons(fac.capacity * fac.condition);
+      return {
+        output: recipe.out,
+        inputs,
+        tonnesPerDay: rate,
+        note: `Nominal output is capacity × condition (${fac.capacity} × ${fac.condition}), ${rate} t/day of ${recipe.out}, before inputs and free storage limit it.`,
+      };
+    }
+    return {
+      output: null,
+      inputs: {},
+      tonnesPerDay: null,
+      note: "A shipyard does not produce a commodity. It is required to build a ship.",
+    };
+  }
+
+  /** Public events whose payload quotes an id, or whose message names the asset. */
+  private recentAssetEvents(ids: string[], names: string[]): Array<{ id: number; simTime: number; iso: string; type: string; message: string }> {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    for (const id of ids) {
+      if (!id) continue;
+      clauses.push("instr(payload_json, ?) > 0");
+      params.push(`"${id}"`);
+    }
+    for (const name of names) {
+      const trimmed = name.trim();
+      if (trimmed.length < 3) continue;
+      clauses.push("instr(message, ?) > 0");
+      params.push(trimmed);
+    }
+    if (clauses.length === 0) return [];
+    return all<{ id: number; sim_time: number; type: string; message: string; payload: string; public: number; participants_json: string }>(
+      this.db,
+      `SELECT id, sim_time, type, message, payload_json AS payload, public, participants_json
+       FROM events
+       WHERE public = 1 AND (${clauses.join(" OR ")})
+       ORDER BY id DESC
+       LIMIT 8`,
+      ...params,
+    ).map((row) => {
+      const view = this.eventView(row);
+      return { id: view.id, simTime: view.simTime, iso: view.iso, type: view.type, message: view.message };
+    });
+  }
+
   private eventView(row: { id: number; sim_time: number; type: string; message: string; payload: string; public: number; participants_json: string }): {
     id: number;
     simTime: number;
@@ -3022,15 +3231,17 @@ export class Simulation {
   private foundLegacy(name: string): string {
     const id = nid("corp");
     const token = newToken();
+    const color = this.assignColor(name);
     run(
       this.db,
-      "INSERT INTO corporations (id, name, token_hash, token, credits, reserved_credits, legacy, created_sim_time, last_active_ms) VALUES (?, ?, ?, ?, ?, 0, 1, ?, NULL)",
+      "INSERT INTO corporations (id, name, token_hash, token, credits, reserved_credits, legacy, created_sim_time, last_active_ms, color) VALUES (?, ?, ?, ?, ?, 0, 1, ?, NULL, ?)",
       id,
       name,
       hashToken(token),
       token,
       name.startsWith("Terra") ? 5_000_000 : 2_000_000,
       this.simTime,
+      color,
     );
     return id;
   }

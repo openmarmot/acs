@@ -1,7 +1,6 @@
 /**
- * Deterministic hull proportions and corporation livery.
- * The same ship id and class always rebuild the same shape, and the same
- * corporation id always maps to the same accent color. Nothing here is stored.
+ * Deterministic hull proportions. The same ship id and class always rebuild
+ * the same shape. Corporation color comes from the server.
  */
 
 export type ShipRole = "freighter" | "tanker" | "utility";
@@ -129,30 +128,8 @@ export function parkSlot(shipId: string, peerIds: readonly string[]): { angle: n
   };
 }
 
-function hslToHex(hue: number, saturation: number, lightness: number): string {
-  const sat = saturation / 100;
-  const lig = lightness / 100;
-  const chroma = (1 - Math.abs(2 * lig - 1)) * sat;
-  const hp = hue / 60;
-  const x = chroma * (1 - Math.abs((hp % 2) - 1));
-  let r = 0;
-  let g = 0;
-  let b = 0;
-  if (hp < 1) [r, g, b] = [chroma, x, 0];
-  else if (hp < 2) [r, g, b] = [x, chroma, 0];
-  else if (hp < 3) [r, g, b] = [0, chroma, x];
-  else if (hp < 4) [r, g, b] = [0, x, chroma];
-  else if (hp < 5) [r, g, b] = [x, 0, chroma];
-  else [r, g, b] = [chroma, 0, x];
-  const match = lig - chroma / 2;
-  const channel = (value: number) => Math.round((value + match) * 255).toString(16).padStart(2, "0");
-  return `#${channel(r)}${channel(g)}${channel(b)}`;
-}
-
-/** Accent stripe and the swatch in the ships panel and corporation view. */
-export function corpColor(corpId: string): string {
-  const hue = hashString(corpId) % 360;
-  const saturation = 62 + (hashString(`${corpId}|s`) % 18);
-  const lightness = 54 + (hashString(`${corpId}|l`) % 12);
-  return hslToHex(hue, saturation, lightness);
+/** Use a stored corporation color. Anything else becomes a neutral swatch. */
+export function displayColor(color: string | null | undefined): string {
+  if (color && /^#[0-9a-fA-F]{6}$/.test(color)) return color.toLowerCase();
+  return "#9aa6b2";
 }

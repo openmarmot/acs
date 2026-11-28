@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { Line2 } from "three/addons/lines/Line2.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
-import { corpColor, parkSlot } from "./shipShape";
+import { displayColor, parkSlot } from "./shipShape";
 import { createShipModel, disposeShipFactory } from "./shipMesh";
 
 /**
@@ -16,6 +16,7 @@ export interface FieldShip {
   id: string;
   class?: string;
   ownerId: string;
+  ownerColor?: string;
   state: string;
   bodyId: string;
   flight: (FlightArc & { fromBodyId: string; toBodyId: string }) | null;
@@ -68,6 +69,7 @@ interface ModelRecord {
   reticle: THREE.LineSegments;
   className: string;
   ownerId: string;
+  color: string;
 }
 
 export class ShipField {
@@ -152,14 +154,14 @@ export class ShipField {
       const material = (child as Line2).material as LineMaterial;
       material.resolution.copy(this.resolution);
     }
-    const modelSig = opts.ships.map((ship) => `${ship.id}:${ship.class ?? ""}:${ship.ownerId}`).join("|");
+    const modelSig = opts.ships.map((ship) => `${ship.id}:${ship.class ?? ""}:${ship.ownerId}:${displayColor(ship.ownerColor)}`).join("|");
     if (modelSig !== this.modelSig) {
       this.rebuildModels(opts.ships);
       this.modelSig = modelSig;
     }
     const trailSig = `${opts.focus.level}:${opts.highlight ?? ""}:${opts.ships
       .filter((ship) => ship.state === "in_transit" && ship.flight)
-      .map((ship) => `${ship.id}:${ship.ownerId}:${ship.flight?.departAt}:${ship.flight?.arriveAt}`)
+      .map((ship) => `${ship.id}:${displayColor(ship.ownerColor)}:${ship.flight?.departAt}:${ship.flight?.arriveAt}`)
       .join("|")}`;
     if (trailSig !== this.trailSig) {
       this.rebuildTrails(opts);
@@ -218,23 +220,24 @@ export class ShipField {
     }
     for (const ship of ships) {
       const className = ship.class ?? "";
+      const color = displayColor(ship.ownerColor);
       const existing = this.models.get(ship.id);
-      if (existing && existing.className === className && existing.ownerId === ship.ownerId) continue;
+      if (existing && existing.className === className && existing.ownerId === ship.ownerId && existing.color === color) continue;
       if (existing) {
         existing.group.traverse((obj) => {
           if (obj.name === "select") (obj as THREE.LineSegments).geometry.dispose();
         });
         existing.group.removeFromParent();
       }
-      const built = createShipModel(ship.id, ship.class, corpColor(ship.ownerId));
-      const reticle = new THREE.LineSegments(this.reticleGeo, this.reticleMaterial(corpColor(ship.ownerId)));
+      const built = createShipModel(ship.id, ship.class, color);
+      const reticle = new THREE.LineSegments(this.reticleGeo, this.reticleMaterial(color));
       reticle.name = "reticle";
       reticle.visible = false;
       reticle.frustumCulled = false;
       built.group.add(reticle);
       built.group.visible = false;
       this.modelsRoot.add(built.group);
-      this.models.set(ship.id, { group: built.group, glow: built.glow, reticle, className, ownerId: ship.ownerId });
+      this.models.set(ship.id, { group: built.group, glow: built.glow, reticle, className, ownerId: ship.ownerId, color });
     }
   }
 
@@ -269,7 +272,7 @@ export class ShipField {
       const selected = ship.id === opts.highlight;
       const flat: number[] = [];
       const colors: number[] = [];
-      const base = new THREE.Color(selected ? HIGHLIGHT : corpColor(ship.ownerId));
+      const base = new THREE.Color(selected ? HIGHLIGHT : displayColor(ship.ownerColor));
       for (let i = 0; i < points.length; i++) {
         const point = points[i]!;
         flat.push(point.x, point.y, point.z);
@@ -399,7 +402,7 @@ export class ShipField {
       model.group.visible = showModel;
       model.glow.visible = showModel && local && ship.flight != null;
       model.reticle.visible = systemGlyph;
-      model.reticle.material = selected ? this.reticleCyan : this.reticleMaterial(corpColor(ship.ownerId));
+      model.reticle.material = selected ? this.reticleCyan : this.reticleMaterial(displayColor(ship.ownerColor));
       if (showModel) {
         if (systemGlyph) model.group.scale.setScalar(this.pixelsToWorld(this.scratch, SYSTEM_HULL_PX));
         else if (underway) model.group.scale.setScalar(shipDisplayLength(Math.max(focusRadius, 1.25)));

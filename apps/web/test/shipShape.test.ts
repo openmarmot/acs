@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { corpColor, hullParams, parkSlot, roleForClass, variantKey } from "../src/shipShape.ts";
+import { displayColor, hullParams, parkSlot, roleForClass, variantKey } from "../src/shipShape.ts";
 
 test("the same ship id and class always rebuild the same hull", () => {
   const first = hullParams("ship_alpha", "hauler");
@@ -59,11 +59,12 @@ test("ships of one class are not all the same shape", () => {
   assert.equal(tools.size, 2);
 });
 
-test("corporation color is a stable hex derived from the id", () => {
-  assert.equal(corpColor("corp_terra"), corpColor("corp_terra"));
-  assert.match(corpColor("corp_terra"), /^#[0-9a-f]{6}$/);
-  assert.notEqual(corpColor("corp_terra"), corpColor("corp_luna"));
-  assert.notEqual(corpColor("corp_luna"), corpColor("corp_mars"));
+test("display color keeps a server hex and falls back when it is missing", () => {
+  assert.equal(displayColor("#2FbfAE"), "#2fbfae");
+  assert.equal(displayColor("#a84b2c"), "#a84b2c");
+  assert.equal(displayColor("green"), "#9aa6b2");
+  assert.equal(displayColor(null), "#9aa6b2");
+  assert.equal(displayColor(undefined), "#9aa6b2");
 });
 
 test("park slots are stable and spread ships that share a body", () => {

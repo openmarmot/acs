@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { getBody } from "@acs/astro";
 import { activityBand, activityPhrase } from "./activity";
+import { AssetPanel, type AssetRef } from "./asset";
 import { CorpPanel, type CorpDetail, type CorpEvent, type CorpShip } from "./corporation";
 import { PromptModal } from "./PromptModal";
 import { connectPrompt, createCorpPrompt } from "./prompts";
 import { mountScene, type Focus, type ShipView } from "./scene";
-import { corpColor } from "./shipShape";
+import { displayColor } from "./shipShape";
 import { ShipsPanel, type ShipListRow } from "./ships";
 
 interface Clock {
@@ -21,7 +22,7 @@ interface Snapshot {
   facilities: Array<{ id: string; name: string; kind: string; bodyId: string; ownerName: string; askPrice: number | null; condition: number }>;
   warehouses: Array<{ id: string; name: string; bodyId: string; ownerName: string; capacity: number; listedTons: number; listedRate: number | null; storedTons: number; leasedTons: number }>;
   events: Array<{ id: number; simTime: number; iso?: string; type: string; message: string }>;
-  leaderboard: Array<{ id: string; name: string; credits: number; population: number; ships: number; facilities: number; legacy: boolean; lastActiveMs: number | null }>;
+  leaderboard: Array<{ id: string; name: string; credits: number; population: number; ships: number; facilities: number; legacy: boolean; lastActiveMs: number | null; color?: string }>;
 }
 
 type Modal =
@@ -59,6 +60,7 @@ export function App() {
     focus: { level: "system" } as Focus,
     ships: [] as ShipView[],
     highlight: null as string | null,
+    callout: null as { bodyId: string; name: string } | null,
   });
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [focus, setFocus] = useState<Focus>({ level: "system" });
@@ -78,12 +80,14 @@ export function App() {
   const [corpEvents, setCorpEvents] = useState<CorpEvent[]>([]);
   const [corpLoading, setCorpLoading] = useState(false);
   const [corpError, setCorpError] = useState<string | null>(null);
+  const [asset, setAsset] = useState<AssetRef | null>(null);
   const connectSeq = useRef(0);
 
   useEffect(() => {
     live.current.focus = focus;
     live.current.highlight = highlightId;
-  }, [focus, highlightId]);
+    live.current.callout = asset ? { bodyId: asset.bodyId, name: asset.name } : null;
+  }, [focus, highlightId, asset]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -99,6 +103,7 @@ export function App() {
       }
       setShipsOpen(false);
       setCorpId(null);
+      setAsset(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -117,6 +122,7 @@ export function App() {
       getFocus: () => live.current.focus,
       getShips: () => live.current.ships,
       getHighlight: () => live.current.highlight,
+      getCallout: () => live.current.callout,
       onPick: (id) => {
         if (id === "sun") {
           setFocus({ level: "system" });
@@ -135,11 +141,12 @@ export function App() {
     let socket: WebSocket | null = null;
     let stopped = false;
     const apply = (next: Snapshot) => {
+      const colors = new Map(next.leaderboard.map((row) => [row.id, row.color]));
       live.current.simTime = next.clock.simTime;
       live.current.speed = next.clock.speed;
       live.current.paused = next.clock.paused;
       live.current.at = performance.now();
-      live.current.ships = next.ships;
+      live.current.ships = next.ships.map((ship) => ({ ...ship, ownerColor: colors.get(ship.ownerId) }));
       setSnapshot(next);
     };
     const pull = async () => {
@@ -302,6 +309,7 @@ export function App() {
     setHighlightId(ship.id);
     setShipsOpen(false);
     setCorpId(null);
+    setAsset(null);
     let body;
     try {
       body = getBody(ship.bodyId);
@@ -318,6 +326,25 @@ export function App() {
     setSelected(ship.bodyId);
   };
 
+  const showAsset = (next: AssetRef) => {
+    setHighlightId(null);
+    setShipsOpen(false);
+    setCorpId(null);
+    setAsset(next);
+    let body;
+    try {
+      body = getBody(next.bodyId);
+    } catch {
+      return;
+    }
+    if (body.kind === "moon") setFocus({ level: "moon", id: next.bodyId });
+    else if (body.kind === "star") setFocus({ level: "system" });
+    else setFocus({ level: "planet", id: next.bodyId });
+    setSelected(next.bodyId);
+  };
+
+  const corpColors = Object.fromEntries((snapshot?.leaderboard ?? []).map((row) => [row.id, row.color]));
+
   const planetId = focus.level === "planet" ? focus.id : focus.level === "moon" ? parentOf(focus.id) : null;
   const corp = snapshot?.leaderboard.find((row) => row.id === corpId) ?? null;
   const bodyFacilities = snapshot?.facilities.filter((row) => row.bodyId === selected) ?? [];
@@ -333,7 +360,7 @@ export function App() {
       <header className="topbar">
         <div className="brand">
           <b>ACS</b>
-          <span>Anarcho-Capitalism in Space</span>
+          <span>Space Sim</span>
         </div>
         <div className="clock">
           {snapshot ? snapshot.clock.iso.replace("T", " ").replace(/\.\d+Z$/, " UTC") : "connecting"}
@@ -347,7 +374,10 @@ export function App() {
             onClick={() => {
               setShipsOpen((open) => {
                 const next = !open;
-                if (next) setCorpId(null);
+                if (next) {
+                  setCorpId(null);
+                  setAsset(null);
+                }
                 return next;
               });
             }}
@@ -415,11 +445,12 @@ export function App() {
                 data-corp-id={row.id}
                 onClick={() => {
                   setShipsOpen(false);
+                  setAsset(null);
                   setCorpId((current) => (current === row.id ? null : row.id));
                 }}
               >
                 <span className="corpname">
-                  <span className="swatch" style={{ background: corpColor(row.id) }} />
+                  <span className="swatch" data-corp-color={row.color ?? ""} style={{ background: displayColor(row.color) }} />
                   <span className={`dot ${band}`} data-activity={band} title={phrase} role="img" aria-label={phrase} />
                   <span>{row.name}</span>
                 </span>
@@ -502,10 +533,12 @@ export function App() {
             </>
           )}
         </aside>
+        {asset && <AssetPanel asset={asset} onClose={() => setAsset(null)} />}
       </div>
       {shipsOpen && (
         <ShipsPanel
           ships={shipRows}
+          colors={corpColors}
           loading={shipsLoading}
           error={shipsError}
           highlightId={highlightId}
@@ -524,6 +557,7 @@ export function App() {
           onClose={() => setCorpId(null)}
           onConnect={() => void openConnect(corp.id, corp.name)}
           onSelectShip={(ship: CorpShip) => showShip(ship)}
+          onSelectAsset={showAsset}
         />
       )}
       {modal?.kind === "create" && (
