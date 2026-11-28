@@ -6,8 +6,10 @@ import { CorpPanel, type CorpDetail, type CorpEvent, type CorpShip } from "./cor
 import { PromptModal } from "./PromptModal";
 import { connectPrompt, createCorpPrompt } from "./prompts";
 import { mountScene, type Focus, type ShipView } from "./scene";
+import { ShipCard } from "./shipCard";
 import { displayColor } from "./shipShape";
 import { ShipsPanel, type ShipListRow } from "./ships";
+import { placeShip } from "./transit";
 
 interface Clock {
   simTime: number;
@@ -60,6 +62,7 @@ export function App() {
     focus: { level: "system" } as Focus,
     ships: [] as ShipView[],
     highlight: null as string | null,
+    frameRequest: 0,
     callout: null as { bodyId: string; name: string } | null,
   });
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -76,6 +79,8 @@ export function App() {
   const [shipsLoading, setShipsLoading] = useState(false);
   const [shipsError, setShipsError] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [shipId, setShipId] = useState<string | null>(null);
+  const showShipRef = useRef<(id: string) => void>(() => {});
   const [corpDetail, setCorpDetail] = useState<CorpDetail | null>(null);
   const [corpEvents, setCorpEvents] = useState<CorpEvent[]>([]);
   const [corpLoading, setCorpLoading] = useState(false);
@@ -104,6 +109,10 @@ export function App() {
       setShipsOpen(false);
       setCorpId(null);
       setAsset(null);
+      setShipId(null);
+      setHighlightId(null);
+      live.current.highlight = null;
+      live.current.frameRequest += 1;
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -122,18 +131,26 @@ export function App() {
       getFocus: () => live.current.focus,
       getShips: () => live.current.ships,
       getHighlight: () => live.current.highlight,
+      getFrameRequest: () => live.current.frameRequest,
       getCallout: () => live.current.callout,
       onPick: (id) => {
+        setHighlightId(null);
+        setShipId(null);
+        live.current.highlight = null;
+        live.current.frameRequest += 1;
         if (id === "sun") {
+          live.current.focus = { level: "system" };
           setFocus({ level: "system" });
           setSelected("sun");
           return;
         }
         const body = getBody(id);
-        if (body.kind === "moon") setFocus({ level: "moon", id });
-        else setFocus({ level: "planet", id });
+        const next: Focus = body.kind === "moon" ? { level: "moon", id } : { level: "planet", id };
+        live.current.focus = next;
+        setFocus(next);
         setSelected(id);
       },
+      onPickShip: (id) => showShipRef.current(id),
     });
   }, []);
 
@@ -305,29 +322,44 @@ export function App() {
     }
   };
 
+  const simNow = () => {
+    const clock = live.current;
+    if (clock.paused) return clock.simTime;
+    return clock.simTime + ((performance.now() - clock.at) / 1000) * clock.speed;
+  };
+
   const showShip = (ship: { id: string; state: string; bodyId: string }) => {
+    const drawn = live.current.ships.find((row) => row.id === ship.id);
+    const placement = placeShip(
+      {
+        state: drawn?.state ?? ship.state,
+        bodyId: drawn?.bodyId ?? ship.bodyId,
+        flight: drawn?.flight ?? null,
+      },
+      simNow(),
+    );
+    live.current.focus = placement.focus;
+    live.current.highlight = ship.id;
+    live.current.frameRequest += 1;
+    live.current.callout = null;
     setHighlightId(ship.id);
+    setShipId(ship.id);
     setShipsOpen(false);
     setCorpId(null);
     setAsset(null);
-    let body;
-    try {
-      body = getBody(ship.bodyId);
-    } catch {
-      return;
-    }
-    if (ship.state === "in_transit" || body.kind === "star") {
-      setFocus({ level: "system" });
-      if (body.kind === "star") setSelected("sun");
-      return;
-    }
-    if (body.kind === "moon") setFocus({ level: "moon", id: ship.bodyId });
-    else setFocus({ level: "planet", id: ship.bodyId });
-    setSelected(ship.bodyId);
+    setFocus(placement.focus);
+    setSelected(placement.selectedId);
+  };
+  showShipRef.current = (id) => {
+    const drawn = live.current.ships.find((row) => row.id === id);
+    if (drawn) showShip(drawn);
   };
 
   const showAsset = (next: AssetRef) => {
     setHighlightId(null);
+    setShipId(null);
+    live.current.highlight = null;
+    live.current.frameRequest += 1;
     setShipsOpen(false);
     setCorpId(null);
     setAsset(next);
@@ -337,9 +369,10 @@ export function App() {
     } catch {
       return;
     }
-    if (body.kind === "moon") setFocus({ level: "moon", id: next.bodyId });
-    else if (body.kind === "star") setFocus({ level: "system" });
-    else setFocus({ level: "planet", id: next.bodyId });
+    const nextFocus: Focus = body.kind === "moon" ? { level: "moon", id: next.bodyId } : body.kind === "star" ? { level: "system" } : { level: "planet", id: next.bodyId };
+    live.current.focus = nextFocus;
+    live.current.callout = { bodyId: next.bodyId, name: next.name };
+    setFocus(nextFocus);
     setSelected(next.bodyId);
   };
 
@@ -401,6 +434,11 @@ export function App() {
           <button
             className={focus.level === "system" ? "on" : ""}
             onClick={() => {
+              live.current.focus = { level: "system" };
+              live.current.highlight = null;
+              live.current.frameRequest += 1;
+              setHighlightId(null);
+              setShipId(null);
               setFocus({ level: "system" });
               setSelected("sun");
             }}
@@ -413,6 +451,11 @@ export function App() {
               <button
                 className={focus.level === "planet" ? "on" : ""}
                 onClick={() => {
+                  live.current.focus = { level: "planet", id: planetId };
+                  live.current.highlight = null;
+                  live.current.frameRequest += 1;
+                  setHighlightId(null);
+                  setShipId(null);
                   setFocus({ level: "planet", id: planetId });
                   setSelected(planetId);
                 }}
@@ -534,6 +577,17 @@ export function App() {
           )}
         </aside>
         {asset && <AssetPanel asset={asset} onClose={() => setAsset(null)} />}
+        {shipId && (
+          <ShipCard
+            shipId={shipId}
+            onClose={() => setShipId(null)}
+            onOpenOwner={(ownerId) => {
+              setShipsOpen(false);
+              setAsset(null);
+              setCorpId(ownerId);
+            }}
+          />
+        )}
       </div>
       {shipsOpen && (
         <ShipsPanel

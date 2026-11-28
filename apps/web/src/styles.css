@@ -289,6 +289,19 @@ th { color: var(--dim); font-weight: 500; }
 .asset-card dt { color: var(--dim); }
 .asset-card dd { margin: 0; }
 .asset-card .feed { margin-top: 8px; }
+.asset-card.ship dl { grid-template-columns: 108px minmax(0, 1fr); }
+.asset-card .ownerbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.asset-card .ownerbtn:hover { color: #7ee0ff; }
+.asset-card .cargo { margin: 0; padding: 0; list-style: none; }
 .toolbar { display: flex; gap: 12px; align-items: center; margin: 12px 0; flex-wrap: wrap; }
 .toolbar select {
   background: #0b0d12;

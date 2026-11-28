@@ -61,7 +61,7 @@ export function ShipsPanel(props: {
         <div className="sheet-head">
           <div>
             <h2>Ships</h2>
-            <p className="muted">Every hull in the system. Choose one to frame it.</p>
+            <p className="muted">Every hull in the system. Choose one to frame it and open its card.</p>
           </div>
           <button type="button" className="textbtn" onClick={props.onClose}>
             Close
