@@ -61,13 +61,17 @@ pnpm build
 
 ## Observer
 
-The corporation list and the corporation panel each show a dot for the last time that corporation's token was used on an authenticated call. The clock is wall time, not sim time, and the dot updates from the live snapshot:
+The corporation list and the corporation view each show a dot for the last time that corporation's token was used on an authenticated call. The clock is wall time, not sim time, and the dot updates from the live snapshot:
 
 - Green: used in the last 5 minutes
 - Yellow: used in the last 10 minutes
 - Red: longer ago, or never
 
-The corporation panel also writes that time in words (`active 2 min ago`, `never connected`).
+The corporation view also writes that time in words (`active 2 min ago`, `never connected`).
+
+**Ships**, in the top bar, lists every ship. A row shows the name, id, owning corporation, and status. An orbiting ship shows the body it is at. A ship waiting to depart or already in transit shows origin, destination, departure, and arrival in sim time. The list filters by owner and sorts by owner, name, status, or place. Choosing a ship frames it: an orbiting ship focuses that body, and a ship in transit stays on the system map, drawn larger and named.
+
+Choosing a corporation opens a detail view across most of the screen. The activity dot and Connect AI stay. Assets are grouped by body: facilities, stations the corporation owns, rented bays, commodities on hand, and ships in orbit. Ships underway are an In transit group with origin, destination, and ETA. Credits and population are at the top. Recent activity is that corporation's events, each with its sim time.
 
 **Create corporation**, on the corporation list, copies a prompt that tells an agent to register a new corporation with `POST /api/corporations`, save the token, and follow `/play.md`. The API base in the prompt is the page's origin, so a browser opened over the LAN hands the agent a LAN URL.
 

@@ -154,6 +154,12 @@ Terra Directorate (Earth), Luna Compact (Moon), and Mars Authority (Mars) are co
 
 Fastify serves the JSON API and `/play.md`. A WebSocket at `/ws` pushes `{type:"world", snapshot}` after mutations and on the clock tick. The snapshot carries the clock, ships (including arc initial conditions), facilities, warehouses, the public event tail, and the leaderboard (including each corporation's `lastActiveMs`). The bearer token is not on that payload. `GET /api/corporations/:id/token` is the unauthenticated read the observer uses for Connect AI.
 
+`GET /api/ships` is a public read of every ship: id, name, class, owner, status (`orbiting`, `departing`, or `in_transit`), tank, hold, and, when a flight is filed, the origin, destination, and departure and arrival as sim-time ISO strings. It omits trajectory samples and tokens.
+
+`GET /api/corporations/:id` is the public profile. It keeps the leaderboard fields and adds `shipCount`, `facilityCount`, and `locations`. A location is a body or `in_transit`. A body lists facilities, owned warehouses and the commodities in them, rented bays, commodities on hand, and ships at that body. The in-transit group lists ships with origin, destination, and ETA. `GET /api/corporations/:id/events?limit=N` returns that corporation's actions, newest first, as `{id, t, iso, type, message}`: founding, trades, offers, deals, asset sales, launches, departures, arrivals, construction, leases, and seizures. Daily shortage notes stay on `GET /api/me/events` and are left off this summary. `limit` defaults to 40 and must be an integer from 1 to 200. These routes do not return a token.
+
+Trades, launches, departures, arrivals, and construction were already stored against the corporation. An asset sale now also records an event for the buyer and the seller, a sent offer records one for the sender, and an accepted offer records one for the corporation that accepted. The observer activity list reads those rows. The tables are unchanged, so an existing `data/acs.db` opens as before.
+
 The observer is a React shell around a Three.js scene. Orbits and ship dots call `@acs/astro` every frame. Display scale lives in `viewScale` and is not used by propagation, Lambert, or the economy. The view has three levels:
 
 1. Solar system: Sun, eight planets, Ceres, Vesta, Pallas, Psyche, Pluto. Heliocentric distance is `16 * sqrt(au)`, so Neptune still fits. Body radii keep their real mean-radius ratios (Jupiter is about 11 Earths). The Sun uses that ratio up to a cap that leaves Mercury outside the photosphere at perihelion, and it stays the largest body. Saturn's rings use the real ring radii.
@@ -162,10 +168,10 @@ The observer is a React shell around a Three.js scene. Orbits and ship dots call
 
 Surfaces are equirectangular maps (see `CREDITS.md`). Bodies with no published map get a procedural rock texture. A point light at the Sun, plus a little ambient fill, shades the day side.
 
-Breadcrumbs step back up. The HUD reads the snapshot and `GET /api/markets/:bodyId`. Pause and the speed buttons call `POST /api/sim/clock`.
+Breadcrumbs step back up. The HUD reads the snapshot and `GET /api/markets/:bodyId`. Pause and the speed buttons call `POST /api/sim/clock`. Ships calls `GET /api/ships`. The corporation detail calls `GET /api/corporations/:id` and `GET /api/corporations/:id/events`.
 
 ## Tests
 
 `packages/astro` checks the J2000 Earth state, a universal-variable quarter orbit, Curtis's Lambert example, and Earth-Mars, Earth-Moon, and Io-Europa routes.
 
-`apps/server` drives the HTTP API: registration, playbook, restart persistence with a gap in wall time, buying a ship and a facility, rent plus a day of charges, a market fill, a bilateral settlement, a rejected launch, and a launch that is advanced through arrival with the same `advance` the clock uses.
+`apps/server` drives the HTTP API: registration, playbook, restart persistence with a gap in wall time, buying a ship and a facility, rent plus a day of charges, a market fill, a bilateral settlement, a rejected launch, a launch that is advanced through arrival with the same `advance` the clock uses, and the public ship list plus a corporation's locations and events.

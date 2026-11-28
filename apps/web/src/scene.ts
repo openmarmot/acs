@@ -40,6 +40,7 @@ export interface SceneHooks {
   getSimTime: () => number;
   getFocus: () => Focus;
   getShips: () => ShipView[];
+  getHighlight: () => string | null;
   onPick: (id: string) => void;
 }
 
@@ -165,6 +166,7 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   let frame = 0;
   const shipDots = new Map<string, THREE.Mesh>();
   const dotMaterial = new THREE.MeshBasicMaterial({ color: 0xffd48a });
+  const highlightMaterial = new THREE.MeshBasicMaterial({ color: 0x7ee0ff });
   const dotGeo = new THREE.SphereGeometry(1, 12, 10);
 
   const clearDynamic = () => {
@@ -173,8 +175,9 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       const mesh = child as THREE.Line | THREE.Mesh;
       if (mesh.geometry && mesh.geometry !== dotGeo) mesh.geometry.dispose();
       const material = mesh.material;
-      if (Array.isArray(material)) material.forEach((item) => item !== dotMaterial && item.dispose());
-      else if (material && material !== dotMaterial) material.dispose();
+      const shared = material === dotMaterial || material === highlightMaterial;
+      if (Array.isArray(material)) material.forEach((item) => item !== dotMaterial && item !== highlightMaterial && item.dispose());
+      else if (material && !shared) material.dispose();
     }
     shipDots.clear();
   };
@@ -315,9 +318,14 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       sunLight.position.copy(sunAt).multiplyScalar(reach / sunAt.length());
     }
 
+    const highlight = hooks.getHighlight();
+    const baseScale = focus.level === "system" ? 0.26 : 0.22;
     for (const ship of ships) {
       const dot = shipDots.get(ship.id);
       if (!dot) continue;
+      const hot = ship.id === highlight;
+      dot.material = hot ? highlightMaterial : dotMaterial;
+      dot.scale.setScalar(baseScale * (hot ? 2.8 : 1));
       if (ship.state === "in_transit" && ship.flight) {
         const at = Math.min(Math.max(t, ship.flight.departAt), ship.flight.arriveAt);
         dot.position.copy(scenePosition(arcPosition(ship.flight, at), t, focus));
@@ -359,7 +367,31 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       span.style.top = `${(-projected.y * 0.5 + 0.5) * height}px`;
     }
     for (const span of [...labelRoot.querySelectorAll<HTMLSpanElement>("span")]) {
+      if (span.dataset.ship) continue;
       if (!span.dataset.id || !nextIds.has(span.dataset.id)) span.remove();
+    }
+    const highlighted = highlight ? ships.find((ship) => ship.id === highlight) : undefined;
+    const highlightedDot = highlight ? shipDots.get(highlight) : undefined;
+    let shipLabel = labelRoot.querySelector<HTMLSpanElement>("[data-ship]");
+    if (highlighted && highlightedDot) {
+      highlightedDot.getWorldPosition(world);
+      const projected = world.clone().project(camera);
+      if (projected.z <= 1) {
+        if (!shipLabel) {
+          shipLabel = document.createElement("span");
+          shipLabel.dataset.ship = highlighted.id;
+          shipLabel.style.color = "#7ee0ff";
+          labelRoot.appendChild(shipLabel);
+        }
+        shipLabel.dataset.ship = highlighted.id;
+        shipLabel.textContent = highlighted.name;
+        shipLabel.style.left = `${(projected.x * 0.5 + 0.5) * width}px`;
+        shipLabel.style.top = `${(-projected.y * 0.5 + 0.5) * height}px`;
+      } else {
+        shipLabel?.remove();
+      }
+    } else {
+      shipLabel?.remove();
     }
     renderer.render(scene, camera);
   };
@@ -374,6 +406,7 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     clearDynamic();
     dotGeo.dispose();
     dotMaterial.dispose();
+    highlightMaterial.dispose();
     disposeBodies(nodes);
     renderer.dispose();
   };
