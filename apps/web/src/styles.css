@@ -71,8 +71,9 @@ button { cursor: pointer; }
   white-space: nowrap;
 }
 .labels span[data-ship] {
-  transform: translate(-50%, -280%);
+  transform: translate(-50%, -120%);
   color: #7ee0ff;
+  font-size: 12px;
 }
 
 .dock {
@@ -111,6 +112,14 @@ button { cursor: pointer; }
 }
 .rowbtn.on { border-color: var(--amber); color: var(--ink); }
 .corpname { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex: none;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+.owner { display: inline-flex; align-items: center; gap: 6px; }
 .corptitle { display: flex; align-items: center; gap: 8px; }
 .dot {
   width: 8px;

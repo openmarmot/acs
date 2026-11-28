@@ -1852,6 +1852,7 @@ export class Simulation {
       return {
         id: s.id,
         name: s.name,
+        class: s.class,
         ownerId: owner.id,
         ownerName: owner.name,
         state: s.state,
@@ -2434,6 +2435,7 @@ export class Simulation {
     this.insertShip(terra, "earth", "Directorate Runner", "hauler", 80, null);
     this.insertShip(luna, "moon", "Compact Tanker", "tanker", SHIP_CLASSES.tanker!.tank, 48000);
     this.insertShip(mars, "mars", "Authority Hauler", "hauler", SHIP_CLASSES.hauler!.tank, 36000);
+    this.insertShip(mars, "mars", "Tharsis Tug", "tug", SHIP_CLASSES.tug!.tank, null);
 
     this.placeOrder(terra, { bodyId: "earth", commodity: "propellant", side: "sell", quantity: 80, price: 180 });
     this.placeOrder(terra, { bodyId: "earth", commodity: "machinery_parts", side: "sell", quantity: 30, price: 450 });

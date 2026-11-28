@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { bodyLabel, flightBlurb, statusLabel } from "./format";
+import { corpColor } from "./shipShape";
 
 export interface ShipListRow {
   id: string;
@@ -117,7 +118,12 @@ export function ShipsPanel(props: {
                       <span className="id">{ship.id}</span>
                     </button>
                   </td>
-                  <td>{ship.ownerName}</td>
+                  <td>
+                    <span className="owner">
+                      <span className="swatch" style={{ background: corpColor(ship.ownerId) }} />
+                      {ship.ownerName}
+                    </span>
+                  </td>
                   <td>{statusLabel(ship.status)}</td>
                   <td>{flightBlurb(ship)}</td>
                 </tr>

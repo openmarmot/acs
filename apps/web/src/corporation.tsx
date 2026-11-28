@@ -1,5 +1,6 @@
 import { activityBand, activityPhrase } from "./activity";
 import { bodyLabel, flightBlurb, formatGoods, formatTons, formatWhen, statusLabel } from "./format";
+import { corpColor } from "./shipShape";
 
 export interface CorpShip {
   id: string;
@@ -171,6 +172,7 @@ export function CorpPanel(props: {
         <div className="sheet-head">
           <div>
             <h2 className="corptitle">
+              <span className="swatch" style={{ background: corpColor(corp.id) }} />
               <span className={`dot ${band}`} data-activity={band} title={phrase} role="img" aria-label={phrase} />
               {corp.name}
             </h2>

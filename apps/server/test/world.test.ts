@@ -396,12 +396,32 @@ describe("acs world", () => {
     const ships = listed.json().ships as Array<{
       id: string;
       name: string;
+      class: string;
       ownerName: string;
       status: string;
       bodyId: string;
       flight: null | { r0?: unknown; fromBodyId: string; toBodyId: string; departIso: string; arriveIso: string };
     }>;
-    expect(ships.map((ship) => ship.name).sort()).toEqual(["Authority Hauler", "Compact Tanker", "Directorate Runner", "Surplus Hauler"]);
+    expect(ships.map((ship) => `${ship.name}:${ship.class}`).sort()).toEqual([
+      "Authority Hauler:hauler",
+      "Compact Tanker:tanker",
+      "Directorate Runner:hauler",
+      "Surplus Hauler:hauler",
+      "Tharsis Tug:tug",
+    ]);
+    const snap = await ctx.app.inject({ method: "GET", url: "/api/world/snapshot" });
+    const snapShips = snap.json().ships as Array<{ name: string; class: string }>;
+    expect(snapShips.map((ship) => `${ship.name}:${ship.class}`).sort()).toEqual([
+      "Authority Hauler:hauler",
+      "Compact Tanker:tanker",
+      "Directorate Runner:hauler",
+      "Surplus Hauler:hauler",
+      "Tharsis Tug:tug",
+    ]);
+    const recipes = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    const tug = recipes.json().find((recipe: { id: string }) => recipe.id === "tug") as { kind: string; shipClass: string } | undefined;
+    expect(tug?.kind).toBe("ship");
+    expect(tug?.shipClass).toBe("tug");
     expect(ships.every((ship) => ship.status === "orbiting" && ship.flight === null)).toBe(true);
     expect(listed.body).not.toMatch(/"token"/);
 

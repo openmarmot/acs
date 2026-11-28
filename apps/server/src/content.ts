@@ -94,6 +94,7 @@ export interface ShipClass {
 export const SHIP_CLASSES: Record<string, ShipClass> = {
   hauler: { dry: 40, tank: 160, cargo: 50, isp: 900, crew: 6 },
   tanker: { dry: 55, tank: 280, cargo: 20, isp: 900, crew: 5 },
+  tug: { dry: 28, tank: 90, cargo: 12, isp: 900, crew: 4 },
 };
 
 export interface BuildRecipe {
@@ -122,6 +123,7 @@ export const BUILD: Record<string, BuildRecipe> = {
   warehouse_small: { kind: "warehouse", days: 3, credits: 6000, materials: { refined_metals: 12, machinery_parts: 3 }, warehouseTons: 400 },
   hauler: { kind: "ship", shipClass: "hauler", days: 5, credits: 20000, materials: { refined_metals: 25, machinery_parts: 10, electronics: 2 }, requiresShipyard: true },
   tanker: { kind: "ship", shipClass: "tanker", days: 6, credits: 28000, materials: { refined_metals: 30, machinery_parts: 12, electronics: 2 }, requiresShipyard: true },
+  tug: { kind: "ship", shipClass: "tug", days: 3, credits: 14000, materials: { refined_metals: 14, machinery_parts: 6, electronics: 1 }, requiresShipyard: true },
 };
 
 export function isCommodity(value: string): value is Commodity {

@@ -130,7 +130,7 @@ Population is not a separate stock. It is the sum of facility workforces and shi
 | refineries | 24–30 |
 | factories | 40–48 |
 | shipyard | 70 |
-| hauler / tanker | 6 / 5 crew |
+| hauler / tanker / tug | 6 / 5 / 4 crew |
 
 Each person per game-day consumes 0.002 t `life_support` and 0.00008 t `electronics`. Each facility consumes 0.04 t `machinery_parts` per game-day, each ship 0.02 t. In-transit ships draw those three from the hold only. If life-support fulfillment is short, facility `condition` falls (floor 0.25) and output scales with it. Recovery is automatic once the draw is met. Unmet demand is a real shortage, not a hidden sink that deletes population.
 
@@ -148,7 +148,7 @@ Construction deducts materials immediately and completes when sim time passes `c
 
 ### Legacy seed
 
-Terra Directorate (Earth), Luna Compact (Moon), and Mars Authority (Mars) are corporations with the same rules as anyone else. They start with population because they own facilities and ships, with warehouses that list spare volume, with commodity asks and standing orders, and with a hauler, a tanker, and a small rare-mineral mine listed for sale. Their tokens are stored and can be copied from the observer's Connect AI button.
+Terra Directorate (Earth), Luna Compact (Moon), and Mars Authority (Mars) are corporations with the same rules as anyone else. They start with population because they own facilities and ships, with warehouses that list spare volume, with commodity asks and standing orders, and with haulers, a tanker, a tug, and a small rare-mineral mine listed for sale. Their tokens are stored and can be copied from the observer's Connect AI button.
 
 ## HTTP and the observer
 
@@ -160,13 +160,15 @@ Fastify serves the JSON API and `/play.md`. A WebSocket at `/ws` pushes `{type:"
 
 Trades, launches, departures, arrivals, and construction were already stored against the corporation. An asset sale now also records an event for the buyer and the seller, a sent offer records one for the sender, and an accepted offer records one for the corporation that accepted. The observer activity list reads those rows. The tables are unchanged, so an existing `data/acs.db` opens as before.
 
-The observer is a React shell around a Three.js scene. Orbits and ship dots call `@acs/astro` every frame. Display scale lives in `viewScale` and is not used by propagation, Lambert, or the economy. The view has three levels:
+The observer is a React shell around a Three.js scene. Orbits and ship positions call `@acs/astro` every frame. Display scale lives in `viewScale` and is not used by propagation, Lambert, or the economy. The world snapshot includes each ship's `class` so the observer can pick a hull. The view has three levels:
 
 1. Solar system: Sun, eight planets, Ceres, Vesta, Pallas, Psyche, Pluto. Heliocentric distance is `16 * sqrt(au)`, so Neptune still fits. Body radii keep their real mean-radius ratios (Jupiter is about 11 Earths). The Sun uses that ratio up to a cap that leaves Mercury outside the photosphere at perihelion, and it stays the largest body. Saturn's rings use the real ring radii.
 2. Planet: that body at the origin. Moon radii keep their real ratio to the parent. Distance from the parent is a power law, so the outer moon sits in frame and no moon or ring falls inside the planet. The parent's heliocentric orbit appears when you zoom out, through the same radial map.
 3. Moon: the same local map, magnified until the focused moon fills the view. The parent keeps the true size ratio, so it hangs in the sky at the right angular size.
 
 Surfaces are equirectangular maps (see `CREDITS.md`). Bodies with no published map get a procedural rock texture. A point light at the Sun, plus a little ambient fill, shades the day side.
+
+Ships in the system view are screen-space icons. The color is a hash of the corporation id, and the same color is the swatch beside that corporation in the ships panel, the corporation list, and the corporation view. A ship in transit also draws a faint trail along its transfer arc. The selected ship stays cyan and is named. In a planet or moon focus, ships parked at that body (and a ship already under way, when it is still nearby) are procedural hulls built from shared primitives: a truss spine, a nuclear-thermal bell, radiator panels, and a crew module. A `hauler` carries cargo pods, a `tanker` a cluster of spherical tanks, and a `tug` a stubby hull with a grapple or a drill. Pod count, tank count, and radiator size are a hash of the ship id, so the hull is the same after a reload. Geometries are cached per variant and materials are shared, including one accent material per corporation color. The bell glows while a flight is filed. Display length is a fixed fraction of the focused body's radius, large enough to read and not a real length.
 
 Breadcrumbs step back up. The HUD reads the snapshot and `GET /api/markets/:bodyId`. Pause and the speed buttons call `POST /api/sim/clock`. Ships calls `GET /api/ships`. The corporation detail calls `GET /api/corporations/:id` and `GET /api/corporations/:id/events`.
 
