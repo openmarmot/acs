@@ -11,11 +11,17 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   BUILD,
   COMMODITIES,
+  CONDITION_DROP_PER_DAY,
+  CONDITION_FLOOR,
+  CONDITION_RECOVER_PER_DAY,
+  DEFAULT_OFFER_TTL_S,
+  DEFAULT_SPEED,
   DEPOSITS,
   ELEC_PER_PERSON_DAY,
   FEE,
   GRACE_S,
   LIFE_PER_PERSON_DAY,
+  MAX_OFFER_TTL_S,
   MINE_OUTPUT,
   PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
@@ -23,14 +29,13 @@ import {
   STARTING_CREDITS,
   TRANSFORMS,
   WORKERS,
-  DEFAULT_SPEED,
   depositOf,
   isCommodity,
   type Commodity,
 } from "./content.js";
 import { ACTIVITY_WRITE_INTERVAL_MS } from "./activity.js";
 import { all, get, openDatabase, run } from "./db.js";
-import { ApiError, hashToken, newToken, nid, pos, str, tons } from "./errors.js";
+import { ApiError, hashToken, newToken, nid, num, pos, str, tons } from "./errors.js";
 
 interface Corp {
   id: string;
@@ -171,10 +176,16 @@ interface ObserverShip {
   state: string;
   status: "orbiting" | "departing" | "in_transit";
   bodyId: string;
+  dryMassTons: number;
+  ispS: number;
   tank: number;
+  tankTons: number;
   tankCapacity: number;
+  fuelCapacity: number;
+  cargoCapacity: number;
   cargo: Record<string, number>;
   askPrice: number | null;
+  forSale: { askPrice: number } | null;
   flight: ObserverFlight | null;
 }
 
@@ -221,6 +232,8 @@ export class Simulation {
   private shortageDays = new Set<string>();
   /** Wall time of the last last-active write, so a fast poll does not hit SQLite every call. */
   private activityWriteAt = new Map<string, number>();
+  /** Fills recorded by the matcher so the order that caused them can quote the fee. */
+  private pendingFills: TradeFill[] = [];
 
   constructor(dbPath: string, nowMs: () => number = Date.now) {
     this.db = openDatabase(dbPath);
@@ -318,6 +331,7 @@ export class Simulation {
         this.persistClock();
         this.departShips();
         this.arriveShips();
+        this.expireOffers();
         this.finishConstruction();
         this.economy(step);
         this.syncStanding();
@@ -491,7 +505,7 @@ export class Simulation {
         map[lot.commodity] = tons((map[lot.commodity] ?? 0) + lot.tons);
       }
     }
-    return map;
+    return this.zeroFill(map);
   }
 
   private addCommodity(containerId: string, commodity: string, amount: number): void {
@@ -617,7 +631,20 @@ export class Simulation {
 
   // --- market ------------------------------------------------------------------
 
-  placeOrder(corpId: string, input: { bodyId: string; commodity: string; side: string; quantity: number; price: number; standingId?: string }): { id: string; filled: number } {
+  placeOrder(
+    corpId: string,
+    input: { bodyId: string; commodity: string; side: string; quantity: number; price: number; standingId?: string },
+  ): {
+    id: string;
+    filled: number;
+    resting: number;
+    feeRate: number;
+    notional: number;
+    fee: number;
+    buyerPaid: number;
+    sellerReceived: number;
+    fills: Array<{ tons: number; price: number; notional: number; fee: number }>;
+  } {
     const bodyId = this.body(input.bodyId);
     const commodity = this.commodity(input.commodity);
     const side = input.side;
@@ -675,10 +702,25 @@ export class Simulation {
     );
     if (side === "sell") this.reserveLots(corpId, bodyId, commodity, quantity, { orderId: id });
     const before = quantity;
+    const mark = this.pendingFills.length;
     this.matchCommodity(bodyId, commodity);
+    const mine = this.pendingFills.slice(mark).filter((fill) => fill.buyId === id || fill.sellId === id);
     const after = get<Order>(this.db, "SELECT * FROM orders WHERE id = ?", id);
     const filled = tons(before - (after?.status === "open" ? after.qty_remaining : 0));
-    return { id, filled };
+    const notional = tons(mine.reduce((sum, fill) => sum + fill.notional, 0));
+    const fee = tons(mine.reduce((sum, fill) => sum + fill.fee, 0));
+    this.pendingFills.splice(mark);
+    return {
+      id,
+      filled,
+      resting: tons(after?.status === "open" ? after.qty_remaining : 0),
+      feeRate: FEE,
+      notional,
+      fee,
+      buyerPaid: side === "buy" ? tons(notional + fee) : 0,
+      sellerReceived: side === "sell" ? notional : 0,
+      fills: mine.map((fill) => ({ tons: fill.tons, price: fill.price, notional: fill.notional, fee: fill.fee })),
+    };
   }
 
   cancelOrder(corpId: string, orderId: string): void {
@@ -700,6 +742,7 @@ export class Simulation {
       for (const commodity of COMMODITIES) this.matchCommodity(bodyId, commodity);
       this.matchSpace(bodyId);
     }
+    this.pendingFills = [];
   }
 
   private matchCommodity(bodyId: string, commodity: string): void {
@@ -764,25 +807,40 @@ export class Simulation {
         this.storeOutput(sell.corp_id, bodyId, commodity, moved - stored);
         moved = stored;
       }
-      const cost = moved * price;
-      const fee = cost * FEE;
+      const notional = tons(moved * price);
+      const fee = tons(notional * FEE);
       const buyer = this.requireCorp(buy.corp_id);
       const seller = this.requireCorp(sell.corp_id);
       const release = moved * buy.price * (1 + FEE);
+      const buyerPaid = tons(notional + fee);
       run(
         this.db,
         "UPDATE corporations SET credits = ?, reserved_credits = ? WHERE id = ?",
-        tons(buyer.credits - cost - fee),
+        tons(buyer.credits - buyerPaid),
         Math.max(0, tons(buyer.reserved_credits - release)),
         buyer.id,
       );
-      run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(seller.credits + cost), seller.id);
+      run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(seller.credits + notional), seller.id);
       this.shrinkOrder(buy, moved);
       this.shrinkOrder(sell, moved);
-      const message = `${buyer.name} bought ${tons(moved)} t of ${commodity} from ${seller.name} at ${bodyId} for ${cost.toFixed(0)} cr.`;
-      this.log("trade", message, { public: true, payload: { bodyId, commodity, tons: tons(moved), price, buyer: buyer.id, seller: seller.id } });
-      this.log("trade", message, { corpId: buyer.id, public: false, payload: { bodyId, commodity, tons: tons(moved) } });
-      this.log("trade", message, { corpId: seller.id, public: false, payload: { bodyId, commodity, tons: tons(moved) } });
+      const payload = {
+        bodyId,
+        commodity,
+        tons: tons(moved),
+        price,
+        notional,
+        fee,
+        feeRate: FEE,
+        buyerId: buyer.id,
+        sellerId: seller.id,
+        buyOrderId: buy.id,
+        sellOrderId: sell.id,
+        buyerPaid,
+        sellerReceived: notional,
+      };
+      this.pendingFills.push({ buyId: buy.id, sellId: sell.id, tons: tons(moved), price, notional, fee });
+      const message = `${buyer.name} bought ${tons(moved)} t of ${commodity} from ${seller.name} at ${bodyId}. Buyer paid ${buyerPaid} cr (${notional} cr plus ${fee} cr fee). Seller received ${notional} cr.`;
+      this.log("trade", message, { public: true, corpIds: [buyer.id, seller.id], payload });
       qty = moved;
     }
   }
@@ -977,14 +1035,15 @@ export class Simulation {
     run(this.db, "UPDATE containers SET capacity_tons = ? WHERE id = ?", tons(wh.capacity_tons - leased - amount), owner.id);
     const tenant = this.requireCorp(tenantId);
     const ownerCorp = this.requireCorp(wh.owner_corp_id);
-    this.log("lease", `${tenant.name} leased ${tons(amount)} t in ${wh.name} at ${wh.body_id} for ${rate} cr/t/day.`, {
-      public: true,
-      payload: { leaseId: id, bodyId: wh.body_id },
-    });
-    this.log("lease", `Leased ${tons(amount)} t from ${ownerCorp.name} at ${wh.body_id}. Rent is collected automatically. After ${GRACE_S / 86400} unpaid game-days the landlord may seize cargo.`, {
-      corpId: tenantId,
-      public: false,
-    });
+    this.log(
+      "lease",
+      `${tenant.name} leased ${tons(amount)} t in ${wh.name} at ${wh.body_id} from ${ownerCorp.name} for ${rate} cr/t/day. Rent is collected automatically. After ${GRACE_S / 86400} unpaid game-days the landlord may seize cargo.`,
+      {
+        public: true,
+        corpIds: [tenantId, wh.owner_corp_id],
+        payload: { leaseId: id, bodyId: wh.body_id, tons: tons(amount), rate, tenantId, landlordId: wh.owner_corp_id },
+      },
+    );
     return id;
   }
 
@@ -1050,8 +1109,8 @@ export class Simulation {
     run(this.db, "UPDATE leases SET status = 'seized', accrued_unpaid = 0 WHERE id = ?", lease.id);
     this.log("seizure", `Landlord seized ${tons(seized)} t from lease ${lease.id} at ${wh.body_id}.`, {
       public: true,
-      corpId: lease.tenant_corp_id,
-      payload: { leaseId, tons: tons(seized) },
+      corpIds: [lease.tenant_corp_id, corpId],
+      payload: { leaseId, tons: tons(seized), tenantId: lease.tenant_corp_id, landlordId: corpId },
     });
     return { seizedTons: tons(seized) };
   }
@@ -1128,11 +1187,19 @@ export class Simulation {
     throw new ApiError(400, "bad_asset", 'assetType must be "ship", "facility", or "warehouse".');
   }
 
-  buyAsset(corpId: string, assetType: string, assetId: string): { price: number; fee: number } {
+  buyAsset(corpId: string, assetType: string, assetId: string): {
+    price: number;
+    fee: number;
+    feeRate: number;
+    buyerPaid: number;
+    sellerReceived: number;
+    conveyed: ShipConveyance | null;
+  } {
     const buyer = this.requireCorp(corpId);
     let sellerId = "";
     let price = 0;
     let label = assetId;
+    let conveyed: ShipConveyance | null = null;
     if (assetType === "ship") {
       const ship = this.ship(assetId);
       if (ship.ask_price == null) throw new ApiError(400, "not_for_sale", `Ship ${ship.name} is not listed. Read assets on GET /api/markets/${ship.body_id}.`);
@@ -1140,6 +1207,7 @@ export class Simulation {
       sellerId = ship.owner_corp_id;
       price = ship.ask_price;
       label = ship.name;
+      conveyed = this.shipConveyance(ship);
     } else if (assetType === "facility") {
       const fac = this.facility(assetId);
       if (fac.ask_price == null) throw new ApiError(400, "not_for_sale", `Facility ${fac.name} is not listed.`);
@@ -1155,19 +1223,20 @@ export class Simulation {
     } else {
       throw new ApiError(400, "bad_asset", 'assetType must be "ship", "facility", or "warehouse".');
     }
-    if (sellerId === corpId) throw new ApiError(400, "own_asset", "You already own that. Cancel the listing with price null if you do not want to sell.");
-    const fee = price * FEE;
+    if (sellerId === corpId) throw new ApiError(400, "own_asset", "You already own that. Unlist it with POST /api/assets/unlist, or POST /api/assets/list with price null.");
+    const fee = tons(price * FEE);
+    const buyerPaid = tons(price + fee);
     const freeCredits = buyer.credits - buyer.reserved_credits;
-    if (freeCredits + 1e-6 < price + fee) {
+    if (freeCredits + 1e-6 < buyerPaid) {
       throw new ApiError(
         400,
         "insufficient_credits",
         `${label} costs ${price} cr plus ${fee.toFixed(2)} cr exchange fee. You have ${freeCredits.toFixed(2)} cr free.`,
-        { price, fee, freeCredits },
+        { price, fee, buyerPaid, freeCredits, feeRate: FEE },
       );
     }
     const seller = this.requireCorp(sellerId);
-    run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(buyer.credits - price - fee), buyer.id);
+    run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(buyer.credits - buyerPaid), buyer.id);
     run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(seller.credits + price), seller.id);
     if (assetType === "ship") {
       run(this.db, "UPDATE ships SET owner_corp_id = ?, ask_price = NULL WHERE id = ?", corpId, assetId);
@@ -1178,22 +1247,28 @@ export class Simulation {
       run(this.db, "UPDATE warehouses SET owner_corp_id = ?, ask_price = NULL WHERE id = ?", corpId, assetId);
       run(this.db, "UPDATE containers SET owner_corp_id = ? WHERE warehouse_id = ? AND kind = 'warehouse_owner'", corpId, assetId);
     }
-    const sale = `${buyer.name} bought ${label} from ${seller.name} for ${price} cr.`;
-    this.log("asset_sale", sale, { public: true, payload: { assetType, assetId, price } });
-    this.log("asset_sale", `${buyer.name} bought ${assetType} ${label} from ${seller.name} for ${price} cr.`, {
-      corpId: buyer.id,
-      public: false,
-      payload: { assetType, assetId, price, role: "buyer" },
+    const cargoText = conveyed ? ` The ship transferred with ${conveyed.tankTons} t propellant in the tank and cargo ${this.formatCargo(conveyed.cargo)}.` : "";
+    const message = `${seller.name} sold ${assetType} ${label} to ${buyer.name} for ${price} cr. Buyer paid ${buyerPaid} cr (${price} cr plus ${fee} cr fee). Seller received ${price} cr.${cargoText}`;
+    this.log("asset_sale", message, {
+      public: true,
+      corpIds: [buyer.id, seller.id],
+      payload: {
+        assetType,
+        assetId,
+        price,
+        fee,
+        feeRate: FEE,
+        buyerId: buyer.id,
+        sellerId: seller.id,
+        buyerPaid,
+        sellerReceived: price,
+        conveyed,
+      },
     });
-    this.log("asset_sale", `${seller.name} sold ${assetType} ${label} to ${buyer.name} for ${price} cr.`, {
-      corpId: seller.id,
-      public: false,
-      payload: { assetType, assetId, price, role: "seller" },
-    });
-    return { price, fee };
+    return { price, fee, feeRate: FEE, buyerPaid, sellerReceived: price, conveyed };
   }
 
-  construct(corpId: string, bodyIdRaw: string, recipeId: string): { id: string; completesAt: number } {
+  construct(corpId: string, bodyIdRaw: string, recipeId: string): { id: string; completesAt: number; creditsPaid: number } {
     const bodyId = this.body(bodyIdRaw);
     const recipe = BUILD[recipeId];
     if (!recipe) {
@@ -1249,21 +1324,81 @@ export class Simulation {
     const completesAt = this.simTime + recipe.days * 86400;
     run(
       this.db,
-      "INSERT INTO constructions (id, corp_id, body_id, recipe, completes_at, status, created_sim_time) VALUES (?, ?, ?, ?, ?, 'building', ?)",
+      "INSERT INTO constructions (id, corp_id, body_id, recipe, completes_at, status, created_sim_time, credits_paid, payee_corp_id) VALUES (?, ?, ?, ?, ?, 'building', ?, ?, ?)",
       id,
       corpId,
       bodyId,
       recipeId,
       completesAt,
       this.simTime,
+      creditsLeave,
+      payee,
     );
-    this.log("construction", `${corp.name} started ${recipeId} at ${bodyId}.`, { corpId, public: true, payload: { id, completesAt } });
-    return { id, completesAt };
+    this.log("construction", `${corp.name} started ${recipeId} at ${bodyId}.`, {
+      corpId,
+      public: true,
+      payload: { id, completesAt, creditsPaid: creditsLeave, payeeCorpId: payee },
+    });
+    return { id, completesAt, creditsPaid: creditsLeave };
+  }
+
+  /**
+   * Cancel a job that has not completed. Full refund: every material tonne goes back into
+   * storage at that body, and every credit charged is returned. Credits that were paid to a
+   * shipyard owner are clawed back from that owner, whose balance may go negative.
+   */
+  cancelConstruction(corpId: string, jobId: string): { id: string; refundedCredits: number; materials: Record<string, number> } {
+    const job = get<ConstructionRow>(this.db, "SELECT * FROM constructions WHERE id = ?", jobId);
+    if (!job) throw new ApiError(404, "not_found", `No construction job ${jobId}. Open jobs are listed in GET /api/me/briefing under constructions.`);
+    if (job.corp_id !== corpId) throw new ApiError(403, "not_owner", "You can only cancel your own construction.");
+    if (job.status !== "building") throw new ApiError(400, "bad_job", `Job ${jobId} is ${job.status}, not building.`);
+    const recipe = BUILD[job.recipe];
+    if (!recipe) throw new ApiError(500, "bad_recipe", `Recipe ${job.recipe} is no longer defined.`);
+    const materials: Record<string, number> = {};
+    let materialTons = 0;
+    for (const [commodity, need] of Object.entries(recipe.materials)) {
+      const qty = tons(need ?? 0);
+      if (qty <= 0) continue;
+      materials[commodity] = qty;
+      materialTons += qty;
+    }
+    const free = this.freeStorage(corpId, job.body_id);
+    if (free + 1e-6 < materialTons) {
+      throw new ApiError(
+        400,
+        "insufficient_storage",
+        `Cancelling returns ${tons(materialTons)} t of materials at ${job.body_id}, and only ${tons(free)} t of storage is free. Free that much space, then DELETE the job again. Nothing was refunded.`,
+        { need: tons(materialTons), free: tons(free), bodyId: job.body_id },
+      );
+    }
+    for (const [commodity, qty] of Object.entries(materials)) {
+      const stored = this.storeOutput(corpId, job.body_id, commodity, qty);
+      if (stored + 1e-6 < qty) {
+        throw new ApiError(400, "insufficient_storage", `Could only return ${stored} t of ${commodity}. Free storage at ${job.body_id} and try again.`);
+      }
+    }
+    const refund = tons(job.credits_paid ?? 0);
+    if (refund > 0) {
+      const builder = this.requireCorp(corpId);
+      run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(builder.credits + refund), builder.id);
+      if (job.payee_corp_id) {
+        const payee = this.requireCorp(job.payee_corp_id);
+        run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(payee.credits - refund), payee.id);
+      }
+    }
+    run(this.db, "UPDATE constructions SET status = 'cancelled' WHERE id = ?", job.id);
+    const corp = this.requireCorp(corpId);
+    this.log(
+      "construction_cancelled",
+      `${corp.name} cancelled ${job.recipe} at ${job.body_id}. Refunded ${refund} cr and ${tons(materialTons)} t of materials.`,
+      { corpId, public: true, payload: { id: job.id, refundedCredits: refund, materials } },
+    );
+    return { id: job.id, refundedCredits: refund, materials };
   }
 
   // --- ships -------------------------------------------------------------------
 
-  loadShip(corpId: string, shipId: string, commodityRaw: string, amount: number): { loaded: number } {
+  loadShip(corpId: string, shipId: string, commodityRaw: string, amount: number): CargoMove {
     const ship = this.ownShip(corpId, shipId);
     this.assertDocked(ship);
     const commodity = this.commodity(commodityRaw);
@@ -1281,8 +1416,9 @@ export class Simulation {
           { have: tons(have), bodyId: ship.body_id },
         );
       }
-      run(this.db, "UPDATE ships SET tank_tons = ? WHERE id = ?", tons(ship.tank_tons + got), ship.id);
-      return { loaded: got };
+      const tankTons = tons(ship.tank_tons + got);
+      run(this.db, "UPDATE ships SET tank_tons = ? WHERE id = ?", tankTons, ship.id);
+      return this.cargoMove("loaded", got, qty, commodity, ship, tankTons);
     }
     const hold = this.hold(ship.id);
     const room = hold.capacity_tons - this.storedTons(hold.id);
@@ -1292,10 +1428,10 @@ export class Simulation {
       throw new ApiError(400, "insufficient_goods", `No unreserved ${commodity} at ${ship.body_id} to load. Your inventory is in GET /api/me/briefing.`);
     }
     this.addCommodity(hold.id, commodity, got);
-    return { loaded: got };
+    return this.cargoMove("loaded", got, qty, commodity, ship, ship.tank_tons);
   }
 
-  unloadShip(corpId: string, shipId: string, commodityRaw: string, amount: number): { unloaded: number } {
+  unloadShip(corpId: string, shipId: string, commodityRaw: string, amount: number): CargoMove {
     const ship = this.ownShip(corpId, shipId);
     this.assertDocked(ship);
     const commodity = this.commodity(commodityRaw);
@@ -1316,8 +1452,9 @@ export class Simulation {
       if (got <= 1e-8) throw new ApiError(400, "empty_tank", "The tank is already empty.");
       const stored = this.storeOutsideHold(corpId, ship, commodity, got);
       if (stored + 1e-6 < got) throw new ApiError(400, "insufficient_storage", `Only ${tons(stored)} t of storage was free outside the ship.`);
-      run(this.db, "UPDATE ships SET tank_tons = ? WHERE id = ?", tons(ship.tank_tons - stored), ship.id);
-      return { unloaded: stored };
+      const tankTons = tons(ship.tank_tons - stored);
+      run(this.db, "UPDATE ships SET tank_tons = ? WHERE id = ?", tankTons, ship.id);
+      return this.cargoMove("unloaded", stored, qty, commodity, ship, tankTons);
     }
     const hold = this.hold(ship.id);
     const got = this.takeAvailable(hold.id, commodity, move);
@@ -1327,7 +1464,7 @@ export class Simulation {
       this.addCommodity(hold.id, commodity, got - stored);
       throw new ApiError(400, "insufficient_storage", `Only ${tons(stored)} t of storage was free outside the ship.`);
     }
-    return { unloaded: got };
+    return this.cargoMove("unloaded", got, qty, commodity, ship, ship.tank_tons);
   }
 
   private storeOutsideHold(corpId: string, ship: Ship, commodity: string, amount: number): number {
@@ -1344,51 +1481,67 @@ export class Simulation {
     return tons(amount - left);
   }
 
-  launch(corpId: string, shipId: string, toBodyIdRaw: string, preference?: string): FlightPlan {
+  /** Propellant, tank, cargo, departure, and ETA for a flight. Does not burn or file a plan. */
+  quoteFlight(corpId: string, shipId: string, toBodyIdRaw: string, preference?: string): FlightQuote {
     const ship = this.ownShip(corpId, shipId);
     this.assertDocked(ship);
-    const toBodyId = this.body(toBodyIdRaw);
-    if (toBodyId === ship.body_id) {
-      throw new ApiError(400, "same_body", `The ship is already at ${toBodyId}. Pick a different destination.`);
-    }
-    if (toBodyId === "sun") throw new ApiError(400, "bad_destination", "Ships cannot orbit the Sun. Pick a planet, moon, or minor body.");
-    const pref = preference === "faster" ? "faster" : "min_delta_v";
-    let options: RouteOption[];
-    try {
-      options = planRoutes(ship.body_id, toBodyId, this.simTime);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Route solver failed.";
-      throw new ApiError(400, "no_route", message);
-    }
-    const option = options.find((o) => o.kind === pref) ?? options[0]!;
-    const cargo = this.holdMass(ship.id);
-    const dry = ship.dry_mass_tons + cargo;
-    const fuel = propellantForDeltaV(dry, option.deltaV, ship.isp_s);
+    const solved = this.solveFlight(ship, toBodyIdRaw, preference);
+    const options = solved.options.map((option) => this.flightLeg(ship, solved.dry, option));
+    const selected = options.find((option) => option.kind === solved.pref) ?? options[0]!;
+    return {
+      dryRun: true,
+      shipId: ship.id,
+      fromBodyId: ship.body_id,
+      toBodyId: solved.toBodyId,
+      preference: solved.pref,
+      dryMassTons: ship.dry_mass_tons,
+      cargoTons: tons(solved.cargo),
+      cargoCapacity: ship.cargo_capacity,
+      ispS: ship.isp_s,
+      tankTons: tons(ship.tank_tons),
+      tankCapacity: ship.tank_capacity,
+      fuelCapacity: ship.tank_capacity,
+      feasible: selected.feasible,
+      selected,
+      options,
+    };
+  }
+
+  launch(corpId: string, shipId: string, toBodyIdRaw: string, preference?: string): FlightPlan & { dryRun: false; propellantBurn: number; tankAfter: number } {
+    const ship = this.ownShip(corpId, shipId);
+    this.assertDocked(ship);
+    const solved = this.solveFlight(ship, toBodyIdRaw, preference);
+    const option = solved.options.find((row) => row.kind === solved.pref) ?? solved.options[0]!;
+    const fuel = propellantForDeltaV(solved.dry, option.deltaV, ship.isp_s);
     if (ship.tank_tons + 1e-6 < fuel.propellantTons) {
+      const legs = solved.options.map((row) => this.flightLeg(ship, solved.dry, row));
       throw new ApiError(
         400,
         "insufficient_propellant",
-        `The ${option.kind} route from ${ship.body_id} to ${toBodyId} needs ${fuel.propellantTons.toFixed(2)} t of tank propellant for ${option.deltaV.toFixed(2)} km/s (dry mass ${ship.dry_mass_tons} t + cargo ${cargo.toFixed(2)} t, Isp ${ship.isp_s} s). The tank has ${ship.tank_tons.toFixed(2)} t of ${ship.tank_capacity} t. Load propellant or unload cargo, or POST again with preference "faster" or "min_delta_v".`,
+        `The ${option.kind} route from ${ship.body_id} to ${solved.toBodyId} needs ${fuel.propellantTons.toFixed(2)} t of tank propellant for ${option.deltaV.toFixed(2)} km/s (dry mass ${ship.dry_mass_tons} t + cargo ${solved.cargo.toFixed(2)} t, Isp ${ship.isp_s} s). The tank has ${ship.tank_tons.toFixed(2)} t of ${ship.tank_capacity} t. Load propellant or unload cargo, or POST again with preference "faster" or "min_delta_v". GET /api/ships/${ship.id}/quote quotes this without burning.`,
         {
           needed: tons(fuel.propellantTons),
           tank: tons(ship.tank_tons),
           tankCapacity: ship.tank_capacity,
+          fuelCapacity: ship.tank_capacity,
           deltaV: option.deltaV,
-          cargo: tons(cargo),
-          options: options.map((o) => ({ kind: o.kind, deltaV: o.deltaV, departAt: o.departAt, arriveAt: o.arriveAt })),
+          cargo: tons(solved.cargo),
+          options: legs,
         },
       );
     }
-    run(this.db, "UPDATE ships SET tank_tons = ?, ask_price = NULL WHERE id = ?", tons(ship.tank_tons - fuel.propellantTons), ship.id);
+    const burned = tons(fuel.propellantTons);
+    const tankAfter = tons(ship.tank_tons - burned);
+    run(this.db, "UPDATE ships SET tank_tons = ?, ask_price = NULL WHERE id = ?", tankAfter, ship.id);
     const plan: FlightPlan = {
-      toBodyId,
+      toBodyId: solved.toBodyId,
       fromBodyId: ship.body_id,
       departAt: option.departAt,
       arriveAt: option.arriveAt,
       deltaV: option.deltaV,
       deltaVDepart: option.deltaVDepart,
       deltaVArrive: option.deltaVArrive,
-      burnedTons: tons(fuel.propellantTons),
+      burnedTons: burned,
       frameId: option.frameId,
       mu: option.mu,
       r0: option.r0,
@@ -1399,12 +1552,12 @@ export class Simulation {
     const state = this.simTime + 1 >= plan.departAt ? "in_transit" : "orbiting";
     run(this.db, "UPDATE ships SET flight_json = ?, state = ? WHERE id = ?", JSON.stringify(plan), state, ship.id);
     const when = state === "in_transit" ? "departed" : `will depart at ${simTimeToIso(plan.departAt)}`;
-    this.log("launch", `${ship.name} ${when} for ${toBodyId} (${option.deltaV.toFixed(2)} km/s, arrives ${simTimeToIso(plan.arriveAt)}).`, {
+    this.log("launch", `${ship.name} ${when} for ${solved.toBodyId} (${option.deltaV.toFixed(2)} km/s, arrives ${simTimeToIso(plan.arriveAt)}).`, {
       public: true,
       corpId,
-      payload: { shipId, toBodyId, arriveAt: plan.arriveAt },
+      payload: { shipId, toBodyId: solved.toBodyId, arriveAt: plan.arriveAt, departAt: plan.departAt, propellantBurn: burned, tankAfter },
     });
-    return plan;
+    return { ...plan, dryRun: false, propellantBurn: burned, tankAfter };
   }
 
   cancelLaunch(corpId: string, shipId: string): void {
@@ -1450,7 +1603,8 @@ export class Simulation {
     goodsOffered?: GoodLine[];
     goodsRequested?: GoodLine[];
     note?: string;
-  }): { id: string } {
+    expiresAt?: number;
+  }): unknown {
     const to = this.requireCorp(str(input.toCorpId, "toCorpId"));
     if (to.id === corpId) throw new ApiError(400, "bad_recipient", "Offers must be addressed to another corporation.");
     const bodyId = this.body(input.bodyId);
@@ -1459,8 +1613,13 @@ export class Simulation {
     const goodsOffered = this.goods(input.goodsOffered ?? []);
     const goodsRequested = this.goods(input.goodsRequested ?? []);
     if (creditsOffered === 0 && creditsRequested === 0 && goodsOffered.length === 0 && goodsRequested.length === 0) {
-      throw new ApiError(400, "empty_offer", "An offer needs credits, goods, or both. Example: goodsOffered [{commodity:'propellant', tons:5}], creditsRequested: 2000.");
+      throw new ApiError(
+        400,
+        "empty_offer",
+        "An offer needs credits, goods, or both. A purchase offer is creditsOffered plus goodsRequested (you pay credits, they deliver goods). A sale offer is goodsOffered plus creditsRequested.",
+      );
     }
+    const expiresAt = this.offerExpiry(input.expiresAt);
     const corp = this.requireCorp(corpId);
     if (corp.credits - corp.reserved_credits + 1e-6 < creditsOffered) {
       throw new ApiError(400, "insufficient_credits", `Offering ${creditsOffered} cr but only ${(corp.credits - corp.reserved_credits).toFixed(2)} cr is free.`);
@@ -1482,7 +1641,7 @@ export class Simulation {
     for (const line of goodsOffered) this.reserveLots(corpId, bodyId, line.commodity, line.tons, { offerId: id });
     run(
       this.db,
-      "INSERT INTO offers (id, from_corp_id, to_corp_id, body_id, credits_offered, credits_requested, goods_offered_json, goods_requested_json, note, status, created_sim_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)",
+      "INSERT INTO offers (id, from_corp_id, to_corp_id, body_id, credits_offered, credits_requested, goods_offered_json, goods_requested_json, note, status, created_sim_time, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)",
       id,
       corpId,
       to.id,
@@ -1493,10 +1652,29 @@ export class Simulation {
       JSON.stringify(goodsRequested),
       input.note ?? null,
       this.simTime,
+      expiresAt,
     );
-    this.log("offer", `${corp.name} sent you an offer at ${bodyId}.`, { corpId: to.id, public: false, payload: { id } });
-    this.log("offer", `${corp.name} sent ${to.name} an offer at ${bodyId}.`, { corpId, public: false, payload: { id } });
-    return { id };
+    const describe = (lines: GoodLine[]) => (lines.length === 0 ? "no goods" : lines.map((line) => `${line.tons} t ${line.commodity}`).join(", "));
+    this.log(
+      "offer",
+      `${corp.name} sent ${to.name} an offer ${id} at ${bodyId}: offers ${describe(goodsOffered)} and ${creditsOffered} cr, requests ${describe(goodsRequested)} and ${creditsRequested} cr. Reserved until ${simTimeToIso(expiresAt)}.`,
+      {
+        public: false,
+        corpIds: [corpId, to.id],
+        payload: {
+          id,
+          bodyId,
+          creditsOffered,
+          creditsRequested,
+          goodsOffered,
+          goodsRequested,
+          expiresAt,
+          reservedCredits: creditsOffered,
+          reservedGoods: goodsOffered,
+        },
+      },
+    );
+    return this.offerView(this.offer(id));
   }
 
   acceptOffer(corpId: string, offerId: string): void {
@@ -1560,13 +1738,26 @@ export class Simulation {
       corpId,
     );
     run(this.db, "UPDATE offers SET status = 'accepted' WHERE id = ?", offer.id);
-    this.log("deal", `Offer ${offer.id} settled at ${offer.body_id}.`, { public: true, payload: { offerId: offer.id, bodyId: offer.body_id } });
-    this.log("deal", `Your offer to ${accepter.name} was accepted.`, { corpId: from.id, public: false });
-    this.log("deal", `${accepter.name} accepted ${from.name}'s offer at ${offer.body_id}.`, {
-      corpId,
-      public: false,
-      payload: { offerId: offer.id },
-    });
+    this.log(
+      "deal",
+      `${accepter.name} accepted ${from.name}'s offer ${offer.id} at ${offer.body_id}. ${from.name} paid ${offer.credits_offered} cr and received ${offer.credits_requested} cr. ${accepter.name} paid ${offer.credits_requested} cr and received ${offer.credits_offered} cr.`,
+      {
+        public: true,
+        corpIds: [from.id, corpId],
+        payload: {
+          offerId: offer.id,
+          bodyId: offer.body_id,
+          fromCorpId: from.id,
+          toCorpId: corpId,
+          creditsFromPaid: offer.credits_offered,
+          creditsToPaid: offer.credits_requested,
+          creditsFromReceived: offer.credits_requested,
+          creditsToReceived: offer.credits_offered,
+          goodsFromTo: offered,
+          goodsToFrom: requested,
+        },
+      },
+    );
   }
 
   rejectOffer(corpId: string, offerId: string): void {
@@ -1593,6 +1784,48 @@ export class Simulation {
     const from = this.requireCorp(offer.from_corp_id);
     run(this.db, "UPDATE corporations SET reserved_credits = ? WHERE id = ?", Math.max(0, tons(from.reserved_credits - offer.credits_offered)), from.id);
     run(this.db, "UPDATE offers SET status = ? WHERE id = ?", status, offer.id);
+  }
+
+  private offerExpiry(expiresAt: number | undefined): number {
+    if (expiresAt === undefined) return this.simTime + DEFAULT_OFFER_TTL_S;
+    const at = num(expiresAt, "expiresAt");
+    if (at <= this.simTime) {
+      throw new ApiError(400, "bad_expiry", `expiresAt must be a sim time after now (${this.simTime}). Omit it for the default of ${DEFAULT_OFFER_TTL_S / 86400} game-days.`);
+    }
+    if (at > this.simTime + MAX_OFFER_TTL_S) {
+      throw new ApiError(400, "bad_expiry", `expiresAt cannot be more than ${MAX_OFFER_TTL_S / 86400} game-days out. The default is ${DEFAULT_OFFER_TTL_S / 86400} game-days.`);
+    }
+    return at;
+  }
+
+  private expireOffers(): void {
+    const rows = all<OfferRow>(
+      this.db,
+      "SELECT * FROM offers WHERE status = 'open' AND expires_at IS NOT NULL AND expires_at <= ?",
+      this.simTime,
+    );
+    for (const offer of rows) this.expireOne(offer);
+  }
+
+  private expireOne(offer: OfferRow): void {
+    if (offer.status !== "open") return;
+    if (offer.expires_at == null || offer.expires_at > this.simTime) return;
+    this.releaseOffer(offer, "expired");
+    offer.status = "expired";
+    this.log(
+      "offer_expired",
+      `Offer ${offer.id} at ${offer.body_id} expired. ${offer.credits_offered} cr and the reserved goods were released.`,
+      {
+        public: false,
+        corpIds: [offer.from_corp_id, offer.to_corp_id],
+        payload: {
+          offerId: offer.id,
+          bodyId: offer.body_id,
+          reservedCredits: offer.credits_offered,
+          reservedGoods: JSON.parse(offer.goods_offered_json) as GoodLine[],
+        },
+      },
+    );
   }
 
   // --- sim steps ---------------------------------------------------------------
@@ -1662,7 +1895,10 @@ export class Simulation {
         this.draw(corp.id, bodyId, "machinery_parts", partsNeed);
         const fulfill = lifeNeed <= 1e-9 ? 1 : lifeGot / lifeNeed;
         for (const fac of facilities) {
-          const condition = fulfill < 0.999 ? Math.max(0.25, fac.condition - 0.15 * days * (1 - fulfill)) : Math.min(1, fac.condition + 0.2 * days);
+          const condition =
+            fulfill < 0.999
+              ? Math.max(CONDITION_FLOOR, fac.condition - CONDITION_DROP_PER_DAY * days * (1 - fulfill))
+              : Math.min(1, fac.condition + CONDITION_RECOVER_PER_DAY * days);
           if (Math.abs(condition - fac.condition) > 1e-6) run(this.db, "UPDATE facilities SET condition = ? WHERE id = ?", condition, fac.id);
         }
         if (lifeNeed > 0.01 && lifeGot < lifeNeed * 0.5) {
@@ -1756,9 +1992,11 @@ export class Simulation {
     for (const row of ships) bodies.add(row.body_id);
     for (const row of warehouses) bodies.add(row.body_id);
     for (const lease of leases) bodies.add(this.warehouse(lease.warehouse_id).body_id);
+    this.sweepExpired();
     const sites = [...bodies].sort().map((bodyId) => ({
       bodyId,
       inventory: this.inventoryMap(corpId, bodyId),
+      containers: this.siteContainers(corpId, bodyId),
       freeStorageTons: tons(this.freeStorage(corpId, bodyId)),
       leases: leases
         .filter((l) => this.warehouse(l.warehouse_id).body_id === bodyId)
@@ -1770,16 +2008,40 @@ export class Simulation {
           unpaid: l.accrued_unpaid,
           seizable: this.leaseSeizable(l),
         })),
-      warehousesOwned: warehouses.filter((w) => w.body_id === bodyId).map((w) => ({ id: w.id, name: w.name, capacity: w.capacity_tons, listedTons: w.listed_tons, listedRate: w.listed_rate })),
-      facilities: facilities.filter((f) => f.body_id === bodyId).map((f) => ({ id: f.id, kind: f.kind, name: f.name, active: f.active === 1, condition: f.condition, askPrice: f.ask_price })),
+      warehousesOwned: warehouses.filter((w) => w.body_id === bodyId).map((w) => ({
+        id: w.id,
+        name: w.name,
+        capacity: w.capacity_tons,
+        listedTons: w.listed_tons,
+        listedRate: w.listed_rate,
+        askPrice: w.ask_price,
+        forSale: w.ask_price == null ? null : { askPrice: w.ask_price },
+      })),
+      facilities: facilities.filter((f) => f.body_id === bodyId).map((f) => ({
+        id: f.id,
+        kind: f.kind,
+        name: f.name,
+        active: f.active === 1,
+        condition: f.condition,
+        askPrice: f.ask_price,
+        forSale: f.ask_price == null ? null : { askPrice: f.ask_price },
+      })),
       ships: ships.filter((s) => s.body_id === bodyId || this.plan(s)?.fromBodyId === bodyId).map((s) => this.shipView(s)),
     }));
     const orders = all<Order>(this.db, "SELECT * FROM orders WHERE corp_id = ? AND status = 'open' ORDER BY created_sim_time", corpId);
-    const standing = all(this.db, "SELECT id, body_id, commodity, side, target_tons, limit_price, batch_tons FROM standing_orders WHERE corp_id = ? AND active = 1", corpId);
-    const incoming = all(this.db, "SELECT id, from_corp_id, body_id, credits_offered, credits_requested, goods_offered_json, goods_requested_json, note FROM offers WHERE to_corp_id = ? AND status = 'open'", corpId);
-    const outgoing = all(this.db, "SELECT id, to_corp_id, body_id, credits_offered, credits_requested, goods_offered_json, goods_requested_json, note, status FROM offers WHERE from_corp_id = ? AND status = 'open'", corpId);
-    const messages = all(this.db, "SELECT id, from_corp_id, body_id, content, sim_time FROM messages WHERE to_corp_id = ? ORDER BY sim_time DESC LIMIT 10", corpId);
-    const jobs = all(this.db, "SELECT id, body_id, recipe, completes_at, status FROM constructions WHERE corp_id = ? AND status = 'building'", corpId);
+    const standing = all<StandingRow>(this.db, "SELECT * FROM standing_orders WHERE corp_id = ? AND active = 1", corpId);
+    const incoming = all<OfferRow>(this.db, "SELECT * FROM offers WHERE to_corp_id = ? AND status = 'open'", corpId);
+    const outgoing = all<OfferRow>(this.db, "SELECT * FROM offers WHERE from_corp_id = ? AND status = 'open'", corpId);
+    const messages = all<{ id: string; from_corp_id: string; body_id: string | null; content: string; sim_time: number }>(
+      this.db,
+      "SELECT id, from_corp_id, body_id, content, sim_time FROM messages WHERE to_corp_id = ? ORDER BY sim_time DESC LIMIT 10",
+      corpId,
+    );
+    const jobs = all<{ id: string; body_id: string; recipe: string; completes_at: number; status: string }>(
+      this.db,
+      "SELECT id, body_id, recipe, completes_at, status FROM constructions WHERE corp_id = ? AND status = 'building'",
+      corpId,
+    );
     const alerts: string[] = [];
     for (const lease of leases) {
       if (this.leaseSeizable(lease)) alerts.push(`Lease ${lease.id} is seizable by the landlord (unpaid ${lease.accrued_unpaid.toFixed(0)} cr).`);
@@ -1789,57 +2051,117 @@ export class Simulation {
       if (ship.state === "in_transit") alerts.push(`${ship.name} is in transit to ${this.plan(ship)?.toBodyId}.`);
       else if (ship.flight_json) alerts.push(`${ship.name} is waiting to depart for ${this.plan(ship)?.toBodyId}.`);
     }
+    const creditReservations = this.creditReservations(corpId);
+    const goodsReservations = this.goodsReservations(corpId);
     return {
       sim: this.clockView(),
-      corp: { id: corp.id, name: corp.name, credits: corp.credits, reservedCredits: corp.reserved_credits, population: this.population(corp.id) },
+      inventoryNote:
+        "Each site inventory is the sum of that site's containers, and each tonne is listed once. An orbiting ship's cargo is the same hold container already included there. In-transit cargo is only on the ship. Every commodity is present, with 0 when you hold none. Do not add ship cargo on top of site inventory.",
+      corp: {
+        id: corp.id,
+        name: corp.name,
+        credits: corp.credits,
+        reservedCredits: corp.reserved_credits,
+        creditReservations,
+        goodsReservations,
+        population: this.population(corp.id),
+      },
       sites,
       orders: orders.map((o) => ({ id: o.id, bodyId: o.body_id, commodity: o.commodity, side: o.side, qty: o.qty_remaining, price: o.price })),
-      standingOrders: standing,
+      standingOrders: standing.map((row) => this.standingView(row)),
       offers: {
-        incoming: incoming.map((o) => this.offerView(o as unknown as OfferRow)),
-        outgoing: outgoing.map((o) => this.offerView(o as unknown as OfferRow)),
+        incoming: incoming.map((o) => this.offerView(o)),
+        outgoing: outgoing.map((o) => this.offerView(o)),
       },
-      messages,
-      constructions: jobs,
+      messages: messages.map((m) => ({
+        id: m.id,
+        fromCorpId: m.from_corp_id,
+        bodyId: m.body_id,
+        text: m.content,
+        simTime: m.sim_time,
+        iso: simTimeToIso(m.sim_time),
+      })),
+      constructions: jobs.map((job) => ({
+        id: job.id,
+        bodyId: job.body_id,
+        recipe: job.recipe,
+        completesAt: job.completes_at,
+        completesIso: simTimeToIso(job.completes_at),
+        status: job.status,
+      })),
       alerts,
     };
   }
 
   events(corpId: string, since: number): unknown[] {
-    return all(
+    this.sweepExpired();
+    const rows = all<{ id: number; sim_time: number; type: string; message: string; payload: string; public: number; participants_json: string }>(
       this.db,
-      "SELECT id, sim_time AS t, type, message, payload_json AS payload, public FROM events WHERE id > ? AND (corp_id = ? OR public = 1) ORDER BY id ASC LIMIT 200",
+      `SELECT id, sim_time, type, message, payload_json AS payload, public, participants_json
+       FROM events
+       WHERE id > ?
+         AND (
+           public = 1
+           OR corp_id = ?
+           OR EXISTS (SELECT 1 FROM json_each(participants_json) WHERE value = ?)
+         )
+       ORDER BY id ASC
+       LIMIT 200`,
       since,
       corpId,
-    ).map((row) => {
-      const r = row as { id: number; t: number; type: string; message: string; payload: string; public: number };
-      return { id: r.id, t: r.t, type: r.type, message: r.message, payload: JSON.parse(r.payload), public: r.public === 1 };
-    });
+      corpId,
+    ).map((row) => this.eventView(row));
+    return this.dedupeEvents(rows);
   }
 
   market(bodyIdRaw: string): unknown {
     const bodyId = this.body(bodyIdRaw);
-    const commodities: Record<string, { bids: unknown[]; asks: unknown[] }> = {};
+    const commodities: Record<string, { bids: unknown[]; asks: unknown[]; depth: unknown }> = {};
     for (const commodity of COMMODITIES) {
       const bids = all<Order>(this.db, "SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = 'buy' AND status = 'open' ORDER BY price DESC LIMIT 8", bodyId, commodity);
       const asks = all<Order>(this.db, "SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = 'sell' AND status = 'open' ORDER BY price ASC LIMIT 8", bodyId, commodity);
-      if (bids.length || asks.length) {
-        commodities[commodity] = {
-          bids: bids.map((o) => ({ id: o.id, qty: o.qty_remaining, price: o.price, corpId: o.corp_id })),
-          asks: asks.map((o) => ({ id: o.id, qty: o.qty_remaining, price: o.price, corpId: o.corp_id })),
-        };
-      }
+      const bidDepth = get<{ tons: number; best: number | null; n: number }>(
+        this.db,
+        "SELECT COALESCE(SUM(qty_remaining), 0) AS tons, MAX(price) AS best, COUNT(*) AS n FROM orders WHERE body_id = ? AND commodity = ? AND side = 'buy' AND status = 'open' AND qty_remaining > 1e-8",
+        bodyId,
+        commodity,
+      );
+      const askDepth = get<{ tons: number; best: number | null; n: number }>(
+        this.db,
+        "SELECT COALESCE(SUM(qty_remaining), 0) AS tons, MIN(price) AS best, COUNT(*) AS n FROM orders WHERE body_id = ? AND commodity = ? AND side = 'sell' AND status = 'open' AND qty_remaining > 1e-8",
+        bodyId,
+        commodity,
+      );
+      const bidCount = Number(bidDepth?.n ?? 0);
+      const askCount = Number(askDepth?.n ?? 0);
+      commodities[commodity] = {
+        bids: bids.map((o) => ({ id: o.id, qty: o.qty_remaining, price: o.price, corpId: o.corp_id })),
+        asks: asks.map((o) => ({ id: o.id, qty: o.qty_remaining, price: o.price, corpId: o.corp_id })),
+        depth: {
+          totalBidTons: tons(bidDepth?.tons ?? 0),
+          bestBid: bidCount > 0 ? bidDepth?.best ?? null : null,
+          bidCount,
+          totalAskTons: tons(askDepth?.tons ?? 0),
+          bestAsk: askCount > 0 ? askDepth?.best ?? null : null,
+          askCount,
+        },
+      };
     }
     const asks = all<Warehouse>(this.db, "SELECT * FROM warehouses WHERE body_id = ? AND listed_tons > 0 AND listed_rate IS NOT NULL", bodyId);
-    const bids = all(this.db, "SELECT id, corp_id, tons, max_rate FROM space_bids WHERE body_id = ? AND status = 'open'", bodyId);
+    const bids = all<{ id: string; corp_id: string; tons: number; max_rate: number }>(
+      this.db,
+      "SELECT id, corp_id, tons, max_rate FROM space_bids WHERE body_id = ? AND status = 'open'",
+      bodyId,
+    );
     return {
       bodyId,
       simTime: this.simTime,
       fee: FEE,
+      feeNote: "The buyer pays this fraction of the notional on top of the trade price. The fee is destroyed. The resting order sets the price. Asset purchases use the same fraction on the ask price.",
       commodities,
       space: {
         asks: asks.map((w) => ({ warehouseId: w.id, name: w.name, tons: w.listed_tons, rate: w.listed_rate, ownerCorpId: w.owner_corp_id, capacity: w.capacity_tons })),
-        bids,
+        bids: bids.map((bid) => ({ id: bid.id, corpId: bid.corp_id, tons: bid.tons, maxRate: bid.max_rate })),
       },
       assets: this.assetListings(bodyId),
     };
@@ -1891,7 +2213,9 @@ export class Simulation {
     const events = all<{ id: number; sim_time: number; type: string; message: string }>(
       this.db,
       "SELECT id, sim_time, type, message FROM events WHERE public = 1 ORDER BY id DESC LIMIT 40",
-    ).reverse();
+    )
+      .reverse()
+      .map((row) => ({ id: row.id, simTime: row.sim_time, iso: simTimeToIso(row.sim_time), type: row.type, message: row.message }));
     return { clock: this.clockView(), ships, facilities, warehouses, events, leaderboard: this.leaderboard() };
   }
 
@@ -1926,13 +2250,21 @@ export class Simulation {
       | undefined;
     if (!row) throw new ApiError(404, "not_found", `No corporation ${corp.id}.`);
     const ships = all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ?", corp.id);
-    const facilities = all<Facility>(this.db, "SELECT id, name, kind, body_id, condition, ask_price FROM facilities WHERE owner_corp_id = ?", corp.id);
+    const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ?", corp.id);
     return {
       ...row,
       shipCount: row.ships,
       facilityCount: row.facilities,
       ships: ships.map((s) => this.shipView(s)),
-      facilities,
+      facilities: facilities.map((f) => ({
+        id: f.id,
+        name: f.name,
+        kind: f.kind,
+        bodyId: f.body_id,
+        condition: f.condition,
+        askPrice: f.ask_price,
+        forSale: f.ask_price == null ? null : { askPrice: f.ask_price },
+      })),
       locations: this.locationsFor(corp.id, ships),
     };
   }
@@ -1948,13 +2280,14 @@ export class Simulation {
    * Corporation actions, newest first. Daily shortage notes stay on the
    * authenticated feed; this list is the trades, flights, sales, and builds.
    */
-  corpEvents(corpId: string, limit: number): Array<{ id: number; t: number; iso: string; type: string; message: string }> {
+  corpEvents(corpId: string, limit: number): Array<{ id: number; simTime: number; iso: string; type: string; message: string; payload: unknown }> {
     this.requireCorp(corpId);
     const types = [
       "corp_founded",
       "trade",
       "deal",
       "offer",
+      "offer_expired",
       "asset_sale",
       "launch",
       "launch_cancelled",
@@ -1962,24 +2295,28 @@ export class Simulation {
       "arrival",
       "construction",
       "construction_done",
+      "construction_cancelled",
       "lease",
       "seizure",
     ];
     const marks = types.map(() => "?").join(", ");
-    const rows = all<{ id: number; sim_time: number; type: string; message: string }>(
+    const rows = all<{ id: number; sim_time: number; type: string; message: string; payload: string; public: number; participants_json: string }>(
       this.db,
-      `SELECT id, sim_time, type, message FROM events WHERE corp_id = ? AND type IN (${marks}) ORDER BY id DESC LIMIT ?`,
+      `SELECT id, sim_time, type, message, payload_json AS payload, public, participants_json
+       FROM events
+       WHERE (
+         corp_id = ?
+         OR EXISTS (SELECT 1 FROM json_each(participants_json) WHERE value = ?)
+       )
+         AND type IN (${marks})
+       ORDER BY id DESC
+       LIMIT ?`,
+      corpId,
       corpId,
       ...types,
       limit,
-    );
-    return rows.map((row) => ({
-      id: row.id,
-      t: row.sim_time,
-      iso: simTimeToIso(row.sim_time),
-      type: row.type,
-      message: row.message,
-    }));
+    ).map((row) => this.eventView(row));
+    return this.dedupeEvents(rows);
   }
 
   bodiesPayload(): unknown[] {
@@ -1992,6 +2329,8 @@ export class Simulation {
       color: b.color,
       systemView: b.systemView,
       deposits: DEPOSITS[b.id] ?? {},
+      depositsDeplete: false,
+      depositNote: "Deposits do not deplete. Richness multiplies mine capacity: tonnes per day ≈ capacity × richness × condition. Richness 0 means that mine cannot be built here.",
     }));
   }
 
@@ -2051,6 +2390,7 @@ export class Simulation {
   private offer(id: string): OfferRow {
     const row = get<OfferRow>(this.db, "SELECT * FROM offers WHERE id = ?", id);
     if (!row) throw new ApiError(404, "not_found", `No offer ${id}.`);
+    this.expireOne(row);
     return row;
   }
 
@@ -2180,10 +2520,16 @@ export class Simulation {
       state: ship.state,
       status,
       bodyId: ship.body_id,
+      dryMassTons: ship.dry_mass_tons,
+      ispS: ship.isp_s,
       tank: ship.tank_tons,
+      tankTons: ship.tank_tons,
       tankCapacity: ship.tank_capacity,
-      cargo: this.holdInventory(this.hold(ship.id).id),
+      fuelCapacity: ship.tank_capacity,
+      cargoCapacity: ship.cargo_capacity,
+      cargo: this.zeroFill(this.holdInventory(this.hold(ship.id).id)),
       askPrice: ship.ask_price,
+      forSale: ship.ask_price == null ? null : { askPrice: ship.ask_price },
       flight: plan
         ? {
             fromBodyId: plan.fromBodyId,
@@ -2200,17 +2546,25 @@ export class Simulation {
   private shipView(ship: Ship): unknown {
     const plan = this.plan(ship);
     const hold = this.hold(ship.id);
+    const inTransit = ship.state === "in_transit";
     return {
       id: ship.id,
       name: ship.name,
       class: ship.class,
       state: ship.state,
       bodyId: ship.body_id,
+      dryMassTons: ship.dry_mass_tons,
+      ispS: ship.isp_s,
       tank: ship.tank_tons,
+      tankTons: ship.tank_tons,
       tankCapacity: ship.tank_capacity,
-      cargo: this.inventoryMap(ship.owner_corp_id, ship.body_id) && this.holdInventory(hold.id),
+      fuelCapacity: ship.tank_capacity,
+      cargo: this.zeroFill(this.holdInventory(hold.id)),
+      cargoContainerId: hold.id,
+      cargoCountedInSiteInventory: !inTransit,
       cargoCapacity: ship.cargo_capacity,
       askPrice: ship.ask_price,
+      forSale: ship.ask_price == null ? null : { askPrice: ship.ask_price },
       flight: plan ? { toBodyId: plan.toBodyId, fromBodyId: plan.fromBodyId, departAt: plan.departAt, arriveAt: plan.arriveAt, deltaV: plan.deltaV } : null,
     };
   }
@@ -2222,6 +2576,10 @@ export class Simulation {
   }
 
   private offerView(o: OfferRow): unknown {
+    const goodsOffered = JSON.parse(o.goods_offered_json) as GoodLine[];
+    const goodsRequested = JSON.parse(o.goods_requested_json) as GoodLine[];
+    const open = o.status === "open";
+    const expiresAt = o.expires_at ?? null;
     return {
       id: o.id,
       fromCorpId: o.from_corp_id,
@@ -2229,10 +2587,14 @@ export class Simulation {
       bodyId: o.body_id,
       creditsOffered: o.credits_offered,
       creditsRequested: o.credits_requested,
-      goodsOffered: JSON.parse(o.goods_offered_json),
-      goodsRequested: JSON.parse(o.goods_requested_json),
+      goodsOffered,
+      goodsRequested,
+      reservedCredits: open ? o.credits_offered : 0,
+      reservedGoods: open ? goodsOffered : [],
       note: o.note,
       status: o.status,
+      expiresAt,
+      expiresIso: expiresAt == null ? null : simTimeToIso(expiresAt),
     };
   }
 
@@ -2244,6 +2606,9 @@ export class Simulation {
       kind: s.class,
       price: s.ask_price,
       ownerCorpId: s.owner_corp_id,
+      feeRate: FEE,
+      buyerPays: s.ask_price == null ? null : tons(s.ask_price * (1 + FEE)),
+      conveys: this.shipConveyance(s),
     }));
     const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE body_id = ? AND ask_price IS NOT NULL", bodyId).map((f) => ({
       assetType: "facility",
@@ -2252,6 +2617,9 @@ export class Simulation {
       kind: f.kind,
       price: f.ask_price,
       ownerCorpId: f.owner_corp_id,
+      feeRate: FEE,
+      buyerPays: f.ask_price == null ? null : tons(f.ask_price * (1 + FEE)),
+      conveys: null,
     }));
     const warehouses = all<Warehouse>(this.db, "SELECT * FROM warehouses WHERE body_id = ? AND ask_price IS NOT NULL", bodyId).map((w) => ({
       assetType: "warehouse",
@@ -2260,20 +2628,310 @@ export class Simulation {
       kind: "warehouse",
       price: w.ask_price,
       ownerCorpId: w.owner_corp_id,
+      feeRate: FEE,
+      buyerPays: w.ask_price == null ? null : tons(w.ask_price * (1 + FEE)),
+      conveys: null,
     }));
     return [...ships, ...facilities, ...warehouses];
   }
 
-  private log(type: string, message: string, opts: { corpId?: string | null; public?: boolean; payload?: unknown }): void {
+  private sweepExpired(): void {
+    const due = get<{ id: string }>(
+      this.db,
+      "SELECT id FROM offers WHERE status = 'open' AND expires_at IS NOT NULL AND expires_at <= ? LIMIT 1",
+      this.simTime,
+    );
+    if (!due) return;
+    this.tx(() => this.expireOffers());
+  }
+
+  private siteContainers(corpId: string, bodyId: string): unknown[] {
+    return this.groundContainers(corpId, bodyId).map((container) => {
+      const inventory = this.zeroFill(this.holdInventory(container.id));
+      if (container.kind === "warehouse_owner" && container.warehouse_id) {
+        const wh = this.warehouse(container.warehouse_id);
+        return {
+          id: container.id,
+          kind: "warehouse",
+          name: wh.name,
+          warehouseId: wh.id,
+          shipId: null,
+          leaseId: null,
+          capacityTons: container.capacity_tons,
+          inventory,
+        };
+      }
+      if (container.kind === "bay") {
+        const wh = container.warehouse_id ? this.warehouse(container.warehouse_id) : null;
+        return {
+          id: container.id,
+          kind: "bay",
+          name: wh?.name ?? null,
+          warehouseId: container.warehouse_id,
+          shipId: null,
+          leaseId: container.lease_id,
+          capacityTons: container.capacity_tons,
+          inventory,
+        };
+      }
+      const ship = container.ship_id ? get<Ship>(this.db, "SELECT * FROM ships WHERE id = ?", container.ship_id) : undefined;
+      return {
+        id: container.id,
+        kind: "hold",
+        name: ship?.name ?? null,
+        warehouseId: null,
+        shipId: container.ship_id,
+        leaseId: null,
+        capacityTons: container.capacity_tons,
+        inventory,
+      };
+    });
+  }
+
+  private standingView(row: StandingRow): unknown {
+    const have = this.available(row.corp_id, row.body_id, row.commodity);
+    const open = get<Order>(this.db, "SELECT * FROM orders WHERE standing_id = ? AND status = 'open'", row.id);
+    let fillableNow = false;
+    let reason: string;
+    if (row.side === "buy") {
+      if (have >= row.target_tons - 1e-6) {
+        reason = "inventory is already at or above targetTons";
+      } else {
+        const ask = get<Order>(
+          this.db,
+          "SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = 'sell' AND status = 'open' AND qty_remaining > 1e-8 AND corp_id != ? ORDER BY price ASC LIMIT 1",
+          row.body_id,
+          row.commodity,
+          row.corp_id,
+        );
+        if (!ask) reason = "no counterparty asks";
+        else if (ask.price > row.limit_price + 1e-9) reason = `best ask ${ask.price} is above limitPrice ${row.limit_price}`;
+        else {
+          fillableNow = true;
+          reason = `best ask ${ask.price} is at or below limitPrice ${row.limit_price}`;
+        }
+      }
+    } else if (have <= row.target_tons + 1e-6) {
+      reason = "inventory is already at or below targetTons";
+    } else {
+      const bid = get<Order>(
+        this.db,
+        "SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = 'buy' AND status = 'open' AND qty_remaining > 1e-8 AND corp_id != ? ORDER BY price DESC LIMIT 1",
+        row.body_id,
+        row.commodity,
+        row.corp_id,
+      );
+      if (!bid) reason = "no counterparty bids";
+      else if (bid.price + 1e-9 < row.limit_price) reason = `best bid ${bid.price} is below limitPrice ${row.limit_price}`;
+      else {
+        fillableNow = true;
+        reason = `best bid ${bid.price} is at or above limitPrice ${row.limit_price}`;
+      }
+    }
+    return {
+      id: row.id,
+      bodyId: row.body_id,
+      commodity: row.commodity,
+      side: row.side,
+      targetTons: row.target_tons,
+      limitPrice: row.limit_price,
+      batchTons: row.batch_tons,
+      openOrderId: open?.id ?? null,
+      fillableNow,
+      reason,
+    };
+  }
+
+  private creditReservations(corpId: string): unknown[] {
+    const orders = all<Order>(this.db, "SELECT * FROM orders WHERE corp_id = ? AND status = 'open' AND side = 'buy'", corpId);
+    const lines: unknown[] = orders.map((order) => ({
+      kind: "order",
+      id: order.id,
+      amount: tons(order.qty_remaining * order.price * (1 + FEE)),
+      bodyId: order.body_id,
+      commodity: order.commodity,
+    }));
+    const offers = all<OfferRow>(this.db, "SELECT * FROM offers WHERE from_corp_id = ? AND status = 'open' AND credits_offered > 0", corpId);
+    for (const offer of offers) {
+      lines.push({
+        kind: "offer",
+        id: offer.id,
+        amount: tons(offer.credits_offered),
+        bodyId: offer.body_id,
+        commodity: null,
+      });
+    }
+    return lines;
+  }
+
+  private goodsReservations(corpId: string): unknown[] {
+    const rows = all<{ order_id: string | null; offer_id: string | null; commodity: string; tons: number }>(
+      this.db,
+      "SELECT order_id, offer_id, commodity, SUM(tons) AS tons FROM reservations WHERE corp_id = ? GROUP BY order_id, offer_id, commodity",
+      corpId,
+    );
+    return rows.map((row) => {
+      const order = row.order_id ? get<Order>(this.db, "SELECT * FROM orders WHERE id = ?", row.order_id) : undefined;
+      const offer = row.offer_id ? get<OfferRow>(this.db, "SELECT * FROM offers WHERE id = ?", row.offer_id) : undefined;
+      return {
+        kind: row.offer_id ? "offer" : "order",
+        id: row.offer_id ?? row.order_id,
+        commodity: row.commodity,
+        tons: tons(row.tons),
+        bodyId: offer?.body_id ?? order?.body_id ?? null,
+      };
+    });
+  }
+
+  private eventView(row: { id: number; sim_time: number; type: string; message: string; payload: string; public: number; participants_json: string }): {
+    id: number;
+    simTime: number;
+    iso: string;
+    type: string;
+    message: string;
+    payload: unknown;
+    public: boolean;
+    participants: string[];
+  } {
+    let payload: unknown = {};
+    try {
+      payload = JSON.parse(row.payload);
+    } catch {
+      payload = {};
+    }
+    let participants: string[] = [];
+    try {
+      const parsed = JSON.parse(row.participants_json) as unknown;
+      if (Array.isArray(parsed)) participants = parsed.filter((id): id is string => typeof id === "string");
+    } catch {
+      participants = [];
+    }
+    return {
+      id: row.id,
+      simTime: row.sim_time,
+      iso: simTimeToIso(row.sim_time),
+      type: row.type,
+      message: row.message,
+      payload,
+      public: row.public === 1,
+      participants,
+    };
+  }
+
+  private dedupeEvents<T extends { id: number; type: string; simTime: number; message: string; payload: unknown }>(rows: T[]): T[] {
+    const seen = new Set<string>();
+    const out: T[] = [];
+    for (const row of rows) {
+      const payload = row.payload && typeof row.payload === "object" ? (row.payload as Record<string, unknown>) : {};
+      const keys: string[] = [];
+      if (row.type === "trade" && typeof payload.buyOrderId === "string") {
+        keys.push(`trade|${payload.buyOrderId}|${payload.sellOrderId ?? ""}|${payload.tons ?? ""}`);
+      } else if (row.type === "trade") {
+        keys.push(`trade-msg|${row.simTime}|${row.message}`);
+      } else if (typeof payload.assetId === "string") {
+        keys.push(`asset|${row.simTime}|${payload.assetId}|${payload.price ?? ""}`);
+      } else if (typeof payload.offerId === "string") {
+        keys.push(`offer|${row.simTime}|${payload.offerId}`);
+      } else if (typeof payload.leaseId === "string") {
+        keys.push(`lease|${row.simTime}|${payload.leaseId}`);
+      } else {
+        keys.push(`row|${row.id}`);
+      }
+      if (keys.some((key) => seen.has(key))) continue;
+      for (const key of keys) seen.add(key);
+      out.push(row);
+    }
+    return out;
+  }
+
+  private cargoMove(kind: "loaded" | "unloaded", amount: number, requested: number, commodity: string, ship: Ship, tankTons: number): CargoMove {
+    const moved = tons(amount);
+    const shared = {
+      requested: tons(requested),
+      clamped: moved + 1e-6 < requested,
+      commodity,
+      tankTons: tons(tankTons),
+      tankCapacity: ship.tank_capacity,
+      fuelCapacity: ship.tank_capacity,
+      cargoCapacity: ship.cargo_capacity,
+    };
+    return kind === "loaded" ? { loaded: moved, ...shared } : { unloaded: moved, ...shared };
+  }
+
+  private solveFlight(ship: Ship, toBodyIdRaw: string, preference?: string): { toBodyId: string; pref: string; options: RouteOption[]; cargo: number; dry: number } {
+    const toBodyId = this.body(toBodyIdRaw);
+    if (toBodyId === ship.body_id) {
+      throw new ApiError(400, "same_body", `The ship is already at ${toBodyId}. Pick a different destination.`);
+    }
+    if (toBodyId === "sun") throw new ApiError(400, "bad_destination", "Ships cannot orbit the Sun. Pick a planet, moon, or minor body.");
+    const pref = preference === "faster" ? "faster" : "min_delta_v";
+    let options: RouteOption[];
+    try {
+      options = planRoutes(ship.body_id, toBodyId, this.simTime);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Route solver failed.";
+      throw new ApiError(400, "no_route", message);
+    }
+    const cargo = this.holdMass(ship.id);
+    return { toBodyId, pref, options, cargo, dry: ship.dry_mass_tons + cargo };
+  }
+
+  private flightLeg(ship: Ship, dry: number, option: RouteOption): FlightLeg {
+    const burn = tons(propellantForDeltaV(dry, option.deltaV, ship.isp_s).propellantTons);
+    const shortfall = tons(Math.max(0, burn - ship.tank_tons));
+    return {
+      kind: option.kind,
+      deltaV: option.deltaV,
+      deltaVDepart: option.deltaVDepart,
+      deltaVArrive: option.deltaVArrive,
+      propellantBurn: burn,
+      tankAfter: tons(Math.max(0, ship.tank_tons - burn)),
+      shortfall,
+      feasible: shortfall <= 1e-6,
+      departAt: option.departAt,
+      arriveAt: option.arriveAt,
+      departIso: simTimeToIso(option.departAt),
+      arriveIso: simTimeToIso(option.arriveAt),
+      tofSeconds: option.tofSeconds,
+    };
+  }
+
+  private shipConveyance(ship: Ship): ShipConveyance {
+    return {
+      tankTons: tons(ship.tank_tons),
+      cargo: this.zeroFill(this.holdInventory(this.hold(ship.id).id)),
+      fuelCapacity: ship.tank_capacity,
+      cargoCapacity: ship.cargo_capacity,
+      dryMassTons: ship.dry_mass_tons,
+      ispS: ship.isp_s,
+    };
+  }
+
+  private formatCargo(cargo: Record<string, number>): string {
+    const parts = Object.entries(cargo)
+      .filter(([, qty]) => qty > 1e-6)
+      .map(([name, qty]) => `${qty} t ${name}`);
+    return parts.length ? parts.join(", ") : "no dry cargo";
+  }
+
+  private zeroFill(partial: Record<string, number>): Record<string, number> {
+    const map: Record<string, number> = {};
+    for (const commodity of COMMODITIES) map[commodity] = tons(partial[commodity] ?? 0);
+    return map;
+  }
+
+  private log(type: string, message: string, opts: { corpId?: string | null; corpIds?: Array<string | null | undefined>; public?: boolean; payload?: unknown }): void {
+    const ids = [...new Set([...(opts.corpIds ?? []), opts.corpId].filter((id): id is string => typeof id === "string" && id !== ""))];
     run(
       this.db,
-      "INSERT INTO events (sim_time, type, corp_id, public, message, payload_json) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO events (sim_time, type, corp_id, public, message, payload_json, participants_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
       this.simTime,
       type,
-      opts.corpId ?? null,
+      ids[0] ?? null,
       opts.public ? 1 : 0,
       message,
       JSON.stringify(opts.payload ?? {}),
+      JSON.stringify(ids),
     );
   }
 
@@ -2454,6 +3112,17 @@ export class Simulation {
   }
 }
 
+interface StandingRow {
+  id: string;
+  corp_id: string;
+  body_id: string;
+  commodity: string;
+  side: string;
+  target_tons: number;
+  limit_price: number;
+  batch_tons: number;
+}
+
 interface OfferRow {
   id: string;
   from_corp_id: string;
@@ -2465,4 +3134,80 @@ interface OfferRow {
   goods_requested_json: string;
   note: string | null;
   status: string;
+  expires_at: number | null;
+}
+
+interface ConstructionRow {
+  id: string;
+  corp_id: string;
+  body_id: string;
+  recipe: string;
+  completes_at: number;
+  status: string;
+  credits_paid: number;
+  payee_corp_id: string | null;
+}
+
+interface TradeFill {
+  buyId: string;
+  sellId: string;
+  tons: number;
+  price: number;
+  notional: number;
+  fee: number;
+}
+
+interface ShipConveyance {
+  tankTons: number;
+  cargo: Record<string, number>;
+  fuelCapacity: number;
+  cargoCapacity: number;
+  dryMassTons: number;
+  ispS: number;
+}
+
+interface CargoMove {
+  loaded?: number;
+  unloaded?: number;
+  requested: number;
+  clamped: boolean;
+  commodity: string;
+  tankTons: number;
+  tankCapacity: number;
+  fuelCapacity: number;
+  cargoCapacity: number;
+}
+
+interface FlightLeg {
+  kind: string;
+  deltaV: number;
+  deltaVDepart: number;
+  deltaVArrive: number;
+  propellantBurn: number;
+  tankAfter: number;
+  shortfall: number;
+  feasible: boolean;
+  departAt: number;
+  arriveAt: number;
+  departIso: string;
+  arriveIso: string;
+  tofSeconds: number;
+}
+
+interface FlightQuote {
+  dryRun: true;
+  shipId: string;
+  fromBodyId: string;
+  toBodyId: string;
+  preference: string;
+  dryMassTons: number;
+  cargoTons: number;
+  cargoCapacity: number;
+  ispS: number;
+  tankTons: number;
+  tankCapacity: number;
+  fuelCapacity: number;
+  feasible: boolean;
+  selected: FlightLeg;
+  options: FlightLeg[];
 }

@@ -419,7 +419,7 @@ describe("acs world", () => {
       "Tharsis Tug:tug",
     ]);
     const recipes = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
-    const tug = recipes.json().find((recipe: { id: string }) => recipe.id === "tug") as { kind: string; shipClass: string } | undefined;
+    const tug = (recipes.json().build as Array<{ id: string; kind: string; shipClass?: string }>).find((recipe) => recipe.id === "tug");
     expect(tug?.kind).toBe("ship");
     expect(tug?.shipClass).toBe("tug");
     expect(ships.every((ship) => ship.status === "orbiting" && ship.flight === null)).toBe(true);
@@ -551,7 +551,7 @@ describe("acs world", () => {
     expect(rows.some((row) => row.type === "asset_sale" && row.message.includes("facility"))).toBe(true);
     expect(rows.some((row) => row.type === "trade" && row.message.includes("propellant"))).toBe(true);
     expect(rows.some((row) => row.type === "offer")).toBe(true);
-    expect(rows.some((row) => row.type === "deal" && row.message.includes("was accepted"))).toBe(true);
+    expect(rows.some((row) => row.type === "deal" && /accepted/i.test(row.message))).toBe(true);
     const one = await ctx.app.inject({ method: "GET", url: `/api/corporations/${alpha.id}/events?limit=1` });
     expect(one.json().events).toHaveLength(1);
     expect(events.body).not.toContain(alpha.token);
@@ -577,4 +577,444 @@ describe("acs world", () => {
     expect(summary.json().events.some((row: { type: string }) => row.type === "shortage")).toBe(false);
     expect(summary.json().events.some((row: { type: string }) => row.type === "launch")).toBe(true);
   });
+
+  it("speaks camelCase, serves the architecture, and quotes flights without burning", async () => {
+    const ctx = await boot();
+    const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
+    expect(play.headers["content-type"]).toMatch(/markdown/);
+    expect(play.body).toContain("Changes in this version");
+    expect(play.body).toContain("/ARCHITECTURE.md");
+    const arch = await ctx.app.inject({ method: "GET", url: "/ARCHITECTURE.md" });
+    expect(arch.statusCode).toBe(200);
+    expect(String(arch.headers["content-type"])).toMatch(/markdown/);
+    expect(arch.body).toContain("## Clock");
+    expect(arch.body).not.toContain("<html");
+
+    const snake = await ctx.app.inject({
+      method: "POST",
+      url: "/api/standing-orders",
+      headers: { ...auth((await register(ctx, "Snake Case Mining")).token), "content-type": "application/json" },
+      payload: { body_id: "earth", commodity: "water_ice", side: "buy", target_tons: 10, limit_price: 1, batch_tons: 5 },
+    });
+    expect(snake.statusCode).toBe(400);
+    expect(snake.json().error).toBe("snake_case");
+
+    const bodies = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
+    const earth = bodies.json().find((body: { id: string }) => body.id === "earth");
+    expect(earth.depositsDeplete).toBe(false);
+    expect(earth.depositNote).toMatch(/do not deplete/i);
+
+    const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    const sheet = rules.json();
+    expect(sheet.exchangeFee).toBe(0.01);
+    expect(sheet.population.lifeSupportTonnesPerPersonPerDay).toBe(0.002);
+    expect(sheet.population.electronicsTonnesPerPersonPerDay).toBe(0.00008);
+    expect(sheet.upkeep.machineryPartsTonnesPerFacilityPerDay).toBe(0.04);
+    expect(sheet.condition.floor).toBe(0.25);
+    expect(sheet.shipClasses.tanker.fuelCapacity).toBeGreaterThan(sheet.shipClasses.tanker.cargoCapacity);
+    expect(sheet.shipClasses.tanker.note).toMatch(/propellant tank/i);
+    const propellant = sheet.production.find((row: { facilityKind: string }) => row.facilityKind === "refinery_propellant");
+    expect(propellant.inputsPerTonneOutput.water_ice).toBe(1.6);
+    expect(propellant.machineryPartsTonnesPerDay).toBe(0.04);
+
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const book = market.json().commodities;
+    expect(book.propellant.depth.totalAskTons).toBeGreaterThan(0);
+    expect(book.propellant.depth.bestAsk).toBeGreaterThan(0);
+    expect(book.propellant.depth.askCount).toBeGreaterThan(0);
+    expect(book.water_ice.depth.bidCount).toBeGreaterThan(0);
+    expect(book.water_ice.depth.bestBid).toBeGreaterThan(0);
+    expect(book.electronics.depth.totalBidTons).toBe(0);
+    expect(book.electronics.depth.bestBid).toBeNull();
+    expect(market.json().fee).toBe(0.01);
+    expect(badKeys(market.json())).toEqual([]);
+
+    const board = await ctx.app.inject({ method: "GET", url: "/api/leaderboard" });
+    const terra = board.json().find((entry: { name: string }) => entry.name === "Terra Directorate") as { id: string };
+    const token = (await ctx.app.inject({ method: "GET", url: `/api/corporations/${terra.id}/token` })).json().token as string;
+    const briefing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) });
+    expect(briefing.statusCode).toBe(200);
+    const body = briefing.json();
+    expect(badKeys(body)).toEqual([]);
+    const standing = body.standingOrders.find((row: { commodity: string; side: string }) => row.commodity === "water_ice" && row.side === "buy");
+    expect(standing.bodyId).toBe("earth");
+    expect(standing.targetTons).toBeGreaterThan(0);
+    expect(standing.limitPrice).toBeGreaterThan(0);
+    expect(standing.batchTons).toBeGreaterThan(0);
+    expect(standing.fillableNow).toBe(false);
+    expect(standing.reason).toMatch(/no counterparty asks/);
+    expect(standing).not.toHaveProperty("body_id");
+    expect(standing).not.toHaveProperty("target_tons");
+
+    const site = body.sites.find((row: { bodyId: string }) => row.bodyId === "earth");
+    for (const commodity of ["water_ice", "metal_ore", "rare_minerals", "propellant", "refined_metals", "life_support", "machinery_parts", "electronics"]) {
+      expect(site.inventory[commodity]).toEqual(expect.any(Number));
+      for (const container of site.containers) expect(container.inventory[commodity]).toEqual(expect.any(Number));
+    }
+    for (const commodity of Object.keys(site.inventory)) {
+      const sum = site.containers.reduce((total: number, container: { inventory: Record<string, number> }) => total + container.inventory[commodity], 0);
+      expect(sum).toBeCloseTo(site.inventory[commodity], 4);
+    }
+    const listed = site.ships.find((ship: { forSale: { askPrice: number } | null }) => ship.forSale != null);
+    expect(listed.forSale.askPrice).toBeGreaterThan(0);
+    expect(listed.dryMassTons).toBeGreaterThan(0);
+    expect(listed.fuelCapacity).toBe(listed.tankCapacity);
+    expect(listed.ispS).toBeGreaterThan(0);
+
+    const ships = await ctx.app.inject({ method: "GET", url: "/api/ships" });
+    const hull = ships.json().ships.find((ship: { id: string }) => ship.id === listed.id);
+    expect(hull.dryMassTons).toBe(listed.dryMassTons);
+    expect(hull.cargoCapacity).toBeGreaterThan(0);
+    expect(badKeys(ships.json())).toEqual([]);
+
+    const snapshot = await ctx.app.inject({ method: "GET", url: "/api/world/snapshot" });
+    expect(snapshot.json().events[0]).toHaveProperty("simTime");
+    expect(snapshot.json().events[0]).not.toHaveProperty("sim_time");
+    expect(snapshot.json().events[0]).not.toHaveProperty("t");
+    expect(badKeys(snapshot.json())).toEqual([]);
+
+    const unlisted = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/unlist",
+      headers: auth(token),
+      payload: { assetType: "ship", assetId: listed.id },
+    });
+    expect(unlisted.statusCode, unlisted.body).toBe(200);
+    const again = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) });
+    const shipAfter = again.json().sites.flatMap((row: { ships: Array<{ id: string; forSale: unknown }> }) => row.ships).find((ship: { id: string }) => ship.id === listed.id);
+    expect(shipAfter.forSale).toBeNull();
+  });
+
+  it("dedupes a trade, reserves credits, and treats since as an exclusive filtered cursor", async () => {
+    const ctx = await boot();
+    const alpha = await register(ctx, "Once Only Books");
+    const beta = await register(ctx, "Gap Reader");
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const ask = market.json().space.asks[0];
+    const prop = market.json().commodities.propellant.asks[0];
+    const leased = await ctx.app.inject({
+      method: "POST",
+      url: "/api/leases",
+      headers: auth(alpha.token),
+      payload: { warehouseId: ask.warehouseId, tons: 40 },
+    });
+    expect(leased.statusCode, leased.body).toBe(200);
+    const before = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(alpha.token) })).json().corp.credits as number;
+    const buy = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(alpha.token),
+      payload: { bodyId: "earth", commodity: "propellant", side: "buy", quantity: 12, price: prop.price },
+    });
+    expect(buy.statusCode, buy.body).toBe(200);
+    expect(buy.json().feeRate).toBe(0.01);
+    expect(buy.json().buyerPaid).toBeCloseTo(buy.json().notional + buy.json().fee, 4);
+    const afterBrief = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(alpha.token) })).json();
+    expect(before - afterBrief.corp.credits).toBeCloseTo(buy.json().buyerPaid, 4);
+
+    const feed = await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(alpha.token) });
+    const trades = feed.json().events.filter((event: { type: string }) => event.type === "trade");
+    expect(trades).toHaveLength(1);
+    expect(trades[0].payload.buyerPaid).toBeCloseTo(buy.json().buyerPaid, 4);
+    expect(trades[0].payload.sellerReceived).toBeCloseTo(buy.json().notional, 4);
+    expect(trades[0].simTime).toEqual(expect.any(Number));
+    expect(trades[0]).not.toHaveProperty("t");
+    const ids = feed.json().events.map((event: { id: number }) => event.id);
+    expect(ids).toEqual([...ids].sort((a: number, b: number) => a - b));
+    const cursor = trades[0].id as number;
+    const next = await ctx.app.inject({ method: "GET", url: `/api/me/events?since=${cursor}`, headers: auth(alpha.token) });
+    expect(next.json().events.some((event: { id: number }) => event.id <= cursor)).toBe(false);
+
+    const quiet = await ctx.app.inject({
+      method: "POST",
+      url: "/api/messages",
+      headers: auth(alpha.token),
+      payload: { toCorpId: beta.id, text: "private note" },
+    });
+    expect(quiet.statusCode, quiet.body).toBe(200);
+    const betaFeed = await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(beta.token) });
+    const betaIds = betaFeed.json().events.map((event: { id: number }) => event.id) as number[];
+    expect(betaIds.some((id, index) => index > 0 && id - betaIds[index - 1]! > 1) || betaFeed.json().events.some((event: { type: string }) => event.type === "message")).toBe(true);
+    expect(betaFeed.json().events.filter((event: { type: string }) => event.type === "trade")).toHaveLength(1);
+
+    const resting = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(alpha.token),
+      payload: { bodyId: "earth", commodity: "propellant", side: "buy", quantity: 10, price: 1 },
+    });
+    expect(resting.statusCode, resting.body).toBe(200);
+    expect(resting.json().filled).toBe(0);
+    const reserved = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(alpha.token) })).json();
+    const line = reserved.corp.creditReservations.find((row: { id: string }) => row.id === resting.json().id);
+    expect(line.amount).toBeCloseTo(10 * 1 * 1.01, 4);
+    const sum = reserved.corp.creditReservations.reduce((total: number, row: { amount: number }) => total + row.amount, 0);
+    expect(sum).toBeCloseTo(reserved.corp.reservedCredits, 4);
+
+    const sell = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(alpha.token),
+      payload: { bodyId: "earth", commodity: "propellant", side: "sell", quantity: 4, price: 10000 },
+    });
+    expect(sell.statusCode, sell.body).toBe(200);
+    const goods = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(alpha.token) })).json();
+    const held = goods.corp.goodsReservations.find((row: { id: string }) => row.id === sell.json().id);
+    expect(held.tons).toBeCloseTo(4, 4);
+    expect(held.commodity).toBe("propellant");
+  });
+
+  it("buys with a credit offer, expires the escrow, cancels construction, and quotes a dry run", async () => {
+    const ctx = await boot();
+    const alpha = await register(ctx, "Credit Bidder");
+    const beta = await register(ctx, "Goods Seller");
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const ask = market.json().space.asks[0];
+    const prop = market.json().commodities.propellant.asks[0];
+    const ship = market.json().assets.find((asset: { assetType: string }) => asset.assetType === "ship");
+    for (const token of [alpha.token, beta.token]) {
+      const lease = await ctx.app.inject({
+        method: "POST",
+        url: "/api/leases",
+        headers: auth(token),
+        payload: { warehouseId: ask.warehouseId, tons: 40 },
+      });
+      expect(lease.statusCode, lease.body).toBe(200);
+    }
+    const stocked = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(beta.token),
+      payload: { bodyId: "earth", commodity: "propellant", side: "buy", quantity: 12, price: prop.price },
+    });
+    expect(stocked.statusCode, stocked.body).toBe(200);
+    const alphaCredits = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(alpha.token) })).json().corp.credits as number;
+    const betaCredits = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(beta.token) })).json().corp.credits as number;
+    const offer = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(alpha.token),
+      payload: {
+        toCorpId: beta.id,
+        bodyId: "earth",
+        creditsOffered: 2000,
+        goodsRequested: [{ commodity: "propellant", tons: 4 }],
+      },
+    });
+    expect(offer.statusCode, offer.body).toBe(200);
+    expect(offer.json().reservedCredits).toBe(2000);
+    expect(offer.json().reservedGoods).toEqual([]);
+    expect(offer.json().goodsRequested).toEqual([{ commodity: "propellant", tons: 4 }]);
+    expect(offer.json().expiresAt).toBeGreaterThan(ctx.sim.simTime + 4 * 86400);
+    const reservedNow = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(alpha.token) })).json();
+    expect(reservedNow.corp.reservedCredits).toBeCloseTo(2000, 4);
+    const accept = await ctx.app.inject({
+      method: "POST",
+      url: `/api/offers/${offer.json().id}/accept`,
+      headers: { ...auth(beta.token), "content-type": "application/json" },
+      payload: "",
+    });
+    expect(accept.statusCode, accept.body).toBe(200);
+    const alphaAfter = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(alpha.token) })).json();
+    const betaAfter = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(beta.token) })).json();
+    expect(alphaAfter.sites.find((site: { bodyId: string }) => site.bodyId === "earth").inventory.propellant).toBeCloseTo(4, 4);
+    expect(betaAfter.sites.find((site: { bodyId: string }) => site.bodyId === "earth").inventory.propellant).toBeCloseTo(8, 4);
+    expect(alphaCredits - alphaAfter.corp.credits).toBeCloseTo(2000, 4);
+    expect(betaAfter.corp.credits - betaCredits).toBeCloseTo(2000, 4);
+    const alphaDeals = (await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(alpha.token) })).json().events.filter(
+      (event: { type: string }) => event.type === "deal",
+    );
+    expect(alphaDeals).toHaveLength(1);
+    expect(alphaDeals[0].payload.creditsFromPaid).toBe(2000);
+    expect(alphaDeals[0].payload.creditsToPaid).toBe(0);
+
+    const expiring = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(alpha.token),
+      payload: {
+        toCorpId: beta.id,
+        bodyId: "earth",
+        creditsOffered: 500,
+        goodsRequested: [{ commodity: "propellant", tons: 1 }],
+        expiresAt: ctx.sim.simTime + 30,
+      },
+    });
+    expect(expiring.statusCode, expiring.body).toBe(200);
+    expect((await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(alpha.token) })).json().corp.reservedCredits).toBeCloseTo(500, 4);
+    ctx.sim.advance(31);
+    const released = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(alpha.token) });
+    expect(released.json().corp.reservedCredits).toBeCloseTo(0, 4);
+    expect(released.json().offers.outgoing).toEqual([]);
+    const expired = (await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(alpha.token) })).json().events.filter(
+      (event: { type: string }) => event.type === "offer_expired",
+    );
+    expect(expired).toHaveLength(1);
+
+    const board = await ctx.app.inject({ method: "GET", url: "/api/leaderboard" });
+    const terra = board.json().find((entry: { name: string }) => entry.name === "Terra Directorate") as { id: string };
+    const terraToken = (await ctx.app.inject({ method: "GET", url: `/api/corporations/${terra.id}/token` })).json().token as string;
+    const terraBefore = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(terraToken) })).json();
+    const metalsBefore = terraBefore.sites.find((site: { bodyId: string }) => site.bodyId === "earth").inventory.refined_metals as number;
+    const creditsBefore = terraBefore.corp.credits as number;
+    const job = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(terraToken),
+      payload: { bodyId: "earth", recipe: "warehouse_small" },
+    });
+    expect(job.statusCode, job.body).toBe(200);
+    const mid = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(terraToken) })).json();
+    expect(mid.corp.credits).toBeCloseTo(creditsBefore - 6000, 4);
+    expect(mid.sites.find((site: { bodyId: string }) => site.bodyId === "earth").inventory.refined_metals).toBeCloseTo(metalsBefore - 12, 4);
+    const cancelled = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/construction/${job.json().id}`,
+      headers: auth(terraToken),
+    });
+    expect(cancelled.statusCode, cancelled.body).toBe(200);
+    expect(cancelled.json().refundedCredits).toBe(6000);
+    expect(cancelled.json().materials.refined_metals).toBe(12);
+    const restored = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(terraToken) })).json();
+    expect(restored.corp.credits).toBeCloseTo(creditsBefore, 4);
+    expect(restored.sites.find((site: { bodyId: string }) => site.bodyId === "earth").inventory.refined_metals).toBeCloseTo(metalsBefore, 4);
+    expect(restored.constructions).toEqual([]);
+
+    const bought = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/buy",
+      headers: auth(alpha.token),
+      payload: { assetType: "ship", assetId: ship.assetId },
+    });
+    expect(bought.statusCode, bought.body).toBe(200);
+    expect(bought.json().fee).toBeCloseTo(bought.json().price * 0.01, 4);
+    expect(bought.json().buyerPaid).toBeCloseTo(bought.json().price + bought.json().fee, 4);
+    expect(bought.json().conveyed.tankTons).toBeGreaterThan(0);
+    expect(bought.json().conveyed.cargo).toHaveProperty("propellant");
+    const saleEvents = (await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(alpha.token) })).json().events.filter(
+      (event: { type: string }) => event.type === "asset_sale",
+    );
+    expect(saleEvents).toHaveLength(1);
+    expect(saleEvents[0].payload.conveyed.tankTons).toBe(bought.json().conveyed.tankTons);
+    expect(saleEvents[0].message).toMatch(/propellant/);
+
+    const tankBefore = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(alpha.token) })).json().sites
+      .flatMap((site: { ships: Array<{ id: string; tankTons: number }> }) => site.ships)
+      .find((row: { id: string }) => row.id === ship.assetId).tankTons as number;
+    const quote = await ctx.app.inject({
+      method: "GET",
+      url: `/api/ships/${ship.assetId}/quote?to=moon&preference=min_delta_v`,
+      headers: auth(alpha.token),
+    });
+    expect(quote.statusCode, quote.body).toBe(200);
+    expect(quote.json().dryRun).toBe(true);
+    expect(quote.json().selected.propellantBurn).toBeGreaterThan(0);
+    expect(quote.json().selected.departAt).toBeLessThan(quote.json().selected.arriveAt);
+    expect(quote.json().fuelCapacity).toBe(quote.json().tankCapacity);
+    expect(quote.json().cargoCapacity).toBeGreaterThan(0);
+    const tankAfter = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(alpha.token) })).json().sites
+      .flatMap((site: { ships: Array<{ id: string; tankTons: number; state: string }> }) => site.ships)
+      .find((row: { id: string }) => row.id === ship.assetId);
+    expect(tankAfter.tankTons).toBeCloseTo(tankBefore, 4);
+    expect(tankAfter.state).toBe("orbiting");
+    const dryLaunch = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${ship.assetId}/launch`,
+      headers: auth(alpha.token),
+      payload: { toBodyId: "moon", preference: "min_delta_v", dryRun: true },
+    });
+    expect(dryLaunch.statusCode, dryLaunch.body).toBe(200);
+    expect(dryLaunch.json().dryRun).toBe(true);
+    expect(dryLaunch.json().selected.propellantBurn).toBeCloseTo(quote.json().selected.propellantBurn, 4);
+    const launch = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${ship.assetId}/launch`,
+      headers: auth(alpha.token),
+      payload: { toBodyId: "moon", preference: "min_delta_v" },
+    });
+    expect(launch.statusCode, launch.body).toBe(200);
+    expect(launch.json().propellantBurn).toBeCloseTo(quote.json().selected.propellantBurn, 4);
+    expect(launch.json().dryRun).toBe(false);
+  });
+
+  it("clamps a load to what fits and accepts an empty JSON cancel", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Clamp Line");
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const ask = market.json().space.asks[0];
+    const ship = market.json().assets.find((asset: { assetType: string; kind: string }) => asset.assetType === "ship" && asset.kind === "hauler");
+    const bought = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/buy",
+      headers: auth(corp.token),
+      payload: { assetType: "ship", assetId: ship.assetId },
+    });
+    expect(bought.statusCode, bought.body).toBe(200);
+    const leased = await ctx.app.inject({
+      method: "POST",
+      url: "/api/leases",
+      headers: auth(corp.token),
+      payload: { warehouseId: ask.warehouseId, tons: 100 },
+    });
+    expect(leased.statusCode, leased.body).toBe(200);
+    const dumped = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${ship.assetId}/unload`,
+      headers: auth(corp.token),
+      payload: { commodity: "propellant", tons: 25 },
+    });
+    expect(dumped.statusCode, dumped.body).toBe(200);
+    expect(dumped.json().unloaded).toBeCloseTo(25, 4);
+    expect(dumped.json().clamped).toBe(false);
+    const loaded = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${ship.assetId}/load`,
+      headers: auth(corp.token),
+      payload: { commodity: "propellant", tons: 80 },
+    });
+    expect(loaded.statusCode, loaded.body).toBe(200);
+    expect(loaded.json().loaded).toBeCloseTo(25, 4);
+    expect(loaded.json().requested).toBe(80);
+    expect(loaded.json().clamped).toBe(true);
+    expect(loaded.json().fuelCapacity).toBe(loaded.json().tankCapacity);
+
+    const offer = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(corp.token),
+      payload: { toCorpId: (await register(ctx, "Empty Body Books")).id, bodyId: "earth", creditsOffered: 100 },
+    });
+    expect(offer.statusCode, offer.body).toBe(200);
+    const cancel = await ctx.app.inject({
+      method: "POST",
+      url: `/api/offers/${offer.json().id}/cancel`,
+      headers: { ...auth(corp.token), "content-type": "application/json" },
+      payload: "",
+    });
+    expect(cancel.statusCode, cancel.body).toBe(200);
+    expect((await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) })).json().corp.reservedCredits).toBeCloseTo(0, 4);
+  });
 });
+
+const COMMODITY_KEYS = new Set([
+  "water_ice",
+  "metal_ore",
+  "rare_minerals",
+  "propellant",
+  "refined_metals",
+  "life_support",
+  "machinery_parts",
+  "electronics",
+]);
+
+function badKeys(value: unknown, path = "$"): string[] {
+  if (Array.isArray(value)) return value.flatMap((item, index) => badKeys(item, `${path}[${index}]`));
+  if (value && typeof value === "object") {
+    return Object.entries(value as Record<string, unknown>).flatMap(([key, child]) => {
+      const here = `${path}.${key}`;
+      const bad = key.includes("_") && !COMMODITY_KEYS.has(key) ? [here] : [];
+      return [...bad, ...badKeys(child, here)];
+    });
+  }
+  return [];
+}

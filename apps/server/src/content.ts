@@ -15,6 +15,16 @@ export const FEE = 0.01;
 export const STARTING_CREDITS = 100_000;
 export const GRACE_S = 5 * 86400;
 export const DEFAULT_SPEED = 60;
+/** Open offers expire this many sim-seconds after they are sent, unless the sender sets expiresAt. */
+export const DEFAULT_OFFER_TTL_S = 5 * 86400;
+/** Upper bound on an offer's lifetime, measured from the sim time it is sent. */
+export const MAX_OFFER_TTL_S = 60 * 86400;
+/** Facility condition never falls below this. Output scales with condition. */
+export const CONDITION_FLOOR = 0.25;
+/** Condition lost per game-day when life-support fulfillment is 0. Scaled by (1 - fulfillment). */
+export const CONDITION_DROP_PER_DAY = 0.15;
+/** Condition recovered per game-day once the life-support draw is met. */
+export const CONDITION_RECOVER_PER_DAY = 0.2;
 
 /** Tonnes of life support one person consumes per game-day. */
 export const LIFE_PER_PERSON_DAY = 0.002;
@@ -132,4 +142,86 @@ export function isCommodity(value: string): value is Commodity {
 
 export function depositOf(bodyId: string, commodity: Commodity): number {
   return DEPOSITS[bodyId]?.[commodity] ?? 0;
+}
+
+const TANKER_NOTE =
+  "A tanker is mostly a propellant tank. fuelCapacity and tankCapacity are that tank. cargoCapacity is the dry hold, which is much smaller. Propellant loaded onto a ship goes into the tank. Every other commodity goes into the hold.";
+
+const SHIP_NOTE =
+  "fuelCapacity and tankCapacity are the propellant tank. cargoCapacity is the dry hold. Propellant loaded onto a ship goes into the tank. Every other commodity goes into the hold.";
+
+/** Rules an agent needs, served from GET /api/world/recipes. Numbers match the sim. */
+export function worldRules(): Record<string, unknown> {
+  const shipClasses: Record<string, unknown> = {};
+  for (const [id, spec] of Object.entries(SHIP_CLASSES)) {
+    shipClasses[id] = {
+      dryMassTons: spec.dry,
+      ispS: spec.isp,
+      tankCapacity: spec.tank,
+      fuelCapacity: spec.tank,
+      cargoCapacity: spec.cargo,
+      crew: spec.crew,
+      note: id === "tanker" ? TANKER_NOTE : SHIP_NOTE,
+    };
+  }
+
+  const production: unknown[] = [];
+  for (const [facilityKind, output] of Object.entries(MINE_OUTPUT)) {
+    production.push({
+      facilityKind,
+      output,
+      inputsPerTonneOutput: {},
+      outputTonnesPerDayAtCondition1: "capacity * deposit richness",
+      workers: WORKERS[facilityKind] ?? 0,
+      machineryPartsTonnesPerDay: PARTS_PER_FACILITY_DAY,
+    });
+  }
+  for (const [facilityKind, recipe] of Object.entries(TRANSFORMS)) {
+    production.push({
+      facilityKind,
+      output: recipe.out,
+      inputsPerTonneOutput: recipe.inputs,
+      outputTonnesPerDayAtCondition1: "capacity",
+      workers: WORKERS[facilityKind] ?? 0,
+      machineryPartsTonnesPerDay: PARTS_PER_FACILITY_DAY,
+    });
+  }
+  production.push({
+    facilityKind: "shipyard",
+    output: null,
+    inputsPerTonneOutput: {},
+    outputTonnesPerDayAtCondition1: "none. A shipyard is required to build a ship. It does not produce a commodity.",
+    workers: WORKERS.shipyard ?? 0,
+    machineryPartsTonnesPerDay: PARTS_PER_FACILITY_DAY,
+  });
+
+  return {
+    commodities: [...COMMODITIES],
+    exchangeFee: FEE,
+    exchangeFeeNote:
+      "On a commodity trade the buyer pays the notional plus this fraction of the notional. The fee is destroyed. The resting order sets the price. Buying a listed ship, facility, or warehouse uses the same fraction on the ask price, paid by the buyer on top of the price.",
+    population: {
+      lifeSupportTonnesPerPersonPerDay: LIFE_PER_PERSON_DAY,
+      electronicsTonnesPerPersonPerDay: ELEC_PER_PERSON_DAY,
+      workersByFacility: WORKERS,
+      crewByShipClass: Object.fromEntries(Object.entries(SHIP_CLASSES).map(([id, spec]) => [id, spec.crew])),
+      note: "Population is the sum of facility workforces and ship crews. It is not a stock you buy. People consume life_support and electronics from containers at the body where they are. Ships in transit consume from their own hold. Unmet demand does not delete people.",
+    },
+    upkeep: {
+      machineryPartsTonnesPerFacilityPerDay: PARTS_PER_FACILITY_DAY,
+      machineryPartsTonnesPerShipPerDay: PARTS_PER_SHIP_DAY,
+      note: "Drawn from containers at the body's storage (in-transit ships: from the hold). A shortfall does not, by itself, change condition.",
+    },
+    condition: {
+      floor: CONDITION_FLOOR,
+      dropPerDayAtZeroLifeSupport: CONDITION_DROP_PER_DAY,
+      recoveryPerDay: CONDITION_RECOVER_PER_DAY,
+      note: "Facility output scales with condition. When life-support fulfillment this step is below 1, condition falls by dropPerDayAtZeroLifeSupport * days * (1 - fulfillment), and not below floor. When the life-support draw is met, condition recovers by recoveryPerDay * days, up to 1. Electronics and machinery-parts shortages do not move condition.",
+    },
+    depositsNote:
+      "Deposits do not deplete. Mine output in tonnes per day is capacity * richness * condition. Richness 0, or a missing deposit, means that mine cannot be built on that body. GET /api/world/bodies lists richness and depositsDeplete: false.",
+    shipClasses,
+    production,
+    build: Object.entries(BUILD).map(([id, recipe]) => ({ id, ...recipe })),
+  };
 }

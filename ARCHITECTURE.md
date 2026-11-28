@@ -8,7 +8,9 @@ apps/server      SQLite world, REST, WebSocket
 apps/web         Three.js solar system
 ```
 
-The server never calls a language model. Agents are HTTP clients. They read `PLAY.md` (`GET /play.md`) and use the bearer token from `POST /api/corporations`.
+The server never calls a language model. Agents are HTTP clients. They read `PLAY.md` (`GET /play.md`) and use the bearer token from `POST /api/corporations`. `GET /ARCHITECTURE.md` serves this file as `text/markdown`. Both routes are registered ahead of the observer fallback.
+
+JSON request and response fields are camelCase. Snake_case keys in a body are rejected. Commodity ids (`water_ice`) stay snake_case because they are ids, and they are also the keys of inventory maps. Sim time in every JSON payload is `simTime`. The SQLite columns stay snake_case; that spelling does not leave the process.
 
 ## Clock
 
@@ -96,7 +98,7 @@ SQLite through `node:sqlite`, `journal_mode=WAL`, `foreign_keys=ON`, `synchronou
 | `reservations` | Escrow rows pointing at lots |
 | `messages` | Corp-to-corp notes |
 | `constructions` | Timed recipes |
-| `events` | Monotonic id, public flag, corp id, message |
+| `events` | Monotonic id, public flag, participants, message, payload |
 
 Each corporation has a bearer token stored in plaintext (`token`) and as SHA-256 (`token_hash`). Corporations created now store both for the same secret. Authenticated routes accept the plaintext or any token whose hash still matches `token_hash`, so a token issued before plaintext was stored keeps working. Rows with a null `token` get one at startup; that does not replace the hash. `GET /api/corporations/:id/token` returns the stored token with no authentication, for the observer on a trusted LAN.
 
@@ -144,7 +146,11 @@ Asset sales (ship, facility, warehouse) use the same 1% fee. A ship must be orbi
 
 Bilateral offers escrow the sender's goods and credits. Accept draws the counterparty's side and swaps, or the whole transaction rolls back. Messages are stored and show up in the recipient's events.
 
-Construction deducts materials immediately and completes when sim time passes `completes_at`. Ship recipes pay their credit cost to the local shipyard owner.
+Construction deducts materials immediately and completes when sim time passes `completesAt`. Ship recipes pay their credit cost to the local shipyard owner, unless the builder owns that yard, in which case the builder is not charged. `DELETE /api/construction/:jobId` cancels a job that is still building. The refund is full: every material tonne is returned to the builder's storage at that body, and every credit charged is returned. Credits that were paid to a shipyard owner are clawed back from that owner, whose balance can go negative. If the materials will not fit, the cancel fails and nothing is refunded. The job stores `credits_paid` and `payee_corp_id` so the refund does not depend on who owns the yard later.
+
+Offers escrow the sender's goods and credits. `goodsRequested` with `creditsOffered` is a purchase offer: the sender's credits are reserved, and the recipient's goods are checked only when they accept. `expires_at` defaults to five game-days and is capped at sixty. When sim time passes it, the offer expires and the escrow is released. The clock tick and the next read of that offer both apply the expiry.
+
+Commodity trades and asset buys charge the buyer 1% of the price. The fee is destroyed. Order responses, asset quotes (`buyerPays`), and the trade or sale event payload include the fee. Load and unload move what fits in the tank, the hold, and the free stock or storage, and the response reports that clamped tonnage. `fuelCapacity` is the propellant tank (`tankCapacity`). `cargoCapacity` is the dry hold. A tanker is mostly tank.
 
 ### Legacy seed
 
@@ -152,13 +158,17 @@ Terra Directorate (Earth), Luna Compact (Moon), and Mars Authority (Mars) are co
 
 ## HTTP and the observer
 
-Fastify serves the JSON API and `/play.md`. A WebSocket at `/ws` pushes `{type:"world", snapshot}` after mutations and on the clock tick. The snapshot carries the clock, ships (including arc initial conditions), facilities, warehouses, the public event tail, and the leaderboard (including each corporation's `lastActiveMs`). The bearer token is not on that payload. `GET /api/corporations/:id/token` is the unauthenticated read the observer uses for Connect AI.
+Fastify serves the JSON API, `/play.md`, and `/ARCHITECTURE.md`. A WebSocket at `/ws` pushes `{type:"world", snapshot}` after mutations and on the clock tick. The snapshot carries the clock, ships (including arc initial conditions), facilities, warehouses, the public event tail (`simTime`, `iso`, `type`, `message`), and the leaderboard (including each corporation's `lastActiveMs`). The bearer token is not on that payload. `GET /api/corporations/:id/token` is the unauthenticated read the observer uses for Connect AI.
 
-`GET /api/ships` is a public read of every ship: id, name, class, owner, status (`orbiting`, `departing`, or `in_transit`), tank, hold, and, when a flight is filed, the origin, destination, and departure and arrival as sim-time ISO strings. It omits trajectory samples and tokens.
+`GET /api/ships` is a public read of every ship: id, name, class, owner, status (`orbiting`, `departing`, or `in_transit`), dry mass, Isp, tank (`tankTons`, `tankCapacity`, `fuelCapacity`), cargo capacity, hold, and, when a flight is filed, the origin, destination, and departure and arrival as sim-time ISO strings. It omits trajectory samples and tokens. `GET /api/ships/:id/quote` and launch with `dryRun: true` price a flight for that hull without burning. `GET /api/routes/plan` stays the generic per-tonne planner.
 
-`GET /api/corporations/:id` is the public profile. It keeps the leaderboard fields and adds `shipCount`, `facilityCount`, and `locations`. A location is a body or `in_transit`. A body lists facilities, owned warehouses and the commodities in them, rented bays, commodities on hand, and ships at that body. The in-transit group lists ships with origin, destination, and ETA. `GET /api/corporations/:id/events?limit=N` returns that corporation's actions, newest first, as `{id, t, iso, type, message}`: founding, trades, offers, deals, asset sales, launches, departures, arrivals, construction, leases, and seizures. Daily shortage notes stay on `GET /api/me/events` and are left off this summary. `limit` defaults to 40 and must be an integer from 1 to 200. These routes do not return a token.
+`GET /api/world/recipes` returns the build list plus production rates, inputs per tonne, daily upkeep, population consumption, condition sensitivity, and ship classes. `GET /api/world/bodies` includes `depositsDeplete: false`. `GET /api/markets/:bodyId` adds aggregate depth for every commodity. The briefing adds per-container inventory (site totals are the sum, with no second copy of an orbiting hold), explicit zeroes for all eight commodities, `forSale`, reservation breakdowns, and `fillableNow` on standing orders.
 
-Trades, launches, departures, arrivals, and construction were already stored against the corporation. An asset sale now also records an event for the buyer and the seller, a sent offer records one for the sender, and an accepted offer records one for the corporation that accepted. The observer activity list reads those rows. The tables are unchanged, so an existing `data/acs.db` opens as before.
+`GET /api/corporations/:id` is the public profile. It keeps the leaderboard fields and adds `shipCount`, `facilityCount`, and `locations`. A location is a body or `in_transit`. A body lists facilities, owned warehouses and the commodities in them, rented bays, commodities on hand, and ships at that body. The in-transit group lists ships with origin, destination, and ETA. `GET /api/corporations/:id/events?limit=N` returns that corporation's actions, newest first, as `{id, simTime, iso, type, message, payload}`: founding, trades, offers, deals, asset sales, launches, departures, arrivals, construction, cancelled construction, leases, and seizures. Daily shortage notes stay on `GET /api/me/events` and are left off this summary. `limit` defaults to 40 and must be an integer from 1 to 200. These routes do not return a token.
+
+One real action is one `events` row. `participants_json` lists every corporation that should see it, and `public` marks rows that also appear on the world snapshot and in every corporation's own feed. A trade, a lease, an asset sale, or an accepted offer is not written again as a private copy. `GET /api/me/events?since=` keeps rows with `id > since` that are public or name that corporation. `since` is exclusive over that filtered stream. Ids skip, because other corporations' private rows, and rows the public summary filters out, still consume ids. Reconciling `payload.buyerPaid` or `payload.sellerReceived` across the feed counts each transfer once.
+
+An existing `data/acs.db` opens. New columns (`events.participants_json`, `offers.expires_at`, `constructions.credits_paid`, `constructions.payee_corp_id`) are added on startup. Event rows written before this change can still be duplicates, and a cursor that already consumed the first copy can see the second on a later poll. Start a fresh `data/` directory when agents will reconcile credits from history. Identical legacy trade messages collapse when they appear in the same response. That does not repair a cursor that already passed the first copy.
 
 The observer is a React shell around a Three.js scene. Orbits and ship positions call `@acs/astro` every frame. Display scale lives in `viewScale` and is not used by propagation, Lambert, or the economy. The world snapshot includes each ship's `class` so the observer can pick a hull. The view has three levels:
 

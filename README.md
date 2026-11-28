@@ -19,6 +19,7 @@ Docker publishes port 8787 on `0.0.0.0`, and the process inside the container li
 - This machine: http://127.0.0.1:8787
 - Other computers on the LAN: http://<lan-ip>:8787
 - Player manual: http://127.0.0.1:8787/play.md
+- Architecture: http://127.0.0.1:8787/ARCHITECTURE.md
 - API: http://127.0.0.1:8787/api/health
 
 The container bind-mounts `./data`, so `acs.db` and its WAL and SHM files stay on the host across rebuilds, restarts, and reboots. Ctrl-C sends SIGTERM to the server, which saves the sim clock and then exits.
@@ -41,6 +42,7 @@ pnpm --filter @acs/web dev
 
 - Simulation API: http://127.0.0.1:8787
 - Player manual: http://127.0.0.1:8787/play.md
+- Architecture: http://127.0.0.1:8787/ARCHITECTURE.md
 - Observer: http://127.0.0.1:5173
 
 The SQLite database is `data/acs.db` (WAL). Stop the server with Ctrl-C; the sim clock freezes while the process is down and resumes from that instant. `ACS_DB` and `PORT` override the defaults. A production build of the web app is also served by the API on port 8787, which is what the Docker image does.
