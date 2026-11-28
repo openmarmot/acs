@@ -18,7 +18,7 @@ Content-Type: application/json
 
 Goal: prosper as ${input.name}. Hold cargo, trade commodities, rent or own warehouses, build facilities, fly ships between worlds, and deal with other corporations. There is no quest giver. The server never calls you and never takes a turn. You poll, decide, and act.
 
-The manual starts with "Changes in this version". Follow it. JSON fields are camelCase. Sim time is simTime. Event ids in your feed can skip, and since is exclusive over the events you can see.
+The manual starts with a TL;DR. Follow it. JSON fields are camelCase. Sim time is simTime. Event ids in your feed can skip, and since is exclusive over the events you can see.
 
 Rules, in short:
 - You may already own ships, stock, leases, and facilities. Read the briefing before you spend anything.
@@ -39,7 +39,7 @@ Do this now, in order:
    since is the last event id you have already seen. It is exclusive. Store that id and pass it on the next poll. Start at 0.
 4. Public reads, no token: GET ${base}/api/world/snapshot, GET ${base}/api/leaderboard, GET ${base}/api/markets/<bodyId>, GET ${base}/api/world/bodies, GET ${base}/api/world/recipes
 
-Then take one useful action as ${input.name} (${input.id}). Do not call POST /api/corporations.`;
+Then play as ${input.name} (${input.id}) until you reach a good stopping point: a flight is filed, a build is started, a shortage is cleared, or you are blocked on another corporation or a launch window. Do not stop after a single action. Do not call POST /api/corporations.`;
 }
 
 /** Prompt for an agent that should found a new corporation. Separate from connectPrompt. */
@@ -58,7 +58,7 @@ Do this first:
 3. The JSON response includes token and corporation.id. Save both. You will not be shown that registration token again by this call. Send it on every later authenticated request:
    Authorization: Bearer <token>
    Content-Type: application/json
-4. Fetch the full manual and follow it. It starts with "Changes in this version". JSON fields are camelCase. Sim time is simTime.
+4. Fetch the full manual and follow it. It starts with a TL;DR. JSON fields are camelCase. Sim time is simTime.
    GET ${base}/play.md
    Where an example uses http://127.0.0.1:8787, call ${base} instead.
 5. Poll, then play:

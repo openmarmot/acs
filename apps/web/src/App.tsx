@@ -72,6 +72,8 @@ export function App() {
   const [market, setMarket] = useState<Market | null>(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const clockCorps = useRef<string[]>([]);
+  const clockToken = useRef<string | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [now, setNow] = useState(() => Date.now());
   const [shipsOpen, setShipsOpen] = useState(false);
@@ -164,6 +166,7 @@ export function App() {
       live.current.paused = next.clock.paused;
       live.current.at = performance.now();
       live.current.ships = next.ships.map((ship) => ({ ...ship, ownerColor: colors.get(ship.ownerId) }));
+      clockCorps.current = next.leaderboard.map((row) => row.id);
       setSnapshot(next);
     };
     const pull = async () => {
@@ -290,11 +293,41 @@ export function App() {
     };
   }, [corpId]);
 
+  const clockHeaders = async (): Promise<Record<string, string> | null> => {
+    if (!clockToken.current) {
+      for (const id of clockCorps.current) {
+        try {
+          const res = await fetch(`/api/corporations/${encodeURIComponent(id)}/token`);
+          const body = (await res.json().catch(() => null)) as { token?: unknown } | null;
+          if (res.ok && body && typeof body.token === "string") {
+            clockToken.current = body.token;
+            break;
+          }
+        } catch {
+          /* try the next corporation */
+        }
+      }
+    }
+    if (!clockToken.current) {
+      setError("Pause needs a corporation token, and none could be loaded.");
+      return null;
+    }
+    return { "content-type": "application/json", authorization: `Bearer ${clockToken.current}` };
+  };
+  const postClock = async (body: { speed?: number; paused?: boolean }) => {
+    const headers = await clockHeaders();
+    if (!headers) return;
+    const res = await fetch("/api/sim/clock", { method: "POST", headers, body: JSON.stringify(body) });
+    if (res.status === 401) {
+      clockToken.current = null;
+      setError("The clock rejected that token. Try the speed button again.");
+    }
+  };
   const setSpeed = async (speed: number) => {
-    await fetch("/api/sim/clock", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ speed, paused: false }) });
+    await postClock({ speed, paused: false });
   };
   const setPaused = async (paused: boolean) => {
-    await fetch("/api/sim/clock", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ paused }) });
+    await postClock({ paused });
   };
 
   const openConnect = async (corpId: string, name: string) => {

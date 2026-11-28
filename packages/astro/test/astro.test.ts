@@ -8,6 +8,7 @@ import {
   planRoutes,
   propagate,
   propellantForDeltaV,
+  propellantForLoadedTank,
   relativeState,
 } from "../src/index.js";
 
@@ -89,6 +90,38 @@ describe("lambert", () => {
     expect(sol).not.toBeNull();
     expect(sol!.v1.y).toBeCloseTo(speed, 0);
     expect(Math.abs(sol!.v1.x)).toBeLessThan(0.2);
+  });
+});
+
+describe("propellantForLoadedTank", () => {
+  it("treats leftover tank propellant as payload", () => {
+    const dry = 40;
+    const dv = 4.2;
+    const isp = 900;
+    const ve = isp * 9.80665e-3;
+    const exact = propellantForDeltaV(dry, dv, isp);
+    const loaded = propellantForLoadedTank(dry, exact.propellantTons, dv, isp);
+    expect(loaded.feasible).toBe(true);
+    expect(loaded.propellantTons).toBeCloseTo(exact.propellantTons, 6);
+    expect(loaded.tankAfter).toBeCloseTo(0, 6);
+    expect(loaded.shortfall).toBe(0);
+
+    for (const extra of [1, 10, 100]) {
+      const tank = exact.propellantTons + extra;
+      const fuel = propellantForLoadedTank(dry, tank, dv, isp);
+      expect(fuel.feasible).toBe(true);
+      expect(fuel.propellantTons).toBeGreaterThan(exact.propellantTons);
+      expect(fuel.propellantTons).toBeLessThanOrEqual(tank + 1e-9);
+      const wet = dry + tank;
+      const achieved = ve * Math.log(wet / (wet - fuel.propellantTons));
+      expect(achieved).toBeCloseTo(dv, 6);
+    }
+
+    const short = propellantForLoadedTank(dry, exact.propellantTons / 2, dv, isp);
+    expect(short.feasible).toBe(false);
+    expect(short.propellantTons).toBeCloseTo(exact.propellantTons, 6);
+    expect(short.shortfall).toBeCloseTo(exact.propellantTons / 2, 6);
+    expect(short.tankAfter).toBe(0);
   });
 });
 

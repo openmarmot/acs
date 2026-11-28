@@ -1,8 +1,9 @@
-import { readFileSync, mkdtempSync } from "node:fs";
+import { readFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { propellantForDeltaV, propellantForLoadedTank } from "@acs/astro";
 import { afterEach, describe, expect, it } from "vitest";
 import { ACTIVITY_GREEN_MS, ACTIVITY_WRITE_INTERVAL_MS, ACTIVITY_YELLOW_MS, activityBand } from "../src/activity.js";
 import { LUNA_COLOR, MARS_COLOR, TERRA_COLOR, colorDistance, nextCorpColor } from "../src/colors.js";
@@ -585,7 +586,7 @@ describe("acs world", () => {
     const ctx = await boot();
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
     expect(play.headers["content-type"]).toMatch(/markdown/);
-    expect(play.body).toContain("Changes in this version");
+    expect(play.body).toContain("## TL;DR");
     expect(play.body).toContain("/ARCHITECTURE.md");
     const arch = await ctx.app.inject({ method: "GET", url: "/ARCHITECTURE.md" });
     expect(arch.statusCode).toBe(200);
@@ -1242,6 +1243,288 @@ describe("acs world", () => {
     expect(coast.json().events.some((event: { type: string }) => event.type === "launch" || event.type === "departure")).toBe(true);
     expect(coast.body).not.toContain(token);
     expect(badKeys(coast.json())).toEqual([]);
+  });
+
+  it("counts leftover propellant in the quote, the dry run, and the launch", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Wet Mass Line");
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const ship = market.json().assets.find((asset: { assetType: string; kind: string }) => asset.assetType === "ship" && asset.kind === "hauler");
+    const bought = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/buy",
+      headers: auth(corp.token),
+      payload: { assetType: "ship", assetId: ship.assetId },
+    });
+    expect(bought.statusCode, bought.body).toBe(200);
+    const quote = await ctx.app.inject({
+      method: "GET",
+      url: `/api/ships/${ship.assetId}/quote?to=moon`,
+      headers: auth(corp.token),
+    });
+    expect(quote.statusCode, quote.body).toBe(200);
+    const body = quote.json();
+    const dry = body.dryMassTons + body.cargoTons;
+    const exact = propellantForDeltaV(dry, body.selected.deltaV, body.ispS);
+    const wet = propellantForLoadedTank(dry, body.tankTons, body.selected.deltaV, body.ispS);
+    expect(wet.feasible).toBe(true);
+    expect(wet.propellantTons).toBeGreaterThan(exact.propellantTons + 1);
+    expect(body.selected.propellantBurn).toBeCloseTo(wet.propellantTons, 4);
+    expect(body.selected.tankAfter).toBeCloseTo(wet.tankAfter, 4);
+    const dryRun = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${ship.assetId}/launch`,
+      headers: auth(corp.token),
+      payload: { toBodyId: "moon", dryRun: true },
+    });
+    expect(dryRun.json().selected.propellantBurn).toBeCloseTo(body.selected.propellantBurn, 4);
+    expect(dryRun.json().selected.departIso).toBe(body.selected.departIso);
+    const launch = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${ship.assetId}/launch`,
+      headers: auth(corp.token),
+      payload: { toBodyId: "moon" },
+    });
+    expect(launch.statusCode, launch.body).toBe(200);
+    expect(launch.json().propellantBurn).toBeCloseTo(body.selected.propellantBurn, 4);
+    expect(launch.json().tankAfter).toBeCloseTo(body.selected.tankAfter, 4);
+    expect(launch.json().departIso).toBe(body.selected.departIso);
+    expect(launch.json().arriveIso).toBe(body.selected.arriveIso);
+    expect(launch.json().askPrice).toBeNull();
+    expect(launch.json().dryRun).toBe(false);
+    const plan = await ctx.app.inject({ method: "GET", url: "/api/routes/plan?from=earth&to=moon" });
+    expect(plan.statusCode).toBe(200);
+    expect(plan.json().options[0].notShipSpecific).toBe(true);
+    expect(plan.json().options[0].referencePropellantPerTonneDry).toBeGreaterThan(0);
+    expect(plan.json().options[0].propellantPerTonneDry).toBeUndefined();
+  });
+
+  it("keeps a filed hold out of site upkeep and lets the crew draw it in transit", async () => {
+    const ctx = await boot();
+    const board = await ctx.app.inject({ method: "GET", url: "/api/leaderboard" });
+    const terra = board.json().find((row: { name: string }) => row.name === "Terra Directorate") as { id: string };
+    const token = (await ctx.app.inject({ method: "GET", url: `/api/corporations/${terra.id}/token` })).json().token as string;
+    const ships = (await ctx.app.inject({ method: "GET", url: "/api/ships" })).json().ships as Array<{ id: string; name: string }>;
+    const runner = ships.find((row) => row.name === "Directorate Runner");
+    expect(runner).toBeTruthy();
+    const loaded = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${runner!.id}/load`,
+      headers: auth(token),
+      payload: { commodity: "life_support", tons: 10 },
+    });
+    expect(loaded.statusCode, loaded.body).toBe(200);
+    const before = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) })).json();
+    const earthBefore = before.sites.find((site: { bodyId: string }) => site.bodyId === "earth");
+    const shipBefore = earthBefore.ships.find((row: { id: string }) => row.id === runner!.id);
+    expect(shipBefore.cargo.life_support).toBeCloseTo(10, 3);
+    expect(shipBefore.cargoCountedInSiteInventory).toBe(true);
+    const launch = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${runner!.id}/launch`,
+      headers: auth(token),
+      payload: { toBodyId: "moon", preference: "min_delta_v" },
+    });
+    expect(launch.statusCode, launch.body).toBe(200);
+    const filed = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) })).json();
+    const earthFiled = filed.sites.find((site: { bodyId: string }) => site.bodyId === "earth");
+    const shipFiled = earthFiled.ships.find((row: { id: string }) => row.id === runner!.id);
+    expect(shipFiled.cargo.life_support).toBeCloseTo(10, 3);
+    expect(shipFiled.cargoCountedInSiteInventory).toBe(false);
+    expect(earthFiled.inventory.life_support).toBeCloseTo(earthBefore.inventory.life_support - 10, 3);
+    expect(shipFiled.flight.departIso).toBe(launch.json().departIso);
+    expect(shipFiled.flight.arriveIso).toBe(launch.json().arriveIso);
+    expect(shipFiled.flight.propellantBurn).toBeCloseTo(launch.json().propellantBurn, 4);
+    expect(shipFiled.flight.tankAfter).toBeCloseTo(launch.json().tankAfter, 4);
+    const fleet = filed.fleet.find((row: { id: string }) => row.id === runner!.id);
+    expect(fleet.state).toBe(shipFiled.state);
+    expect(fleet.from).toBe("earth");
+    expect(fleet.to).toBe("moon");
+    expect(fleet.cargo).toBeCloseTo(10, 3);
+    expect(fleet.capacity).toBeGreaterThan(0);
+    expect(fleet.dryMass).toBeGreaterThan(0);
+    expect(fleet.tank).toBeCloseTo(launch.json().tankAfter, 4);
+    if (shipFiled.state === "orbiting") {
+      const slice = Math.min(1800, (shipFiled.flight.departAt - ctx.sim.simTime) / 2);
+      expect(slice).toBeGreaterThan(0);
+      ctx.sim.advance(slice);
+      const waited = (await ctx.app.inject({ method: "GET", url: `/api/ships/${runner!.id}` })).json();
+      expect(waited.state).toBe("orbiting");
+      expect(waited.cargo.life_support).toBeCloseTo(10, 3);
+    }
+    ctx.sim.advance(Math.max(0, launch.json().departAt - ctx.sim.simTime) + 3 * 86400);
+    const coast = (await ctx.app.inject({ method: "GET", url: `/api/ships/${runner!.id}` })).json();
+    expect(coast.state).toBe("in_transit");
+    expect(coast.cargo.life_support).toBeLessThan(10);
+    const events = (await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(token) })).json().events as Array<{
+      type: string;
+      message: string;
+    }>;
+    expect(events.some((event) => event.type === "alert" && event.message.includes("failed an upkeep draw"))).toBe(true);
+    const brief = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) })).json();
+    expect(brief.alerts.some((line: string) => line.includes("Directorate Runner") && line.includes("upkeep"))).toBe(true);
+  });
+
+  it("alerts when reserved stock blocks a plant and itemizes the warehouse", async () => {
+    const ctx = await boot();
+    const board = (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json() as Array<{ id: string; name: string }>;
+    const luna = board.find((row) => row.name === "Luna Compact");
+    expect(luna).toBeTruthy();
+    const token = (await ctx.app.inject({ method: "GET", url: `/api/corporations/${luna!.id}/token` })).json().token as string;
+    const before = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) })).json();
+    const moon = before.sites.find((site: { bodyId: string }) => site.bodyId === "moon");
+    const locked = before.corp.goodsReservations
+      .filter((row: { commodity: string }) => row.commodity === "water_ice")
+      .reduce((sum: number, row: { tons: number }) => sum + row.tons, 0);
+    const free = moon.inventory.water_ice - locked;
+    expect(free).toBeGreaterThan(10);
+    const sell = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(token),
+      payload: { bodyId: "moon", commodity: "water_ice", side: "sell", quantity: free, price: 100000 },
+    });
+    expect(sell.statusCode, sell.body).toBe(200);
+    expect(sell.json().resting).toBeGreaterThan(0);
+    const blocked = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) })).json();
+    const alert = blocked.alerts.find((line: string) => line.includes("Peak Electrolysis")) as string;
+    expect(alert).toMatch(/idle/);
+    expect(alert).toMatch(/water_ice/);
+    expect(alert).toContain(sell.json().id);
+    const warehouse = blocked.sites
+      .find((site: { bodyId: string }) => site.bodyId === "moon")
+      .containers.find((row: { kind: string }) => row.kind === "warehouse");
+    const line = warehouse.reservations.find((row: { orderId: string }) => row.orderId === sell.json().id);
+    expect(line.side).toBe("sell");
+    expect(line.price).toBe(100000);
+    expect(line.bodyId).toBe("moon");
+    expect(line.tons).toBeCloseTo(free, 3);
+    const facility = moon.facilities.find((row: { name: string }) => row.name === "Peak Electrolysis");
+    expect(facility.capacity).toBe(6);
+    const profile = (await ctx.app.inject({ method: "GET", url: `/api/corporations/${luna!.id}` })).json();
+    const listed = profile.facilities.find((row: { name: string }) => row.name === "Peak Electrolysis");
+    expect(listed.capacity).toBe(6);
+    expect(listed.tonnesPerDay).toBeCloseTo(6, 4);
+    const detail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${listed.id}` });
+    expect(detail.json().capacity).toBe(6);
+    expect(detail.json().tonnesPerDay).toBeCloseTo(6, 4);
+    const cancelled = await ctx.app.inject({ method: "DELETE", url: `/api/orders/${sell.json().id}`, headers: auth(token) });
+    expect(cancelled.statusCode).toBe(200);
+    const freed = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) })).json();
+    expect(freed.alerts.some((row: string) => row.includes("Peak Electrolysis"))).toBe(false);
+  });
+
+  it("returns JSON 404s for unknown API and .json paths, and serves a schema", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acs-web-"));
+    writeFileSync(path.join(dir, "index.html"), "<html>ACS observer</html>");
+    const ctx = await createApp({ dbPath: path.join(dir, "acs.db"), tick: false, observerRoot: dir });
+    open.push(ctx);
+    const openapi = await ctx.app.inject({ method: "GET", url: "/openapi.json" });
+    expect(openapi.statusCode).toBe(404);
+    expect(String(openapi.headers["content-type"])).toMatch(/json/);
+    expect(openapi.json().error).toBe("not_found");
+    expect(openapi.body).not.toContain("ACS observer");
+    const nested = await ctx.app.inject({ method: "GET", url: "/api/does-not-exist.json" });
+    expect(nested.statusCode).toBe(404);
+    expect(nested.json().error).toBe("not_found");
+    expect(String(nested.headers["content-type"])).toMatch(/json/);
+    const home = await ctx.app.inject({ method: "GET", url: "/" });
+    expect(home.statusCode).toBe(200);
+    expect(String(home.headers["content-type"])).toMatch(/html/);
+    expect(home.body).toContain("ACS observer");
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    expect(schema.statusCode).toBe(200);
+    const routes = schema.json().routes as Array<{
+      method: string;
+      path: string;
+      authRequired: boolean;
+      exampleRequest: unknown;
+      exampleResponse: unknown;
+    }>;
+    expect(routes.length).toBeGreaterThan(40);
+    for (const route of routes) {
+      expect(route.method).toMatch(/^(GET|POST|DELETE)$/);
+      expect(route.path.startsWith("/")).toBe(true);
+      expect(typeof route.authRequired).toBe("boolean");
+      expect(route).toHaveProperty("exampleRequest");
+      expect(route.exampleResponse).toBeTruthy();
+    }
+    expect(routes.find((route) => route.method === "POST" && route.path === "/api/sim/clock")?.authRequired).toBe(true);
+    expect(routes.find((route) => route.path === "/api/routes/plan")?.authRequired).toBe(false);
+    expect(routes.find((route) => route.method === "GET" && route.path === "/api/messages")?.authRequired).toBe(true);
+    const denied = await ctx.app.inject({ method: "POST", url: "/api/sim/clock", payload: { paused: true } });
+    expect(denied.statusCode).toBe(401);
+    const corp = await register(ctx, "Clock Hand");
+    const paused = await ctx.app.inject({
+      method: "POST",
+      url: "/api/sim/clock",
+      headers: auth(corp.token),
+      payload: { paused: true },
+    });
+    expect(paused.statusCode, paused.body).toBe(200);
+    expect(paused.json().paused).toBe(true);
+    const snap = await ctx.app.inject({ method: "GET", url: "/api/world/snapshot" });
+    expect(snap.statusCode).toBe(200);
+    expect(snap.json().clock.paused).toBe(true);
+  });
+
+  it("accepts a two-year offer, warns both parties, and shows sent mail", async () => {
+    const ctx = await boot();
+    const alpha = await register(ctx, "Long Offer");
+    const beta = await register(ctx, "Long Counter");
+    const far = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(alpha.token),
+      payload: { toCorpId: beta.id, bodyId: "earth", creditsOffered: 10, expiresAt: ctx.sim.simTime + 700 * 86400 },
+    });
+    expect(far.statusCode, far.body).toBe(200);
+    const tooFar = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(alpha.token),
+      payload: { toCorpId: beta.id, bodyId: "earth", creditsOffered: 10, expiresAt: ctx.sim.simTime + 800 * 86400 },
+    });
+    expect(tooFar.statusCode).toBe(400);
+    expect(tooFar.json().error).toBe("bad_expiry");
+    const cancelled = await ctx.app.inject({
+      method: "POST",
+      url: `/api/offers/${far.json().id}/cancel`,
+      headers: auth(alpha.token),
+      payload: {},
+    });
+    expect(cancelled.statusCode, cancelled.body).toBe(200);
+    const soon = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(alpha.token),
+      payload: { toCorpId: beta.id, bodyId: "earth", creditsOffered: 10, expiresAt: ctx.sim.simTime + 2 * 86400 },
+    });
+    expect(soon.statusCode, soon.body).toBe(200);
+    ctx.sim.advance(1.5 * 86400);
+    const alphaEvents = (await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(alpha.token) })).json().events as Array<{
+      type: string;
+    }>;
+    const betaEvents = (await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(beta.token) })).json().events as Array<{
+      type: string;
+    }>;
+    expect(alphaEvents.filter((event) => event.type === "offer_expiring")).toHaveLength(1);
+    expect(betaEvents.filter((event) => event.type === "offer_expiring")).toHaveLength(1);
+    const note = await ctx.app.inject({
+      method: "POST",
+      url: "/api/messages",
+      headers: auth(alpha.token),
+      payload: { toCorpId: beta.id, text: "still good" },
+    });
+    expect(note.statusCode, note.body).toBe(200);
+    const sent = await ctx.app.inject({ method: "GET", url: "/api/messages?box=sent", headers: auth(alpha.token) });
+    expect(sent.statusCode).toBe(200);
+    expect(sent.json().messages.some((row: { text: string; toCorpId: string }) => row.text === "still good" && row.toCorpId === beta.id)).toBe(true);
+    const brief = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(alpha.token) })).json();
+    expect(brief.sent.some((row: { text: string }) => row.text === "still good")).toBe(true);
+    const inbox = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(beta.token) })).json();
+    expect(inbox.messages.some((row: { text: string }) => row.text === "still good")).toBe(true);
+    expect(inbox.sent.some((row: { text: string }) => row.text === "still good")).toBe(false);
   });
 });
 
