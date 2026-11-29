@@ -897,3 +897,355 @@ export async function cancelStanding(token: string, id: string): Promise<void> {
   const { res, body } = await sendJson(token, `/api/standing-orders/${encodeURIComponent(id)}`, "DELETE");
   if (!res.ok) throw new Error(failureMessage(res, body));
 }
+
+/**
+ * Filing takes the hold off site inventory at once, and the burn counts leftover tank propellant.
+ * Shown on the quote and again on the launch confirm. The numbers themselves come from the server.
+ */
+export const FLIGHT_COST_NOTE =
+  "Filing the flight takes this ship's cargo hold off site inventory immediately, even if departure is still ahead. The burn counts leftover propellant in the tank, so a fuller tank burns more than an exact load. Launch clears the ship's ask price.";
+
+export const CANCEL_LAUNCH_NOTE =
+  "This cancels a departure that has not left. The server returns the burned propellant to the tank, up to the room left in the tank. A ship already in transit cannot be turned around.";
+
+export const LIST_SHIP_NOTE =
+  "The ask is for this hull. Propellant in the tank and cargo in the hold convey with the ship if it sells. Listing is only accepted for an orbiting ship with no filed flight.";
+
+export interface CargoRoute {
+  commodity: string;
+  quantity: string;
+  source: string;
+  destination: string;
+}
+
+/** Source and destination in words. Propellant is the tank. Every other commodity is the hold. */
+export function cargoRoute(input: {
+  direction: "load" | "unload";
+  commodity: string;
+  tons: number;
+  shipName: string;
+  placeLabel: string;
+}): CargoRoute {
+  const goods = commodityLabel(input.commodity);
+  const place = input.placeLabel.trim() || "this body";
+  const ship = input.shipName.trim() || "this ship";
+  const siteSource = `unreserved ${goods} at ${place}, in your warehouses and rented bays. Not from ${ship}. The server does not take a container id.`;
+  const siteDest = `your warehouses and rented bays at ${place}. The server chooses the containers. It does not take a container id.`;
+  if (input.commodity === "propellant") {
+    if (input.direction === "load") {
+      return {
+        commodity: goods,
+        quantity: `${formatAmount(input.tons)} t`,
+        source: siteSource,
+        destination: `the propellant tank on ${ship}. Propellant does not go into the cargo hold.`,
+      };
+    }
+    return {
+      commodity: goods,
+      quantity: `${formatAmount(input.tons)} t`,
+      source: `the propellant tank on ${ship}. Propellant is not taken from the cargo hold.`,
+      destination: siteDest,
+    };
+  }
+  if (input.direction === "load") {
+    return {
+      commodity: goods,
+      quantity: `${formatAmount(input.tons)} t`,
+      source: siteSource,
+      destination: `the cargo hold on ${ship}. Only propellant goes in the tank.`,
+    };
+  }
+  return {
+    commodity: goods,
+    quantity: `${formatAmount(input.tons)} t`,
+    source: `the cargo hold on ${ship}. The tank is only for propellant.`,
+    destination: siteDest,
+  };
+}
+
+export function siteStockLine(
+  stock: { tons: number; reservedTons: number } | null,
+  commodity: string,
+  placeLabel: string,
+): string | null {
+  if (!stock) return null;
+  const unreserved = Math.max(0, stock.tons - stock.reservedTons);
+  return `Site inventory at ${placeLabel} lists ${formatAmount(stock.tons)} t ${commodityLabel(commodity)}, ${formatAmount(stock.reservedTons)} t reserved, ${formatAmount(unreserved)} t unreserved. Docked holds are in that sum. The propellant tank is not.`;
+}
+
+export function parsePositive(raw: string, label: string): { ok: true; value: number } | { ok: false; error: string } {
+  return positiveField(raw, label);
+}
+
+export interface CargoMoveResult {
+  direction: "load" | "unload";
+  moved: number;
+  requested: number;
+  clamped: boolean;
+  commodity: string;
+  tankTons: number;
+  tankCapacity: number;
+}
+
+export function parseCargoMove(direction: "load" | "unload", value: unknown): CargoMoveResult | null {
+  const row = asRecord(value);
+  if (!row) return null;
+  const moved = asNumber(direction === "load" ? row.loaded : row.unloaded);
+  const requested = asNumber(row.requested);
+  const commodity = asString(row.commodity);
+  const tankTons = asNumber(row.tankTons);
+  const tankCapacity = asNumber(row.tankCapacity) ?? asNumber(row.fuelCapacity);
+  if (moved == null || requested == null || !commodity || tankTons == null || tankCapacity == null) return null;
+  return { direction, moved, requested, clamped: row.clamped === true, commodity, tankTons, tankCapacity };
+}
+
+export function cargoResultNote(result: CargoMoveResult): string {
+  const where = result.commodity === "propellant" ? "propellant tank" : "cargo hold";
+  const verb = result.direction === "load" ? "Loaded" : "Unloaded";
+  const into = result.direction === "load" ? "into" : "from";
+  const clamp = result.clamped ? " The server clamped the move." : "";
+  const tank =
+    result.commodity === "propellant" ? ` Tank is now ${formatAmount(result.tankTons)} / ${formatAmount(result.tankCapacity)} t.` : "";
+  return `${verb} ${formatAmount(result.moved)} t of ${formatAmount(result.requested)} t requested ${into} the ${where}.${clamp}${tank}`;
+}
+
+export interface FlightLegView {
+  kind: string;
+  propellantBurn: number;
+  tankAfter: number;
+  departIso: string;
+  arriveIso: string;
+  shortfall: number | null;
+  feasible: boolean;
+  deltaV: number | null;
+}
+
+export interface FlightQuoteView {
+  fromBodyId: string;
+  toBodyId: string;
+  preference: string;
+  tankTons: number | null;
+  tankCapacity: number | null;
+  selected: FlightLegView;
+  options: FlightLegView[];
+}
+
+function parseLeg(raw: unknown): FlightLegView | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const kind = asString(row.kind);
+  const propellantBurn = asNumber(row.propellantBurn);
+  const tankAfter = asNumber(row.tankAfter);
+  const departIso = asString(row.departIso);
+  const arriveIso = asString(row.arriveIso);
+  if (!kind || propellantBurn == null || tankAfter == null || !departIso || !arriveIso) return null;
+  return {
+    kind,
+    propellantBurn,
+    tankAfter,
+    departIso,
+    arriveIso,
+    shortfall: asNumber(row.shortfall),
+    feasible: row.feasible === true,
+    deltaV: asNumber(row.deltaV),
+  };
+}
+
+/** Keep only legs that already carry burn, tank after, departure, and arrival. */
+export function parseFlightQuote(value: unknown): FlightQuoteView | null {
+  const root = asRecord(value);
+  if (!root) return null;
+  const selected = parseLeg(root.selected);
+  const fromBodyId = asString(root.fromBodyId);
+  const toBodyId = asString(root.toBodyId);
+  if (!selected || !fromBodyId || !toBodyId) return null;
+  const options = asArray(root.options)
+    .map(parseLeg)
+    .filter((leg): leg is FlightLegView => leg !== null);
+  return {
+    fromBodyId,
+    toBodyId,
+    preference: asString(root.preference) ?? selected.kind,
+    tankTons: asNumber(root.tankTons),
+    tankCapacity: asNumber(root.tankCapacity) ?? asNumber(root.fuelCapacity),
+    selected,
+    options: options.length > 0 ? options : [selected],
+  };
+}
+
+export function orderQuoteLegs(options: readonly FlightLegView[]): FlightLegView[] {
+  const rank = (kind: string) => (kind === "min_delta_v" ? 0 : kind === "faster" ? 1 : 2);
+  return options.map((leg, index) => ({ leg, index })).sort((a, b) => rank(a.leg.kind) - rank(b.leg.kind) || a.index - b.index).map((row) => row.leg);
+}
+
+export function flightKindLabel(kind: string): string {
+  if (kind === "min_delta_v") return "Minimum Δv";
+  if (kind === "faster") return "Faster";
+  return kind.replaceAll("_", " ");
+}
+
+export interface ShipFlightView {
+  fromBodyId: string;
+  toBodyId: string;
+  departIso: string;
+  arriveIso: string;
+  propellantBurn: number | null;
+  tankAfter: number | null;
+  kind: string | null;
+}
+
+export interface ShipActionView {
+  id: string;
+  name: string;
+  ownerId: string;
+  status: string;
+  bodyId: string;
+  bodyName: string;
+  tankTons: number;
+  fuelCapacity: number;
+  cargoCapacity: number;
+  cargo: Record<string, number>;
+  askPrice: number | null;
+  flight: ShipFlightView | null;
+}
+
+export function shipActionMode(ship: { status: string; flight: unknown }): "docked" | "departing" | "transit" {
+  if (ship.status === "in_transit") return "transit";
+  if (ship.status === "departing" || ship.flight) return "departing";
+  return "docked";
+}
+
+export interface UnloadChoice {
+  commodity: string;
+  place: "tank" | "hold";
+  aboard: number;
+}
+
+/** Propellant unloads from the tank only, even if the hold payload also lists it. */
+export function unloadChoices(ship: Pick<ShipActionView, "tankTons" | "cargo">): UnloadChoice[] {
+  const choices: UnloadChoice[] = [];
+  if (ship.tankTons > 1e-6) choices.push({ commodity: "propellant", place: "tank", aboard: ship.tankTons });
+  const names = Object.keys(ship.cargo).filter((name) => name !== "propellant" && (ship.cargo[name] ?? 0) > 1e-4);
+  names.sort((a, b) => a.localeCompare(b));
+  for (const name of names) choices.push({ commodity: name, place: "hold", aboard: ship.cargo[name] ?? 0 });
+  return choices;
+}
+
+export function loadCommodityLabel(commodity: string): string {
+  return commodity === "propellant" ? `${commodityLabel(commodity)} — propellant tank` : `${commodityLabel(commodity)} — cargo hold`;
+}
+
+export function unloadCommodityLabel(choice: UnloadChoice): string {
+  const where = choice.place === "tank" ? "propellant tank" : "cargo hold";
+  return `${commodityLabel(choice.commodity)} — ${where}, ${formatAmount(choice.aboard)} t aboard`;
+}
+
+function parseCargoMap(raw: unknown): Record<string, number> {
+  const row = asRecord(raw);
+  if (!row) return {};
+  const cargo: Record<string, number> = {};
+  for (const [key, value] of Object.entries(row)) {
+    const tons = asNumber(value);
+    if (tons != null) cargo[key] = tons;
+  }
+  return cargo;
+}
+
+function parseActionFlight(raw: unknown): ShipFlightView | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const fromBodyId = asString(row.fromBodyId);
+  const toBodyId = asString(row.toBodyId);
+  const departIso = asString(row.departIso);
+  const arriveIso = asString(row.arriveIso);
+  if (!fromBodyId || !toBodyId || !departIso || !arriveIso) return null;
+  return {
+    fromBodyId,
+    toBodyId,
+    departIso,
+    arriveIso,
+    propellantBurn: asNumber(row.propellantBurn),
+    tankAfter: asNumber(row.tankAfter),
+    kind: asString(row.kind),
+  };
+}
+
+export function parseShipAction(value: unknown): ShipActionView | null {
+  const row = asRecord(value);
+  if (!row) return null;
+  const id = asString(row.id);
+  const name = asString(row.name);
+  const ownerId = asString(row.ownerId);
+  const bodyId = asString(row.bodyId);
+  const tankTons = asNumber(row.tankTons);
+  const fuelCapacity = asNumber(row.fuelCapacity) ?? asNumber(row.tankCapacity);
+  const cargoCapacity = asNumber(row.cargoCapacity);
+  if (!id || !name || !ownerId || !bodyId || tankTons == null || fuelCapacity == null || cargoCapacity == null) return null;
+  const ask = asNumber(row.askPrice);
+  return {
+    id,
+    name,
+    ownerId,
+    status: asString(row.status) ?? "orbiting",
+    bodyId,
+    bodyName: asString(row.bodyName) ?? bodyId,
+    tankTons,
+    fuelCapacity,
+    cargoCapacity,
+    cargo: parseCargoMap(row.cargo),
+    askPrice: ask,
+    flight: parseActionFlight(row.flight),
+  };
+}
+
+export async function moveShipCargo(
+  token: string,
+  shipId: string,
+  direction: "load" | "unload",
+  commodity: string,
+  tons: number,
+): Promise<CargoMoveResult> {
+  const { res, body } = await sendJson(token, `/api/ships/${encodeURIComponent(shipId)}/${direction}`, "POST", { commodity, tons });
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const parsed = parseCargoMove(direction, body);
+  if (!parsed) throw new Error("The server did not describe the cargo move.");
+  return parsed;
+}
+
+export async function quoteShip(token: string, shipId: string, toBodyId: string, preference?: string): Promise<FlightQuoteView> {
+  const query = new URLSearchParams({ to: toBodyId });
+  if (preference) query.set("preference", preference);
+  const { res, body } = await sendJson(token, `/api/ships/${encodeURIComponent(shipId)}/quote?${query.toString()}`, "GET");
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const quote = parseFlightQuote(body);
+  if (!quote) throw new Error("The quote did not include a burn, tank after, departure, and arrival.");
+  return quote;
+}
+
+export async function launchShip(
+  token: string,
+  shipId: string,
+  toBodyId: string,
+  preference: string,
+): Promise<FlightLegView & { toBodyId: string | null }> {
+  const { res, body } = await sendJson(token, `/api/ships/${encodeURIComponent(shipId)}/launch`, "POST", { toBodyId, preference });
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const leg = parseLeg(body);
+  if (!leg) throw new Error("The launch did not include a burn, tank after, departure, and arrival.");
+  return { ...leg, toBodyId: asString(body?.toBodyId) };
+}
+
+export async function cancelShipLaunch(token: string, shipId: string): Promise<void> {
+  const { res, body } = await sendJson(token, `/api/ships/${encodeURIComponent(shipId)}/cancel-launch`, "POST", {});
+  if (!res.ok) throw new Error(failureMessage(res, body));
+}
+
+export async function listShipForSale(token: string, shipId: string, price: number): Promise<void> {
+  const { res, body } = await sendJson(token, "/api/assets/list", "POST", { assetType: "ship", assetId: shipId, price });
+  if (!res.ok) throw new Error(failureMessage(res, body));
+}
+
+export async function unlistShip(token: string, shipId: string): Promise<void> {
+  const { res, body } = await sendJson(token, "/api/assets/unlist", "POST", { assetType: "ship", assetId: shipId });
+  if (!res.ok) throw new Error(failureMessage(res, body));
+}

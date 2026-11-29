@@ -72,7 +72,7 @@ Open a corporation and press **Connect AI**. ACS copies a prompt for that corpor
 
 The origin is whatever origin the browser is using. A page opened over the LAN hands the agent that LAN URL.
 
-**Control this corporation**, next to Connect AI, uses that same token read and keeps the token in this browser's localStorage. The address bar never carries it. The top bar says who you are. Release forgets it locally. The command center reads the briefing, the event feed, and the mailbox. It can place and cancel commodity orders, including standing orders. It does not launch or build. Taking control does not stop an agent that already has the token.
+**Control this corporation**, next to Connect AI, uses that same token read and keeps the token in this browser's localStorage. The address bar never carries it. The top bar says who you are. Release forgets it locally. The command center reads the briefing, the event feed, and the mailbox. It can place and cancel commodity orders, including standing orders, and from the fleet it can load a ship, quote and launch, and list the hull. It does not build. Taking control does not stop an agent that already has the token.
 
 **Create corporation** founds one from the page. You type a name, the observer posts it, and on success you control the new corporation. Copy a prompt for an agent is still on that form, for handing the founding to an agent instead. A registration token is not shown on the page.
 

@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { parseShipAction, type ShipActionView, type SiteView } from "./control";
 import { bodyLabel, formatTons, formatWhen, statusLabel } from "./format";
+import { ShipOps } from "./shipOps";
 import { displayColor } from "./shipShape";
 
 interface ShipEvent {
@@ -52,9 +54,26 @@ function formatMeasure(n: number): string {
   return rounded.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: 1 });
 }
 
-export function ShipCard(props: { shipId: string; onClose: () => void; onOpenOwner: (ownerId: string) => void }) {
+export function ShipCard(props: {
+  shipId: string;
+  controlId: string | null;
+  sites: readonly SiteView[];
+  getToken: () => string | null;
+  onClose: () => void;
+  onOpenOwner: (ownerId: string) => void;
+  onRejected: () => void;
+  onChanged: () => void;
+}) {
   const [detail, setDetail] = useState<ShipDetail | null>(null);
+  const [actionShip, setActionShip] = useState<ShipActionView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    setDetail(null);
+    setActionShip(null);
+    setError(null);
+  }, [props.shipId]);
 
   useEffect(() => {
     let cancel = false;
@@ -66,22 +85,22 @@ export function ShipCard(props: { shipId: string; onClose: () => void; onOpenOwn
         if (!res.ok || !body || typeof body.name !== "string") {
           setError(body?.message ?? "Could not load this ship.");
           setDetail(null);
+          setActionShip(null);
           return;
         }
         setDetail(body);
+        setActionShip(parseShipAction(body));
         setError(null);
       } catch (err) {
         if (cancel) return;
         setError(err instanceof Error ? err.message : "Could not load this ship.");
       }
     };
-    setDetail(null);
-    setError(null);
     void load();
     return () => {
       cancel = true;
     };
-  }, [props.shipId]);
+  }, [props.shipId, reload]);
 
   const shown = detail;
   const title = shown?.name ?? "Ship";
@@ -167,6 +186,16 @@ export function ShipCard(props: { shipId: string; onClose: () => void; onOpenOwn
             <dt>For sale</dt>
             <dd>{shown.askPrice != null ? `${Math.round(shown.askPrice).toLocaleString()} cr` : "not listed"}</dd>
           </dl>
+          {actionShip && props.controlId && actionShip.ownerId === props.controlId && (
+            <ShipOps
+              ship={actionShip}
+              sites={props.sites}
+              getToken={props.getToken}
+              onRejected={props.onRejected}
+              onChanged={props.onChanged}
+              onReload={() => setReload((n) => n + 1)}
+            />
+          )}
           <p className="kicker">Recent events</p>
           {shown.events.length === 0 && <p className="muted">No recorded events for this ship.</p>}
           <ul className="feed">
