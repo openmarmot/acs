@@ -3,39 +3,47 @@ import { bodyLabel, formatTons, formatWhen } from "./format";
 import { displayColor } from "./shipShape";
 import {
   TokenRejected,
+  cancelOrder,
+  cancelStanding,
+  commodityChoices,
   commodityLabel,
   formatCredits,
   freeCredits,
   loadCommand,
-  lockSummary,
   publicMessage,
+  quantityInput,
+  standingParent,
   type BriefingView,
   type CommandSnapshot,
   type FleetView,
   type ReservationView,
 } from "./control";
+import { OrderTicket, RestingOrder, StandingOrderRow, StandingTicket, tradeBodies } from "./orders";
 
 /**
- * Each section's `data-section-actions` slot is empty in this PR.
- * Later controls attach there: orders, launch and load, construction, offers and messages.
+ * `data-section-actions` is where a section's controls live.
+ * Commodity orders and standing orders attach to Orders. Inventory rows bid and ask in place.
+ * Launch, construction, offers, and messages stay empty.
  */
-function Section(props: { id: string; title: string; children: ReactNode }) {
+function Section(props: { id: string; title: string; actions?: ReactNode; children: ReactNode }) {
   return (
     <section className="command-section" data-section={props.id}>
       <div className="section-head">
         <h3>{props.title}</h3>
-        <div className="section-actions" data-section-actions={props.id} />
+        <div className="section-actions" data-section-actions={props.id}>
+          {props.actions}
+        </div>
       </div>
       {props.children}
     </section>
   );
 }
 
-function ReservationLine(props: { line: ReservationView }) {
+function ReservationLine(props: { line: ReservationView; onCancel?: () => void; busy?: boolean }) {
   const line = props.line;
   const where = line.bodyId ? bodyLabel(line.bodyId) : null;
   return (
-    <p className="reserve">
+    <div className="reserve">
       {formatTons(line.tons)} t reserved
       {line.orderId ? (
         <>
@@ -53,7 +61,12 @@ function ReservationLine(props: { line: ReservationView }) {
       ) : where ? (
         <> · {where}</>
       ) : null}
-    </p>
+      {props.onCancel && (
+        <button type="button" className="textbtn" data-action="cancel-order" data-order-id={line.orderId ?? ""} disabled={props.busy} onClick={props.onCancel}>
+          {props.busy ? "Cancelling…" : "Cancel"}
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -74,26 +87,51 @@ function corpLabel(names: Record<string, string>, id: string): string {
   return names[id] ?? id;
 }
 
+type Composer =
+  | null
+  | { where: "orders" }
+  | { where: "standing" }
+  | { where: "row"; bodyId: string; commodity: string; side: "buy" | "sell"; quantity: string };
+
 export function CommandCenter(props: {
   corpId: string;
   fallback: { name: string; color: string };
   names: Record<string, string>;
+  revision: number;
+  focusBodyId: string;
+  feeRate: number;
   getToken: () => string | null;
   onClose: () => void;
   onRelease: () => void;
   onRejected: () => void;
+  onChanged: () => void;
   onIdentity: (corp: { id: string; name: string; color: string }) => void;
+  onBriefing?: (briefing: BriefingView) => void;
   onSelectShip: (ship: { id: string; state: string; bodyId: string }) => void;
 }) {
   const [snap, setSnap] = useState<CommandSnapshot | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [composer, setComposer] = useState<Composer>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const getTokenRef = useRef(props.getToken);
   const onRejectedRef = useRef(props.onRejected);
   const onIdentityRef = useRef(props.onIdentity);
+  const onBriefingRef = useRef(props.onBriefing);
   getTokenRef.current = props.getToken;
   onRejectedRef.current = props.onRejected;
   onIdentityRef.current = props.onIdentity;
+  onBriefingRef.current = props.onBriefing;
+
+  useEffect(() => {
+    setSnap(null);
+    setProblem(null);
+    setLoading(true);
+    setComposer(null);
+    setActionError(null);
+    setBusyId(null);
+  }, [props.corpId]);
 
   useEffect(() => {
     let cancel = false;
@@ -108,6 +146,7 @@ export function CommandCenter(props: {
         setProblem(null);
         setLoading(false);
         onIdentityRef.current(next.briefing.corp);
+        onBriefingRef.current?.(next.briefing);
       } catch (err) {
         if (cancel) return;
         if (err instanceof TokenRejected) {
@@ -120,20 +159,56 @@ export function CommandCenter(props: {
       }
       if (!cancel) timer = setTimeout(() => void tick(), 3000);
     };
-    setSnap(null);
-    setProblem(null);
-    setLoading(true);
     void tick();
     return () => {
       cancel = true;
       if (timer) clearTimeout(timer);
     };
-  }, [props.corpId]);
+  }, [props.corpId, props.revision]);
 
   const briefing: BriefingView | null = snap?.briefing ?? null;
   const name = briefing?.corp.name ?? props.fallback.name;
   const color = displayColor(briefing?.corp.color || props.fallback.color);
   const orders = [...(briefing?.orders ?? [])].sort((a, b) => Number(a.fillableNow) - Number(b.fillableNow));
+  const standing = [...(briefing?.standingOrders ?? [])].sort((a, b) => Number(a.fillableNow) - Number(b.fillableNow));
+  const bodies = tradeBodies(briefing?.sites.map((site) => site.bodyId) ?? [], props.focusBodyId);
+  const commodities = commodityChoices([
+    ...(briefing?.sites.flatMap((site) => site.stock.map((item) => item.commodity)) ?? []),
+    ...orders.map((order) => order.commodity),
+    ...standing.map((order) => order.commodity),
+  ]);
+
+  const runCancel = async (kind: "order" | "standing", id: string) => {
+    const token = props.getToken();
+    if (!token) {
+      props.onRejected();
+      return;
+    }
+    setBusyId(id);
+    setActionError(null);
+    try {
+      if (kind === "order") await cancelOrder(token, id);
+      else await cancelStanding(token, id);
+      props.onChanged();
+    } catch (err) {
+      if (err instanceof TokenRejected) {
+        props.onRejected();
+        return;
+      }
+      const message = err instanceof Error ? err.message : "Request failed.";
+      setActionError(publicMessage(message, token));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openRow = (bodyId: string, commodity: string, side: "buy" | "sell", quantity: string) => {
+    setActionError(null);
+    setComposer((current) => {
+      if (current?.where === "row" && current.bodyId === bodyId && current.commodity === commodity && current.side === side) return null;
+      return { where: "row", bodyId, commodity, side, quantity };
+    });
+  };
 
   return (
     <div className="sheet-back command" onClick={props.onClose}>
@@ -169,6 +244,11 @@ export function CommandCenter(props: {
         </div>
         {loading && !briefing && <p className="muted">Loading the briefing…</p>}
         {problem && <p className="warn">{problem}</p>}
+        {actionError && (
+          <p className="warn" role="alert">
+            {actionError}
+          </p>
+        )}
         {briefing && (
           <>
             <Section id="alerts" title="Alerts">
@@ -192,17 +272,69 @@ export function CommandCenter(props: {
                         <span className="muted"> · {formatTons(site.freeStorageTons)} t free</span>
                       </h4>
                       {site.stock.length === 0 && <p className="muted">Nothing stored.</p>}
-                      {site.stock.map((item) => (
-                        <div key={item.commodity} className="stock" data-commodity={item.commodity}>
-                          <div>
-                            <b>{commodityLabel(item.commodity)}</b> {formatTons(item.tons)} t
-                            {item.reservedTons > 1e-6 ? <span className="muted"> · {formatTons(item.reservedTons)} t reserved</span> : null}
+                      {site.stock.map((item) => {
+                        const rowTicket =
+                          composer?.where === "row" && composer.bodyId === site.bodyId && composer.commodity === item.commodity ? composer : null;
+                        return (
+                          <div key={item.commodity} className="stock" data-commodity={item.commodity}>
+                            <div className="stock-head">
+                              <div>
+                                <b>{commodityLabel(item.commodity)}</b> {formatTons(item.tons)} t
+                                {item.reservedTons > 1e-6 ? <span className="muted"> · {formatTons(item.reservedTons)} t reserved</span> : null}
+                              </div>
+                              <span className="inline-actions">
+                                <button
+                                  type="button"
+                                  className="textbtn"
+                                  data-action="bid"
+                                  data-commodity={item.commodity}
+                                  data-body={site.bodyId}
+                                  onClick={() => openRow(site.bodyId, item.commodity, "buy", "")}
+                                >
+                                  Bid
+                                </button>
+                                <button
+                                  type="button"
+                                  className="textbtn"
+                                  data-action="ask"
+                                  data-commodity={item.commodity}
+                                  data-body={site.bodyId}
+                                  onClick={() => openRow(site.bodyId, item.commodity, "sell", quantityInput(item.tons - item.reservedTons))}
+                                >
+                                  Ask
+                                </button>
+                              </span>
+                            </div>
+                            {item.reservations.map((line, index) => {
+                              const owned = line.orderId ? briefing.orders.some((order) => order.id === line.orderId) : false;
+                              return (
+                                <ReservationLine
+                                  key={`${line.orderId ?? line.offerId ?? "lock"}-${index}`}
+                                  line={line}
+                                  busy={line.orderId != null && busyId === line.orderId}
+                                  onCancel={owned && line.orderId ? () => void runCancel("order", line.orderId as string) : undefined}
+                                />
+                              );
+                            })}
+                            {rowTicket && (
+                              <OrderTicket
+                                key={`${rowTicket.side}:${rowTicket.commodity}`}
+                                ticket="inventory"
+                                bodies={[{ id: site.bodyId, label: bodyLabel(site.bodyId) }]}
+                                fixedBodyId={site.bodyId}
+                                lock={{ commodity: item.commodity, side: rowTicket.side }}
+                                initialQuantity={rowTicket.quantity}
+                                commodities={commodities}
+                                feeRate={props.feeRate}
+                                getToken={props.getToken}
+                                onChanged={props.onChanged}
+                                onRejected={props.onRejected}
+                                onDismiss={() => setComposer(null)}
+                              />
+                            )}
                           </div>
-                          {item.reservations.map((line, index) => (
-                            <ReservationLine key={`${line.orderId ?? line.offerId ?? "lock"}-${index}`} line={line} />
-                          ))}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </section>
                   ))}
                 </Section>
@@ -221,31 +353,76 @@ export function CommandCenter(props: {
                     </p>
                   ))}
                 </Section>
-                <Section id="orders" title="Orders">
+                <Section
+                  id="orders"
+                  title="Orders"
+                  actions={
+                    <>
+                      <button
+                        type="button"
+                        className="textbtn"
+                        data-action="place-order"
+                        data-place="orders"
+                        onClick={() => {
+                          setActionError(null);
+                          setComposer((current) => (current?.where === "orders" ? null : { where: "orders" }));
+                        }}
+                      >
+                        Place order
+                      </button>
+                      <button
+                        type="button"
+                        className="textbtn"
+                        data-action="place-standing"
+                        onClick={() => {
+                          setActionError(null);
+                          setComposer((current) => (current?.where === "standing" ? null : { where: "standing" }));
+                        }}
+                      >
+                        Standing order
+                      </button>
+                    </>
+                  }
+                >
+                  {composer?.where === "orders" && (
+                    <OrderTicket
+                      ticket="orders"
+                      bodies={bodies}
+                      commodities={commodities}
+                      feeRate={props.feeRate}
+                      getToken={props.getToken}
+                      onChanged={props.onChanged}
+                      onRejected={props.onRejected}
+                      onDismiss={() => setComposer(null)}
+                    />
+                  )}
+                  {composer?.where === "standing" && (
+                    <StandingTicket
+                      bodies={bodies}
+                      commodities={commodities}
+                      getToken={props.getToken}
+                      onChanged={props.onChanged}
+                      onRejected={props.onRejected}
+                      onDismiss={() => setComposer(null)}
+                    />
+                  )}
                   {orders.length === 0 && <p className="muted">No open orders.</p>}
                   {orders.map((order) => (
-                    <article key={order.id} className={order.fillableNow ? "order" : "order blocked"} data-order-id={order.id}>
-                      <div>
-                        <b>{commodityLabel(order.commodity)}</b>
-                        <span className="muted">
-                          {" "}
-                          · {order.side} · {formatTons(order.qty)} t · {formatCredits(order.price)} cr
-                          {order.bodyId ? ` · ${bodyLabel(order.bodyId)}` : ""}
-                        </span>
-                      </div>
-                      <span className="id">{order.id}</span>
-                      {!order.fillableNow && (
-                        <p className="warn">
-                          {order.reason || "Cannot fill right now"}. Locks {lockSummary(order)}.
-                        </p>
-                      )}
-                    </article>
+                    <RestingOrder
+                      key={order.id}
+                      order={order}
+                      detail
+                      alerts={briefing.alerts}
+                      parent={standingParent(order.id, standing)}
+                      busy={busyId === order.id}
+                      onCancel={() => void runCancel("order", order.id)}
+                    />
                   ))}
-                  {briefing.standingOrderCount > 0 && (
-                    <p className="muted">
-                      {briefing.standingOrderCount} standing {briefing.standingOrderCount === 1 ? "order is" : "orders are"} also running.
-                    </p>
-                  )}
+                  <h4>Standing</h4>
+                  {standing.length === 0 && <p className="muted">No standing orders.</p>}
+                  {standing.map((order) => (
+                    <StandingOrderRow key={order.id} order={order} busy={busyId === order.id} onDelete={() => void runCancel("standing", order.id)} />
+                  ))}
                 </Section>
               </div>
               <div>

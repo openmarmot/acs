@@ -136,6 +136,8 @@ test("briefing inventory merges reserved tonnes by order and drops any token", (
   assert.equal(lockSummary(view.orders[0]!), "3,636 cr");
   assert.equal(lockSummary(view.orders[1]!), "80 t propellant");
   assert.equal(view.standingOrderCount, 1);
+  assert.equal(view.standingOrders[0]?.id, "stand_1");
+  assert.equal(view.standingOrders[0]?.fillableNow, false);
   assert.deepEqual(view.offerCounts, { incoming: 1, outgoing: 0 });
   assert.equal(view.fleet[0]?.name, "Directorate Runner");
   assert.equal(freeCredits(view.corp.credits, view.corp.reservedCredits), 46364);
