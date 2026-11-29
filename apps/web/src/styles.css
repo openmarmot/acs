@@ -161,7 +161,7 @@ button { cursor: pointer; }
 .action:hover, .textbtn:hover { border-color: var(--amber); color: var(--ink); }
 .textbtn.primary { color: var(--bg); background: var(--amber); border-color: var(--amber); }
 .textbtn:disabled { opacity: 0.45; cursor: default; }
-.num { font-family: var(--mono); font-size: 12px; }
+.num { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { text-align: left; padding: 4px 2px; border-bottom: 1px solid var(--line); }
 th { color: var(--dim); font-weight: 500; }
@@ -286,8 +286,54 @@ th { color: var(--dim); font-weight: 500; }
 .command-section { margin-top: 14px; }
 .section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .section-head h3 { margin: 0; }
+.section-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .section-actions:empty { display: none; }
 .stock { margin: 0 0 8px; font-size: 13px; line-height: 1.4; }
+.stock-head { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+.inline-actions { display: inline-flex; gap: 4px; flex: none; }
+.inline-actions .textbtn { padding: 1px 8px; font-size: 12px; }
+.market-sub {
+  margin: 10px 0 4px;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--dim);
+  font-weight: 650;
+}
+.ticket {
+  margin: 8px 0 12px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.ticket h3,
+.sheet .ticket h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--amber-2);
+  font-weight: 650;
+}
+.ticket label { display: block; margin-top: 8px; font-size: 12px; color: var(--dim); }
+.ticket input,
+.ticket select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  background: #0b0d12;
+  color: #e7ecf3;
+  -webkit-text-fill-color: #e7ecf3;
+  color-scheme: dark;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+.ticket input:focus,
+.ticket select:focus { outline: 1px solid var(--amber); border-color: var(--amber); }
+.ticket-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.order-actions { margin-top: 6px; }
+.ok { color: var(--good); }
 .reserve {
   margin: 2px 0 2px 10px;
   padding-left: 8px;
@@ -296,6 +342,7 @@ th { color: var(--dim); font-weight: 500; }
   font-size: 12px;
   line-height: 1.4;
 }
+.reserve .textbtn { margin-left: 8px; padding: 1px 8px; }
 .mono { font-family: var(--mono); font-size: 11px; }
 .order {
   border: 1px solid var(--line);

@@ -42,7 +42,7 @@ Under the list, **Events** is the public log, newest first: launches, departures
 
 The right panel is the selected body.
 
-- **Market** shows resting commodity orders: the best bid and the best ask, and the tonnes on each side. A commodity with an empty book is left out. If nothing is resting, the panel says so.
+- **Market** shows resting commodity orders: the best bid and the best ask, and the tonnes on each side. A commodity with an empty book is left out. If nothing is resting, the panel says so. While you control a corporation, **Place order** posts a bid or an ask on this body, and **Your orders** can cancel a resting order you own. The form shows the 1% buyer fee and the credits or tonnes that order will reserve before you confirm. Without control, the panel is only that read, and Release removes the buttons.
 - **Warehouses** names each station, its owner, its capacity, how much is leased, and any space listed for rent.
 - **Facilities** names each plant, its kind, its owner, and an ask price if it is listed.
 - **Orbiting ships** lists hulls whose state is orbiting at this body, including a ship that has filed a flight and is still waiting to depart.
@@ -84,7 +84,7 @@ A facility card shows the kind, the owner, the body, capacity, output, inputs, c
 
 **Control this corporation** uses that same token read. The token is stored in localStorage for this origin. It is not put in the address bar, and the page does not show it. Release forgets the token in this browser. The corporation and its token stay on the server, so Connect AI can still copy them.
 
-The top bar then says **You are &lt;name&gt;**, in that corporation's color, with **Command** and **Release**. Open another corporation and choose **Control this corporation** to switch. The previous token is replaced. The sheet says so before you do.
+The top bar then says **You are &lt;name&gt;**, in that corporation's color, with **Command** and **Release**. Open another corporation and choose **Control this corporation** to switch. The previous token is replaced. The sheet says so before you do. Release closes the command center, and the market drops its order buttons at the same time.
 
 Controlling a corporation does not stop an agent that already has the token. You and that agent are the same corporation. The command center's authenticated reads count toward the activity dot. The clock still does not.
 
@@ -94,9 +94,17 @@ If a saved token is rejected, it is removed and the bar says the saved control t
 
 **Command**, or taking control, opens the command center. Close hides it and leaves you in control. It is a read of `GET /api/me/briefing`, `GET /api/me/events`, and `GET /api/messages` for the inbox and for sent mail. It refreshes while it is open.
 
-The panel shows credits and how many are reserved. Alerts. Inventory by body, with reserved tonnes listed under the commodity: the order id or offer id, the side, the price, and the body. Open orders, and for an order that cannot fill, the reason and what it locks. Construction in progress, with no build or cancel button. The fleet: click a ship to frame it and open the ship card, and the command center closes when you do. Offers as a count. Inbox and sent mail. Recent events.
+The panel shows credits and how many are reserved. Alerts. Inventory by body, with reserved tonnes listed under the commodity: the order id or offer id, the side, the price, and the body. A stock row has **Bid** and **Ask**. Each opens the order form for that commodity and that body, with the unreserved tonnes filled in on an ask. A reservation that belongs to one of your open orders has **Cancel** on that line.
 
-There is no button here to place an order, launch, build, or send an offer. Those sections are where those controls will go.
+**Orders** lists every open order. One that cannot fill still reads as the reason and what it locks, for example "no counterparty asks. Locks 3,636 cr." One that can fill says so, with the reason and the same lock. **Cancel** calls `DELETE /api/orders/:id`. If a plant is idle or short because this order reserved an input, the briefing alert is repeated on the order. An order posted by a standing order says so. Cancelling only that child leaves the standing order free to post another.
+
+**Place order**, on that section, chooses the body, the commodity, bid or ask, the quantity, and the price. It calls `POST /api/orders`. The buyer fee is 1%. A bid reserves quantity × price × 1.01 credits. An ask reserves the tonnes. That figure is on the form before you confirm. If the exchange rejects the order, the form shows the error text from the API.
+
+Standing orders are listed in the same section: commodity, side, target tonnes, limit price, batch tonnes, and whether one can fill now, with the reason. **Standing order** posts those fields to `POST /api/standing-orders`. **Delete** calls `DELETE /api/standing-orders/:id`. The server also cancels that order's open child.
+
+The same place and cancel actions are on the body's market panel. After any of them, the command center and that market reload from the server. The page does not match bids against asks itself.
+
+Construction in progress has no build or cancel button. The fleet: click a ship to frame it and open the ship card, and the command center closes when you do. Offers stay a count. Inbox and sent mail. Recent events. There is still no control here to launch, build, lease, or send an offer.
 
 ## Keys
 

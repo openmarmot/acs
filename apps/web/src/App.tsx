@@ -7,16 +7,21 @@ import { CreateCorpForm } from "./createCorp";
 import {
   PERSIST_WARNING,
   TOKEN_REJECTED,
+  TokenRejected,
   authHeaders,
   browserStore,
   clearControl,
   fetchCorpToken,
+  loadBriefing,
   parseBriefing,
   publicMessage,
   readControl,
+  readFeeRate,
   writeControl,
+  type BriefingView,
   type FoundedCorp,
 } from "./control";
+import { BodyMarket, type MarketView } from "./orders";
 import { CorpPanel, type CorpDetail, type CorpEvent, type CorpShip } from "./corporation";
 import { PromptModal } from "./PromptModal";
 import { connectPrompt, createCorpPrompt } from "./prompts";
@@ -54,19 +59,6 @@ interface ControlIdentity {
   color: string;
 }
 
-interface Market {
-  commodities: Record<
-    string,
-    {
-      bids: Array<{ qty: number; price: number }>;
-      asks: Array<{ qty: number; price: number }>;
-      depth?: { totalBidTons: number; bestBid: number | null; bidCount: number; totalAskTons: number; bestAsk: number | null; askCount: number };
-    }
-  >;
-  space: { asks: Array<{ name: string; tons: number; rate: number; ownerCorpId: string }> };
-  assets: Array<{ name: string; kind: string; price: number; assetType: string }>;
-}
-
 const SPEEDS = [1, 60, 240, 1000, 10000];
 
 function parentOf(id: string): string | null {
@@ -91,7 +83,9 @@ export function App() {
   const [focus, setFocus] = useState<Focus>({ level: "system" });
   const [selected, setSelected] = useState("earth");
   const [corpId, setCorpId] = useState<string | null>(null);
-  const [market, setMarket] = useState<Market | null>(null);
+  const [market, setMarket] = useState<MarketView | null>(null);
+  const [tradeEpoch, setTradeEpoch] = useState(0);
+  const [ownedBriefing, setOwnedBriefing] = useState<BriefingView | null>(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const clockCorps = useRef<string[]>([]);
@@ -297,8 +291,14 @@ export function App() {
     let cancel = false;
     fetch(`/api/markets/${selected}`)
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancel) setMarket(data);
+      .then((data: MarketView | null) => {
+        if (cancel) return;
+        if (!data) {
+          setMarket(null);
+          return;
+        }
+        if (typeof data.bodyId === "string" && data.bodyId !== selected) return;
+        setMarket(data);
       })
       .catch(() => {
         if (!cancel) setMarket(null);
@@ -306,7 +306,27 @@ export function App() {
     return () => {
       cancel = true;
     };
-  }, [selected]);
+  }, [selected, tradeEpoch]);
+
+  useEffect(() => {
+    if (!control) return;
+    const epoch = controlEpoch.current;
+    const token = controlToken.current;
+    if (!token) return;
+    let cancel = false;
+    loadBriefing(token)
+      .then((view) => {
+        if (cancel || controlEpoch.current !== epoch) return;
+        setOwnedBriefing(view);
+      })
+      .catch((err: unknown) => {
+        if (cancel || controlEpoch.current !== epoch) return;
+        if (err instanceof TokenRejected) forgetControl(TOKEN_REJECTED);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [control, tradeEpoch]);
 
   const shipSig = (snapshot?.ships ?? [])
     .map((ship) => `${ship.id}:${ship.state}:${ship.ownerId}:${ship.bodyId}:${ship.flight?.departAt ?? ""}:${ship.flight?.toBodyId ?? ""}`)
@@ -392,7 +412,9 @@ export function App() {
     setPendingRestore(false);
     setControlError(null);
     setControlNotice(notice);
+    setOwnedBriefing(null);
   };
+  const afterTrade = () => setTradeEpoch((n) => n + 1);
   const holdToken = (token: string, corpId: string) => {
     controlToken.current = token;
     const store = browserStore();
@@ -750,30 +772,20 @@ export function App() {
             {getBody(selected).parentId ? ` of ${getBody(getBody(selected).parentId!).name}` : ""}. Click a body to focus its orbit.
           </p>
           <h2>Market</h2>
-          {market && Object.values(market.commodities).some((book) => (book.depth?.bidCount ?? book.bids.length) > 0 || (book.depth?.askCount ?? book.asks.length) > 0) ? (
-            <table>
-              <thead>
-                <tr>
-                  <th>Commodity</th>
-                  <th>Bid</th>
-                  <th>Ask</th>
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(market.commodities)
-                  .filter(([, book]) => (book.depth?.bidCount ?? book.bids.length) > 0 || (book.depth?.askCount ?? book.asks.length) > 0)
-                  .map(([name, book]) => (
-                    <tr key={name}>
-                      <td>{name}</td>
-                      <td className="num">{book.depth?.bestBid != null ? `${book.depth.bestBid} · ${book.depth.totalBidTons} t` : book.bids[0] ? book.bids[0].price : "—"}</td>
-                      <td className="num">{book.depth?.bestAsk != null ? `${book.depth.bestAsk} · ${book.depth.totalAskTons} t` : book.asks[0] ? book.asks[0].price : "—"}</td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          ) : (
-            <p className="muted">No resting commodity orders.</p>
-          )}
+          <BodyMarket
+            market={market}
+            bodyId={selected}
+            bodyName={getBody(selected).name}
+            controlling={control !== null}
+            corpId={control?.id ?? null}
+            orders={ownedBriefing?.orders ?? []}
+            alerts={ownedBriefing?.alerts ?? []}
+            standingOrders={ownedBriefing?.standingOrders ?? []}
+            feeRate={readFeeRate(market?.fee)}
+            getToken={() => controlToken.current}
+            onChanged={afterTrade}
+            onRejected={() => forgetControl(TOKEN_REJECTED)}
+          />
           <h2>Warehouses</h2>
           {bodyWarehouses.length === 0 && <p className="muted">No warehouses here.</p>}
           {bodyWarehouses.map((row) => (
@@ -857,13 +869,19 @@ export function App() {
       )}
       {commandOpen && control && (
         <CommandCenter
+          key={control.id}
           corpId={control.id}
           fallback={{ name: control.name, color: control.color }}
           names={Object.fromEntries((snapshot?.leaderboard ?? []).map((row) => [row.id, row.name]))}
+          revision={tradeEpoch}
+          focusBodyId={selected}
+          feeRate={readFeeRate(market?.fee)}
           getToken={() => controlToken.current}
           onClose={() => setCommandOpen(false)}
           onRelease={() => forgetControl(null)}
           onRejected={() => forgetControl(TOKEN_REJECTED)}
+          onChanged={afterTrade}
+          onBriefing={setOwnedBriefing}
           onIdentity={(next) => {
             setControl((current) => {
               if (current && current.id === next.id && current.name === next.name && current.color === next.color) return current;

@@ -157,6 +157,19 @@ export interface OrderView {
   lockedGoods: { commodity: string; tons: number } | null;
 }
 
+export interface StandingOrderView {
+  id: string;
+  bodyId: string;
+  commodity: string;
+  side: string;
+  targetTons: number;
+  limitPrice: number;
+  batchTons: number;
+  openOrderId: string | null;
+  fillableNow: boolean;
+  reason: string;
+}
+
 export interface FleetView {
   id: string;
   name: string;
@@ -190,6 +203,7 @@ export interface BriefingView {
   sites: SiteView[];
   fleet: FleetView[];
   orders: OrderView[];
+  standingOrders: StandingOrderView[];
   standingOrderCount: number;
   constructions: ConstructionView[];
   offerCounts: { incoming: number; outgoing: number };
@@ -356,6 +370,25 @@ function parseGoods(raw: unknown): { commodity: string; tons: number } | null {
   return { commodity, tons };
 }
 
+function parseStanding(raw: unknown): StandingOrderView | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const id = asString(row.id);
+  if (!id) return null;
+  return {
+    id,
+    bodyId: asString(row.bodyId) ?? "",
+    commodity: asString(row.commodity) ?? "",
+    side: asString(row.side) ?? "",
+    targetTons: asNumber(row.targetTons) ?? 0,
+    limitPrice: asNumber(row.limitPrice) ?? 0,
+    batchTons: asNumber(row.batchTons) ?? 0,
+    openOrderId: asString(row.openOrderId),
+    fillableNow: row.fillableNow === true,
+    reason: typeof row.reason === "string" ? row.reason : "",
+  };
+}
+
 function parseOrder(raw: unknown): OrderView | null {
   const row = asRecord(raw);
   if (!row) return null;
@@ -419,6 +452,7 @@ export function parseBriefing(value: unknown): BriefingView | null {
   const name = asString(corp.name);
   if (!id || !name) return null;
   const orders = asArray(root.orders).map(parseOrder).filter((order): order is OrderView => order !== null);
+  const standingOrders = asArray(root.standingOrders).map(parseStanding).filter((row): row is StandingOrderView => row !== null);
   const offers = asRecord(root.offers);
   return {
     corp: {
@@ -440,7 +474,8 @@ export function parseBriefing(value: unknown): BriefingView | null {
       .filter((site): site is SiteView => site !== null),
     fleet: asArray(root.fleet).map(parseFleet).filter((ship): ship is FleetView => ship !== null),
     orders,
-    standingOrderCount: asArray(root.standingOrders).length,
+    standingOrders,
+    standingOrderCount: standingOrders.length,
     constructions: asArray(root.constructions).map(parseConstruction).filter((job): job is ConstructionView => job !== null),
     offerCounts: {
       incoming: asArray(offers?.incoming).length,
@@ -503,12 +538,17 @@ async function fetchMail(token: string, box: "inbox" | "sent"): Promise<MailView
   return asArray(body?.messages).map(parseMail).filter((message): message is MailView => message !== null);
 }
 
-export async function loadCommand(token: string): Promise<CommandSnapshot> {
+export async function loadBriefing(token: string): Promise<BriefingView> {
   const briefingRes = await fetch("/api/me/briefing", { headers: authHeaders(token) });
   if (briefingRes.status === 401) throw new TokenRejected();
   if (!briefingRes.ok) throw new Error(await readError(briefingRes));
   const briefing = parseBriefing(await briefingRes.json().catch(() => null));
   if (!briefing) throw new Error("The briefing was missing the corporation.");
+  return briefing;
+}
+
+export async function loadCommand(token: string): Promise<CommandSnapshot> {
+  const briefing = await loadBriefing(token);
 
   const [eventsResult, inboxResult, sentResult] = await Promise.all([
     fetchRecentEvents(token).then(
@@ -563,4 +603,297 @@ export function lockSummary(order: Pick<OrderView, "lockedCredits" | "lockedGood
     parts.push(`${formatCredits(order.lockedGoods.tons)} t ${commodityLabel(order.lockedGoods.commodity)}`);
   }
   return parts.length ? parts.join(", ") : "nothing";
+}
+
+/** The eight commodities the exchange lists. Market payloads may add names later; callers can append those. */
+export const COMMODITIES = [
+  "water_ice",
+  "metal_ore",
+  "rare_minerals",
+  "propellant",
+  "refined_metals",
+  "life_support",
+  "machinery_parts",
+  "electronics",
+] as const;
+
+/** Buyer fee on commodity trades. The market payload's `fee` overrides this when it is present. */
+export const DEFAULT_FEE_RATE = 0.01;
+
+export function readFeeRate(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0 && value < 1) return value;
+  return DEFAULT_FEE_RATE;
+}
+
+export function formatFeePercent(rate: number): string {
+  if (!Number.isFinite(rate) || rate < 0) return "0%";
+  const pct = Math.round(rate * 10000) / 100;
+  return `${Number.isInteger(pct) ? pct.toFixed(0) : String(pct)}%`;
+}
+
+export function formatAmount(n: number): string {
+  if (!Number.isFinite(n)) return "0";
+  const rounded = Math.round(n * 1e6) / 1e6;
+  return rounded.toLocaleString(undefined, { maximumFractionDigits: 6 });
+}
+
+export function sideLabel(side: string): string {
+  if (side === "buy") return "bid";
+  if (side === "sell") return "ask";
+  return side;
+}
+
+export function quantityInput(n: number): string {
+  if (!Number.isFinite(n) || n <= 1e-9) return "";
+  return String(Math.round(n * 1e6) / 1e6);
+}
+
+export function commodityChoices(extra: Iterable<string> | undefined): string[] {
+  const ordered: string[] = [...COMMODITIES];
+  if (!extra) return ordered;
+  for (const name of extra) {
+    if (name && !ordered.includes(name)) ordered.push(name);
+  }
+  return ordered;
+}
+
+export interface OrderDraft {
+  bodyId: string;
+  commodity: string;
+  side: "buy" | "sell";
+  quantity: number;
+  price: number;
+}
+
+export interface StandingDraft {
+  bodyId: string;
+  commodity: string;
+  side: "buy" | "sell";
+  targetTons: number;
+  limitPrice: number;
+  batchTons: number;
+}
+
+export interface PlacedOrder {
+  id: string;
+  filled: number;
+  resting: number;
+  feeRate: number;
+}
+
+function round6(n: number): number {
+  return Math.round(n * 1e6) / 1e6;
+}
+
+export function orderReserve(draft: Pick<OrderDraft, "side" | "quantity" | "price">, feeRate: number): { credits: number; tons: number } {
+  if (draft.side === "buy") return { credits: round6(draft.quantity * draft.price * (1 + feeRate)), tons: 0 };
+  return { credits: 0, tons: round6(draft.quantity) };
+}
+
+export function reservePreview(draft: OrderDraft, feeRate: number, placeName: string): string {
+  const pct = formatFeePercent(feeRate);
+  const where = placeName.trim() || draft.bodyId;
+  const goods = `${formatAmount(draft.quantity)} t ${commodityLabel(draft.commodity)}`;
+  const price = `${formatAmount(draft.price)} cr`;
+  const reserve = orderReserve(draft, feeRate);
+  if (draft.side === "buy") {
+    return `Bid ${goods} at ${price} on ${where}. Buyer fee ${pct}. This reserves ${formatAmount(reserve.credits)} credits.`;
+  }
+  return `Ask ${goods} at ${price} on ${where}. Buyer fee ${pct}. This reserves ${formatAmount(reserve.tons)} tonnes.`;
+}
+
+export function placeResultNote(result: Pick<PlacedOrder, "filled" | "resting">, side: "buy" | "sell"): string {
+  const name = side === "buy" ? "Bid" : "Ask";
+  const filled = result.filled > 1e-9;
+  const resting = result.resting > 1e-9;
+  if (filled && resting) return `${name} filled ${formatAmount(result.filled)} t. ${formatAmount(result.resting)} t is still resting.`;
+  if (filled) return `${name} filled ${formatAmount(result.filled)} t.`;
+  if (resting) return `${name} is resting ${formatAmount(result.resting)} t.`;
+  return `${name} was accepted and is no longer open.`;
+}
+
+function positiveField(raw: string, label: string): { ok: true; value: number } | { ok: false; error: string } {
+  const value = Number(raw.trim());
+  if (!Number.isFinite(value) || value <= 0) return { ok: false, error: `${label} must be greater than 0.` };
+  return { ok: true, value };
+}
+
+export function parseOrderDraft(input: {
+  bodyId: string;
+  commodity: string;
+  side: string;
+  quantity: string;
+  price: string;
+}): { ok: true; draft: OrderDraft } | { ok: false; error: string } {
+  const bodyId = input.bodyId.trim();
+  const commodity = input.commodity.trim();
+  if (!bodyId) return { ok: false, error: "Choose a body." };
+  if (!commodity) return { ok: false, error: "Choose a commodity." };
+  if (input.side !== "buy" && input.side !== "sell") return { ok: false, error: "Choose bid or ask." };
+  const quantity = positiveField(input.quantity, "Quantity");
+  if (!quantity.ok) return quantity;
+  const price = positiveField(input.price, "Price");
+  if (!price.ok) return price;
+  return { ok: true, draft: { bodyId, commodity, side: input.side, quantity: quantity.value, price: price.value } };
+}
+
+export function parseStandingDraft(input: {
+  bodyId: string;
+  commodity: string;
+  side: string;
+  targetTons: string;
+  limitPrice: string;
+  batchTons: string;
+}): { ok: true; draft: StandingDraft } | { ok: false; error: string } {
+  const bodyId = input.bodyId.trim();
+  const commodity = input.commodity.trim();
+  if (!bodyId) return { ok: false, error: "Choose a body." };
+  if (!commodity) return { ok: false, error: "Choose a commodity." };
+  if (input.side !== "buy" && input.side !== "sell") return { ok: false, error: "Choose bid or ask." };
+  const targetTons = positiveField(input.targetTons, "Target tonnes");
+  if (!targetTons.ok) return targetTons;
+  const limitPrice = positiveField(input.limitPrice, "Limit price");
+  if (!limitPrice.ok) return limitPrice;
+  const batchTons = positiveField(input.batchTons, "Batch tonnes");
+  if (!batchTons.ok) return batchTons;
+  return {
+    ok: true,
+    draft: {
+      bodyId,
+      commodity,
+      side: input.side,
+      targetTons: targetTons.value,
+      limitPrice: limitPrice.value,
+      batchTons: batchTons.value,
+    },
+  };
+}
+
+function orderMention(alert: string, orderId: string): boolean {
+  let from = 0;
+  while (from < alert.length) {
+    const at = alert.indexOf(orderId, from);
+    if (at < 0) return false;
+    const before = at === 0 ? "" : alert.charAt(at - 1);
+    const after = at + orderId.length >= alert.length ? "" : alert.charAt(at + orderId.length);
+    const boundary = (ch: string) => ch === "" || /[^A-Za-z0-9_]/.test(ch);
+    if (boundary(before) && boundary(after)) return true;
+    from = at + 1;
+  }
+  return false;
+}
+
+export function alertsForOrder(alerts: readonly string[], orderId: string): string[] {
+  if (!orderId) return [];
+  return alerts.filter((alert) => orderMention(alert, orderId));
+}
+
+export function standingParent(orderId: string, standing: readonly StandingOrderView[]): StandingOrderView | null {
+  return standing.find((row) => row.openOrderId === orderId) ?? null;
+}
+
+export interface BookLevel {
+  id: string;
+  commodity: string;
+  side: "buy" | "sell";
+  qty: number;
+  price: number;
+  corpId: string;
+}
+
+function asLevel(raw: unknown, commodity: string, side: "buy" | "sell"): BookLevel | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const id = asString(row.id);
+  const corpId = asString(row.corpId);
+  const qty = asNumber(row.qty);
+  const price = asNumber(row.price);
+  if (!id || !corpId || qty == null || price == null) return null;
+  return { id, commodity, side, qty, price, corpId };
+}
+
+export function bookLevels(commodities: unknown): BookLevel[] {
+  const books = asRecord(commodities);
+  if (!books) return [];
+  const levels: BookLevel[] = [];
+  for (const [commodity, book] of Object.entries(books)) {
+    const record = asRecord(book);
+    if (!record) continue;
+    for (const raw of asArray(record.bids)) {
+      const level = asLevel(raw, commodity, "buy");
+      if (level) levels.push(level);
+    }
+    for (const raw of asArray(record.asks)) {
+      const level = asLevel(raw, commodity, "sell");
+      if (level) levels.push(level);
+    }
+  }
+  return levels;
+}
+
+function failureMessage(res: Response, body: Record<string, unknown> | null): string {
+  const message = body && typeof body.message === "string" ? body.message.trim() : "";
+  return publicMessage(message || `Request failed (${res.status}).`);
+}
+
+async function sendJson(
+  token: string,
+  path: string,
+  method: string,
+  payload?: unknown,
+): Promise<{ res: Response; body: Record<string, unknown> | null }> {
+  const headers: Record<string, string> = { ...authHeaders(token) };
+  const init: RequestInit = { method, headers };
+  if (payload !== undefined) {
+    headers["content-type"] = "application/json";
+    init.body = JSON.stringify(payload);
+  }
+  const res = await fetch(path, init);
+  if (res.status === 401) throw new TokenRejected();
+  const body = asRecord(await res.json().catch(() => null));
+  return { res, body };
+}
+
+export async function placeOrder(token: string, draft: OrderDraft): Promise<PlacedOrder> {
+  const { res, body } = await sendJson(token, "/api/orders", "POST", {
+    bodyId: draft.bodyId,
+    commodity: draft.commodity,
+    side: draft.side,
+    quantity: draft.quantity,
+    price: draft.price,
+  });
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const id = body ? asString(body.id) : null;
+  if (!id) throw new Error("The server did not return an order id.");
+  return {
+    id,
+    filled: asNumber(body?.filled) ?? 0,
+    resting: asNumber(body?.resting) ?? 0,
+    feeRate: asNumber(body?.feeRate) ?? DEFAULT_FEE_RATE,
+  };
+}
+
+export async function cancelOrder(token: string, orderId: string): Promise<void> {
+  const { res, body } = await sendJson(token, `/api/orders/${encodeURIComponent(orderId)}`, "DELETE");
+  if (!res.ok) throw new Error(failureMessage(res, body));
+}
+
+export async function placeStanding(token: string, draft: StandingDraft): Promise<{ id: string }> {
+  const { res, body } = await sendJson(token, "/api/standing-orders", "POST", {
+    bodyId: draft.bodyId,
+    commodity: draft.commodity,
+    side: draft.side,
+    targetTons: draft.targetTons,
+    limitPrice: draft.limitPrice,
+    batchTons: draft.batchTons,
+  });
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const id = body ? asString(body.id) : null;
+  if (!id) throw new Error("The server did not return a standing order id.");
+  return { id };
+}
+
+export async function cancelStanding(token: string, id: string): Promise<void> {
+  const { res, body } = await sendJson(token, `/api/standing-orders/${encodeURIComponent(id)}`, "DELETE");
+  if (!res.ok) throw new Error(failureMessage(res, body));
 }
