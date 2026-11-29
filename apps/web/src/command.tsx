@@ -19,11 +19,12 @@ import {
   type ReservationView,
 } from "./control";
 import { OrderTicket, RestingOrder, StandingOrderRow, StandingTicket, tradeBodies } from "./orders";
+import { FleetShipOps } from "./shipOps";
 
 /**
  * `data-section-actions` is where a section's controls live.
  * Commodity orders and standing orders attach to Orders. Inventory rows bid and ask in place.
- * Launch, construction, offers, and messages stay empty.
+ * Fleet rows load, quote, launch, and list that ship. Construction, offers, and messages stay empty.
  */
 function Section(props: { id: string; title: string; actions?: ReactNode; children: ReactNode }) {
   return (
@@ -429,25 +430,35 @@ export function CommandCenter(props: {
                 <Section id="fleet" title="Fleet">
                   {briefing.fleet.length === 0 && <p className="muted">No ships.</p>}
                   {briefing.fleet.map((ship) => (
-                    <button
-                      key={ship.id}
-                      type="button"
-                      className="shipbtn"
-                      data-ship-id={ship.id}
-                      onClick={() =>
-                        props.onSelectShip({
-                          id: ship.id,
-                          state: ship.state,
-                          bodyId: ship.bodyId ?? ship.from ?? "",
-                        })
-                      }
-                    >
-                      <b>{ship.name}</b>
-                      <span className="muted"> · {fleetPlace(ship)}</span>
-                      <div className="muted">
-                        Tank {formatTons(ship.tank)} t · cargo {formatTons(ship.cargo)} / {formatTons(ship.capacity)} t
-                      </div>
-                    </button>
+                    <div key={ship.id} className="fleet-ship" data-ship-id={ship.id}>
+                      <button
+                        type="button"
+                        className="shipbtn"
+                        data-ship-id={ship.id}
+                        onClick={() =>
+                          props.onSelectShip({
+                            id: ship.id,
+                            state: ship.state,
+                            bodyId: ship.bodyId ?? ship.from ?? "",
+                          })
+                        }
+                      >
+                        <b>{ship.name}</b>
+                        <span className="muted"> · {fleetPlace(ship)}</span>
+                        <div className="muted">
+                          Tank {formatTons(ship.tank)} t · cargo {formatTons(ship.cargo)} / {formatTons(ship.capacity)} t
+                        </div>
+                      </button>
+                      <FleetShipOps
+                        shipId={ship.id}
+                        hint={`${ship.state}|${ship.bodyId ?? ""}|${ship.from ?? ""}|${ship.to ?? ""}|${ship.tank}|${ship.cargo}`}
+                        revision={props.revision}
+                        sites={briefing.sites}
+                        getToken={props.getToken}
+                        onRejected={props.onRejected}
+                        onChanged={props.onChanged}
+                      />
+                    </div>
                   ))}
                 </Section>
                 <Section id="messages" title="Messages">

@@ -824,12 +824,17 @@ export function App() {
         {shipId && (
           <ShipCard
             shipId={shipId}
+            controlId={control?.id ?? null}
+            sites={ownedBriefing?.sites ?? []}
+            getToken={() => controlToken.current}
             onClose={() => setShipId(null)}
             onOpenOwner={(ownerId) => {
               setShipsOpen(false);
               setAsset(null);
               setCorpId(ownerId);
             }}
+            onRejected={() => forgetControl(TOKEN_REJECTED)}
+            onChanged={afterTrade}
           />
         )}
       </div>

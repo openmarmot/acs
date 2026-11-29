@@ -66,6 +66,16 @@ Choosing a ship frames it. An orbiting ship, including one whose departure is st
 
 The card is filled by `GET /api/ships/:id`, which needs no token and returns none. It shows the name, id, class, owner (in the corporation color; choosing the owner opens that corporation), state, and either the body it is at or the origin, destination, departure, and ETA. Then cargo by commodity, propellant against tank capacity, hold capacity, dry mass, Isp, crew, the ask price or "not listed", and recent public events that mention the ship.
 
+While you control the corporation that owns the ship, the card adds actions under those facts. Any other ship stays the read above. With nobody under your control, the card stays that read as well. Release removes the actions at once.
+
+**Load** and **Unload** call `POST /api/ships/:id/load` and `POST /api/ships/:id/unload`. The form names the commodity, the quantity, the source, and the destination, and it asks you to confirm. Propellant moves between site storage and the propellant tank. Every other commodity moves between site storage and the cargo hold. Propellant does not go into the hold, and the hold is not where propellant is taken from. The server does not take a container id. Load draws unreserved tonnes from your warehouses and rented bays at that body, skipping this ship. Unload fills those same kinds of containers, and the server chooses which ones. The form says that. When the briefing is already loaded, the form can also show that commodity's site inventory, labeled as site inventory: docked holds are in that sum, and the tank is not. If the call fails, the form shows the error text from the API. After a move, the card and the command center reload from the server. The tonnes in the result line are the tonnes the server said it moved.
+
+**Quote flight** calls `GET /api/ships/:id/quote`. You pick a destination. The card lists each option the server returns: the minimum-Δv option, and a faster option when the server includes one. It does not add an option the response left out. For each option it shows the burn, the tank after, the departure, and the arrival from that quote. It does not compute a burn of its own. The quote states the filing rules. A filed flight takes the hold off site inventory immediately, even while departure is still ahead. The burn counts leftover propellant in the tank, so a fuller tank burns more than an exact load. Launch clears the ask price.
+
+**Review launch** asks the server for that option again, and the confirm repeats those figures and the same rules. **Confirm launch** calls `POST /api/ships/:id/launch` with that destination and that preference. The line after a launch is the launch response, not the earlier quote. **Cancel launch** calls `POST /api/ships/:id/cancel-launch`, and it asks first. It is offered only while a departure is filed and the ship has not left. The server returns the burned propellant to the tank, up to the room left in the tank. The card does not invent that refund. A ship already in transit has no load, unload, quote, launch, or list actions.
+
+**List for sale** calls `POST /api/assets/list` with the price you confirm. Tank propellant and hold cargo convey with the hull if it sells. **Unlist** calls `POST /api/assets/unlist`, and it asks first. Buying someone else's listing is not on this card.
+
 ## A corporation
 
 The sheet covers most of the screen. The activity line stays at the top, with **Control this corporation** next to **Connect AI**. If this browser already controls that corporation, those buttons are **Command center** and **Release control**. Credits, population, ship count, and facility count sit under the name. A legacy agency is marked as one.
@@ -84,7 +94,7 @@ A facility card shows the kind, the owner, the body, capacity, output, inputs, c
 
 **Control this corporation** uses that same token read. The token is stored in localStorage for this origin. It is not put in the address bar, and the page does not show it. Release forgets the token in this browser. The corporation and its token stay on the server, so Connect AI can still copy them.
 
-The top bar then says **You are &lt;name&gt;**, in that corporation's color, with **Command** and **Release**. Open another corporation and choose **Control this corporation** to switch. The previous token is replaced. The sheet says so before you do. Release closes the command center, and the market drops its order buttons at the same time.
+The top bar then says **You are &lt;name&gt;**, in that corporation's color, with **Command** and **Release**. Open another corporation and choose **Control this corporation** to switch. The previous token is replaced. The sheet says so before you do. Release closes the command center, and the market drops its order buttons at the same time. An open ship card drops its load, launch, and list actions at the same time.
 
 Controlling a corporation does not stop an agent that already has the token. You and that agent are the same corporation. The command center's authenticated reads count toward the activity dot. The clock still does not.
 
@@ -104,7 +114,7 @@ Standing orders are listed in the same section: commodity, side, target tonnes, 
 
 The same place and cancel actions are on the body's market panel. After any of them, the command center and that market reload from the server. The page does not match bids against asks itself.
 
-Construction in progress has no build or cancel button. The fleet: click a ship to frame it and open the ship card, and the command center closes when you do. Offers stay a count. Inbox and sent mail. Recent events. There is still no control here to launch, build, lease, or send an offer.
+Construction in progress has no build or cancel button. The fleet lists each of your ships. The name still frames that ship and opens the card, and the command center closes when you do. Under the name are the same load, unload, quote, launch, cancel, list, and unlist actions as on the card, with the same confirms. They are your ships, because this fleet is the corporation you control. Offers stay a count. Inbox and sent mail. Recent events. There is still no control here to build, lease, or send an offer.
 
 ## Keys
 

@@ -399,7 +399,18 @@ th { color: var(--dim); font-weight: 500; }
 .asset-card dt { color: var(--dim); }
 .asset-card dd { margin: 0; }
 .asset-card .feed { margin-top: 8px; }
+.asset-card.ship { width: min(460px, calc(100vw - 24px)); }
 .asset-card.ship dl { grid-template-columns: 108px minmax(0, 1fr); }
+.ship-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.fleet-ship { margin: 0 0 10px; }
+.fleet-ops { margin: 0 0 4px 6px; }
+.leg { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin: 8px 0; }
+.leg h4 { margin: 0 0 4px; font-size: 13px; font-weight: 650; }
+.leg-figures { margin: 4px 0 0; display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 2px 8px; font-size: 13px; }
+.leg-figures dt { color: var(--dim); }
+.leg-figures dd { margin: 0; }
+.route { margin: 8px 0; font-size: 13px; line-height: 1.45; }
+.route b { font-weight: 600; }
 .asset-card .ownerbtn {
   display: inline-flex;
   align-items: center;
