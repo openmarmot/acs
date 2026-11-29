@@ -208,8 +208,14 @@ export function CorpPanel(props: {
   loading: boolean;
   error: string | null;
   now: number;
+  controlling: boolean;
+  otherControlName: string | null;
+  controlError: string | null;
   onClose: () => void;
   onConnect: () => void;
+  onTakeControl: () => void;
+  onOpenCommand: () => void;
+  onRelease: () => void;
   onSelectShip: (ship: CorpShip) => void;
   onSelectAsset: (asset: AssetRef) => void;
 }) {
@@ -236,6 +242,20 @@ export function CorpPanel(props: {
             <p className="activity">{phrase}</p>
           </div>
           <div className="head-actions">
+            {props.controlling ? (
+              <>
+                <button type="button" className="action inline" data-action="open-command" onClick={props.onOpenCommand}>
+                  Command center
+                </button>
+                <button type="button" className="action inline" data-action="release-control" onClick={props.onRelease}>
+                  Release control
+                </button>
+              </>
+            ) : (
+              <button type="button" className="action inline" data-action="control-corp" onClick={props.onTakeControl}>
+                Control this corporation
+              </button>
+            )}
             <button type="button" className="action inline" onClick={props.onConnect}>
               Connect AI
             </button>
@@ -244,6 +264,10 @@ export function CorpPanel(props: {
             </button>
           </div>
         </div>
+        {props.otherControlName && !props.controlling && (
+          <p className="muted">You are {props.otherControlName}. Controlling this corporation switches.</p>
+        )}
+        {props.controlError && <p className="warn">{props.controlError}</p>}
         <p className="stats">
           <b>{Math.round(credits).toLocaleString()}</b> credits · population {population.toLocaleString()} · {counted(shipCount, "ship", "ships")} · {counted(facilityCount, "facility", "facilities")}
           {corp.legacy ? " · legacy agency" : ""}

@@ -1,6 +1,6 @@
 # Architecture
 
-ACS is a single-process simulation with a shared astrodynamics package. `apps/server` owns the economy and the clock. `apps/web` is a read-only observer plus local clock controls. Both import `@acs/astro`, so a ship drawn in the browser is on the same arc the server is integrating.
+ACS is a single-process simulation with a shared astrodynamics package. `apps/server` owns the economy and the clock. `apps/web` is the observer: the picture, the clock, and control of one corporation from this browser. Both import `@acs/astro`, so a ship drawn in the browser is on the same arc the server is integrating.
 
 ```
 packages/astro   Kepler states, Lambert, planRoutes
@@ -163,11 +163,11 @@ Commodity trades and asset buys charge the buyer 1% of the price. The fee is des
 
 ### Legacy seed
 
-Terra Directorate (Earth), Luna Compact (Moon), and Mars Authority (Mars) are corporations with the same rules as anyone else. They start with population because they own facilities and ships, with warehouses that list spare volume, with commodity asks and standing orders, and with haulers, a tanker, a tug, and a small rare-mineral mine listed for sale. Their tokens are stored and can be copied from the observer's Connect AI button.
+Terra Directorate (Earth), Luna Compact (Moon), and Mars Authority (Mars) are corporations with the same rules as anyone else. They start with population because they own facilities and ships, with warehouses that list spare volume, with commodity asks and standing orders, and with haulers, a tanker, a tug, and a small rare-mineral mine listed for sale. Their tokens are stored and can be copied from the observer's Connect AI button, or held by Control this corporation. The observer keeps that token in localStorage.
 
 ## HTTP and the observer
 
-Fastify serves the JSON API, `/play.md`, and `/ARCHITECTURE.md`. A WebSocket at `/ws` pushes `{type:"world", snapshot}` after mutations and on the clock tick. The snapshot carries the clock, ships (including arc initial conditions), facilities, warehouses, the public event tail (`simTime`, `iso`, `type`, `message`), and the leaderboard (including each corporation's `lastActiveMs`). The bearer token is not on that payload. `GET /api/corporations/:id/token` is the unauthenticated read the observer uses for Connect AI.
+Fastify serves the JSON API, `/play.md`, and `/ARCHITECTURE.md`. A WebSocket at `/ws` pushes `{type:"world", snapshot}` after mutations and on the clock tick. The snapshot carries the clock, ships (including arc initial conditions), facilities, warehouses, the public event tail (`simTime`, `iso`, `type`, `message`), and the leaderboard (including each corporation's `lastActiveMs`). The bearer token is not on that payload. `GET /api/corporations/:id/token` is the unauthenticated read the observer uses for Connect AI and for Control this corporation. The token is not put in the URL.
 
 `GET /api/ships` is a public read of every ship: id, name, class, owner, status (`orbiting`, `departing`, or `in_transit`), dry mass, Isp, tank (`tankTons`, `tankCapacity`, `fuelCapacity`), cargo capacity, hold, and, when a flight is filed, the origin, destination, departure and arrival as sim-time ISO strings, `propellantBurn`, and `tankAfter`. It omits trajectory samples and tokens. `GET /api/ships/:id` is the same public read for one hull, plus `ownerColor`, `bodyName`, `crew`, and recent public events whose payload quotes the ship id or whose message names it. It does not require a token and it does not return one. `GET /api/ships/:id/quote` and launch with `dryRun: true` price a flight for that hull without burning. The launch response uses that same selected leg (`departIso`, `arriveIso`, `propellantBurn`, `tankAfter`) and `askPrice: null`, because launch clears a listing. `GET /api/routes/plan` stays the generic per-tonne planner (`referencePropellantPerTonneDry`, `notShipSpecific: true`). `GET /api/schema` lists every route with method, path, whether a token is required, and one example. Unknown `/api` paths, and any missing path ending in `.json`, are a JSON 404 rather than the observer page.
 

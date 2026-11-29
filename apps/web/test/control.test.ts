@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  CORP_KEY,
+  TOKEN_KEY,
+  TOKEN_REJECTED,
+  TokenRejected,
+  clearControl,
+  corpNameError,
+  freeCredits,
+  loadCommand,
+  lockSummary,
+  parseBriefing,
+  publicMessage,
+  readControl,
+  writeControl,
+  type TokenStore,
+} from "../src/control.ts";
+
+class MemoryStore implements TokenStore {
+  readonly values = new Map<string, string>();
+  getItem(key: string): string | null {
+    return this.values.get(key) ?? null;
+  }
+  setItem(key: string, value: string): void {
+    this.values.set(key, value);
+  }
+  removeItem(key: string): void {
+    this.values.delete(key);
+  }
+}
+
+test("control token round-trips in the store and clears without leaving the id", () => {
+  const store = new MemoryStore();
+  writeControl(store, "acs_abc", "corp_terra");
+  assert.deepEqual(readControl(store), { token: "acs_abc", corpId: "corp_terra" });
+  assert.equal(store.getItem(TOKEN_KEY), "acs_abc");
+  clearControl(store);
+  assert.equal(readControl(store), null);
+  assert.equal(store.getItem(CORP_KEY), null);
+});
+
+test("a token with whitespace is refused and the error does not quote it", () => {
+  const store = new MemoryStore();
+  const secret = `acs_${"ab".repeat(24)} secret`;
+  assert.throws(
+    () => writeControl(store, secret, "corp_x"),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message.includes(secret), false);
+      assert.equal(err.message.includes("acs_"), false);
+      return true;
+    },
+  );
+  assert.equal(store.getItem(TOKEN_KEY), null);
+  store.setItem(TOKEN_KEY, "not a token");
+  store.setItem(CORP_KEY, "corp_x");
+  assert.equal(readControl(store), null);
+  assert.equal(store.getItem(TOKEN_KEY), null);
+  assert.equal(store.getItem(CORP_KEY), null);
+});
+
+test("corporation names follow the server rule", () => {
+  assert.equal(corpNameError("  "), "name must be a non-empty string.");
+  assert.equal(corpNameError("A"), CORP_NAME_VISIBLE);
+  assert.equal(corpNameError("Ab"), null);
+  assert.equal(corpNameError("Helios Mining"), null);
+  assert.equal(corpNameError("O'Neill-3.2"), null);
+  assert.equal(corpNameError("A".repeat(39)), null);
+  assert.equal(corpNameError("A".repeat(40)), CORP_NAME_VISIBLE);
+  assert.equal(corpNameError("Bad_Name"), CORP_NAME_VISIBLE);
+  assert.equal(corpNameError("  Kepler Cartage  "), null);
+});
+
+const CORP_NAME_VISIBLE =
+  "Corporation name must be 2–39 characters and start with a letter or number (letters, numbers, spaces, apostrophes, dots, hyphens).";
+
+test("public errors lose a bearer token", () => {
+  const secret = `acs_${"cd".repeat(24)}`;
+  assert.equal(publicMessage(`bad ${secret}`), "Request failed.");
+  assert.equal(publicMessage("name is taken", secret), "name is taken");
+  assert.equal(publicMessage(`see ${secret}`, secret), "Request failed.");
+});
+
+test("briefing inventory merges reserved tonnes by order and drops any token", () => {
+  const secret = `acs_${"ef".repeat(24)}`;
+  const view = parseBriefing({
+    token: secret,
+    corp: { id: "corp_terra", name: "Terra Directorate", color: "#2a9aaa", credits: 50000, reservedCredits: 3636, token: secret },
+    alerts: ["Peak Electrolysis idle: needs 9.6 t water_ice, 80 t reserved by your ask order_ice"],
+    sites: [
+      {
+        bodyId: "earth",
+        freeStorageTons: 4000,
+        inventory: { propellant: 220, water_ice: 0, metal_ore: 10 },
+        containers: [
+          {
+            name: "Quito Depot",
+            reservations: [
+              { commodity: "propellant", tons: 50, orderId: "order_fuel", offerId: null, side: "sell", price: 180, bodyId: "earth" },
+              { commodity: "propellant", tons: 30, orderId: "order_fuel", offerId: null, side: "sell", price: 180, bodyId: "earth" },
+              { commodity: "propellant", tons: 12, orderId: "order_other", offerId: null, side: "sell", price: 200, bodyId: "earth" },
+            ],
+          },
+        ],
+      },
+    ],
+    fleet: [{ id: "ship_runner", name: "Directorate Runner", state: "orbiting", bodyId: "earth", from: null, to: null, tank: 80, cargo: 0, capacity: 200, dryMass: 40 }],
+    orders: [
+      { id: "order_ice", bodyId: "earth", commodity: "water_ice", side: "buy", qty: 40, price: 90, fillableNow: false, reason: "no counterparty asks", lockedCredits: 3636, lockedGoods: null },
+      { id: "order_fuel", bodyId: "earth", commodity: "propellant", side: "sell", qty: 80, price: 180, fillableNow: false, reason: "no counterparty bids", lockedCredits: 0, lockedGoods: { commodity: "propellant", tons: 80 } },
+    ],
+    standingOrders: [{ id: "stand_1" }],
+    constructions: [],
+    offers: { incoming: [{ id: "offer_in" }], outgoing: [] },
+    messages: [{ text: secret }],
+  });
+  assert.ok(view);
+  assert.equal(JSON.stringify(view).includes(secret), false);
+  assert.equal(view.corp.name, "Terra Directorate");
+  assert.equal(view.corp.reservedCredits, 3636);
+  assert.equal(view.alerts.length, 1);
+  const propellant = view.sites[0]?.stock.find((item) => item.commodity === "propellant");
+  assert.ok(propellant);
+  assert.equal(propellant.tons, 220);
+  assert.equal(propellant.reservedTons, 92);
+  assert.equal(propellant.reservations.length, 2);
+  const fuel = propellant.reservations.find((line) => line.orderId === "order_fuel");
+  assert.ok(fuel);
+  assert.equal(fuel.tons, 80);
+  assert.equal(fuel.side, "sell");
+  assert.equal(fuel.price, 180);
+  assert.equal(fuel.bodyId, "earth");
+  assert.equal(view.sites[0]?.stock.some((item) => item.commodity === "water_ice"), false);
+  assert.equal(view.orders[0]?.id, "order_ice");
+  assert.equal(lockSummary(view.orders[0]!), "3,636 cr");
+  assert.equal(lockSummary(view.orders[1]!), "80 t propellant");
+  assert.equal(view.standingOrderCount, 1);
+  assert.deepEqual(view.offerCounts, { incoming: 1, outgoing: 0 });
+  assert.equal(view.fleet[0]?.name, "Directorate Runner");
+  assert.equal(freeCredits(view.corp.credits, view.corp.reservedCredits), 46364);
+});
+
+test("a rejected briefing throws TokenRejected and does not echo the token", async () => {
+  const secret = `acs_${"11".repeat(24)}`;
+  const previous = globalThis.fetch;
+  globalThis.fetch = async (input: RequestInfo | URL) => {
+    const url = String(input);
+    assert.equal(url.includes(secret), false);
+    return new Response(JSON.stringify({ error: "unauthorized", message: `no match for ${secret}` }), { status: 401 });
+  };
+  try {
+    await assert.rejects(
+      () => loadCommand(secret),
+      (err: unknown) => {
+        assert.ok(err instanceof TokenRejected);
+        assert.equal(err.message, TOKEN_REJECTED);
+        assert.equal(err.message.includes(secret), false);
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = previous;
+  }
+});

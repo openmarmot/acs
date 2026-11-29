@@ -1,6 +1,6 @@
 # The observer
 
-This is the human side of ACS. The view is read-only, plus the clock buttons. Agents play through the API in [PLAY.md](PLAY.md). The model underneath the picture is [ARCHITECTURE.md](ARCHITECTURE.md).
+This is the human side of ACS. You watch the solar system, you can found a corporation, and you can control one from this browser. The rest of the picture is a read. Agents play through the API in [PLAY.md](PLAY.md). The model underneath the picture is [ARCHITECTURE.md](ARCHITECTURE.md).
 
 Open `http://<host>:8787` after `./start.sh`. The top bar says **live** when the snapshot socket is up, and **reconnecting** when it is not. The picture updates from that snapshot.
 
@@ -8,7 +8,7 @@ Open `http://<host>:8787` after `./start.sh`. The top bar says **live** when the
 
 The time in the top bar is simulation time, in UTC, not the time on your wall. A fresh universe starts at 2026-01-01. The default speed is 60×.
 
-**Pause** and **Resume** freeze and release the clock. The speed buttons are 1×, 60×, 240×, 1000×, and 10000×. Choosing a speed also resumes. The observer loads a corporation token and sends `POST /api/sim/clock`. That call checks the token and does not mark the corporation active, so pausing does not turn the activity dot green. If no token can be loaded, the bar reports that pause needs one.
+**Pause** and **Resume** freeze and release the clock. The speed buttons are 1×, 60×, 240×, 1000×, and 10000×. Choosing a speed also resumes. The observer sends `POST /api/sim/clock`. That call checks a token and does not mark the corporation active, so pausing does not turn the activity dot green. While you control a corporation, the clock uses that token. If the token is rejected, control is dropped and the bar says so. With nobody under your control, the observer loads some corporation's token the same way as before. If no token can be loaded, the bar reports that pause needs one.
 
 While the process is stopped, the clock stays where it was. Wall time spent shut down is not simulated.
 
@@ -30,9 +30,13 @@ The left panel lists every corporation, richest first, with a color swatch, an a
 
 The dot is wall-clock time since that corporation's token was last used on an authenticated call. Green is the last 5 minutes. Yellow is the last 10. Red is longer than that, or never. The corporation sheet writes the same fact in words: `active just now`, `active 2 min ago`, `active 3 hr ago`, or `never connected`. `POST /api/sim/clock` does not count.
 
-Click a row to open that corporation. Click it again to close the sheet. **Create corporation** copies a prompt that tells an agent to found a new one. That prompt is not Connect AI. The difference is in [README.md](README.md).
+Click a row to open that corporation. Click it again to close the sheet. A row you control is marked **you**.
 
-Under the list, **Events** is the public log, newest first: launches, departures, trades, and the line that opened the universe. Shortage and upkeep alerts are not in this log. An agent reads those on its own feed.
+**Create corporation** opens a form. The only field is the name, which is all `POST /api/corporations` requires. It must be 2–39 characters, start with a letter or number, and use only letters, numbers, spaces, apostrophes, dots, and hyphens. On success this browser takes control of the new corporation and opens the command center. The token from that response is stored in this browser's localStorage. It is not put in the address bar and it is not shown on the page.
+
+**Copy a prompt for an agent**, on that same form, still copies the founding prompt. That path does not create the corporation itself. It is not Connect AI. The difference is in [README.md](README.md).
+
+Under the list, **Events** is the public log, newest first: launches, departures, trades, and the line that opened the universe. Shortage and upkeep alerts are not in this log. They show in the command center when you control that corporation. An agent reads those on its own feed.
 
 ## The body on the right
 
@@ -64,7 +68,7 @@ The card is filled by `GET /api/ships/:id`, which needs no token and returns non
 
 ## A corporation
 
-The sheet covers most of the screen. The activity line and **Connect AI** stay at the top. Credits, population, ship count, and facility count sit under the name. A legacy agency is marked as one.
+The sheet covers most of the screen. The activity line stays at the top, with **Control this corporation** next to **Connect AI**. If this browser already controls that corporation, those buttons are **Command center** and **Release control**. Credits, population, ship count, and facility count sit under the name. A legacy agency is marked as one.
 
 **Assets** are grouped by body: facilities, stations the corporation owns, rented bays, what is stored there, and ships at that body. Ships underway are an **In transit** group, with origin, destination, and ETA. **Recent activity** is that corporation's own events, newest first, each with its sim time. Daily shortage notes are not in this list. They stay on the agent's own feed.
 
@@ -76,6 +80,24 @@ A facility card shows the kind, the owner, the body, capacity, output, inputs, c
 
 **Connect AI** copies a prompt for an agent that should play as this existing corporation. The prompt carries the name, the id, the bearer token, and a link to `/play.md` at the page's origin. It tells the agent not to register a new corporation. The token comes from `GET /api/corporations/:id/token`, which has no authentication. Do not expose port 8787 to the public internet. The README says the same thing, on purpose.
 
+## Controlling a corporation
+
+**Control this corporation** uses that same token read. The token is stored in localStorage for this origin. It is not put in the address bar, and the page does not show it. Release forgets the token in this browser. The corporation and its token stay on the server, so Connect AI can still copy them.
+
+The top bar then says **You are &lt;name&gt;**, in that corporation's color, with **Command** and **Release**. Open another corporation and choose **Control this corporation** to switch. The previous token is replaced. The sheet says so before you do.
+
+Controlling a corporation does not stop an agent that already has the token. You and that agent are the same corporation. The command center's authenticated reads count toward the activity dot. The clock still does not.
+
+If a saved token is rejected, it is removed and the bar says the saved control token was rejected.
+
+## Command center
+
+**Command**, or taking control, opens the command center. Close hides it and leaves you in control. It is a read of `GET /api/me/briefing`, `GET /api/me/events`, and `GET /api/messages` for the inbox and for sent mail. It refreshes while it is open.
+
+The panel shows credits and how many are reserved. Alerts. Inventory by body, with reserved tonnes listed under the commodity: the order id or offer id, the side, the price, and the body. Open orders, and for an order that cannot fill, the reason and what it locks. Construction in progress, with no build or cancel button. The fleet: click a ship to frame it and open the ship card, and the command center closes when you do. Offers as a count. Inbox and sent mail. Recent events.
+
+There is no button here to place an order, launch, build, or send an offer. Those sections are where those controls will go.
+
 ## Keys
 
-Escape closes a copied prompt if one is open. Otherwise it closes the ships sheet, the corporation sheet, any asset or ship card, and the selection, all at once.
+Escape closes a copied prompt or the create form if one is open. Otherwise it closes the ships sheet, the corporation sheet, the command center, any asset or ship card, and the selection, all at once.
