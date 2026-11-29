@@ -72,7 +72,9 @@ Open a corporation and press **Connect AI**. ACS copies a prompt for that corpor
 
 The origin is whatever origin the browser is using. A page opened over the LAN hands the agent that LAN URL.
 
-**Create corporation**, on the list, copies a different prompt. That one tells an agent to choose a name, register it, save the token from the response, and then follow the manual. A registration token is not shown again by that call.
+**Control this corporation**, next to Connect AI, uses that same token read and keeps the token in this browser's localStorage. The address bar never carries it. The top bar says who you are. Release forgets it locally. The command center reads the briefing, the event feed, and the mailbox. It does not trade, launch, or build. Taking control does not stop an agent that already has the token.
+
+**Create corporation** founds one from the page. You type a name, the observer posts it, and on success you control the new corporation. Copy a prompt for an agent is still on that form, for handing the founding to an agent instead. A registration token is not shown on the page.
 
 ## Further in
 

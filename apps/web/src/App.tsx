@@ -2,6 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { getBody } from "@acs/astro";
 import { activityBand, activityPhrase } from "./activity";
 import { AssetPanel, type AssetRef } from "./asset";
+import { CommandCenter } from "./command";
+import { CreateCorpForm } from "./createCorp";
+import {
+  PERSIST_WARNING,
+  TOKEN_REJECTED,
+  authHeaders,
+  browserStore,
+  clearControl,
+  fetchCorpToken,
+  parseBriefing,
+  publicMessage,
+  readControl,
+  writeControl,
+  type FoundedCorp,
+} from "./control";
 import { CorpPanel, type CorpDetail, type CorpEvent, type CorpShip } from "./corporation";
 import { PromptModal } from "./PromptModal";
 import { connectPrompt, createCorpPrompt } from "./prompts";
@@ -30,7 +45,14 @@ interface Snapshot {
 type Modal =
   | null
   | { kind: "create" }
+  | { kind: "create-prompt" }
   | { kind: "connect"; corpId: string; name: string; loading: boolean; token: string | null; error: string | null };
+
+interface ControlIdentity {
+  id: string;
+  name: string;
+  color: string;
+}
 
 interface Market {
   commodities: Record<
@@ -89,6 +111,17 @@ export function App() {
   const [corpError, setCorpError] = useState<string | null>(null);
   const [asset, setAsset] = useState<AssetRef | null>(null);
   const connectSeq = useRef(0);
+  const controlToken = useRef<string | null>(null);
+  const controlEpoch = useRef(0);
+  const [control, setControl] = useState<ControlIdentity | null>(null);
+  const [controlNotice, setControlNotice] = useState<string | null>(null);
+  const [persistWarning, setPersistWarning] = useState<string | null>(null);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState(() => {
+    const store = browserStore();
+    return store !== null && readControl(store) !== null;
+  });
+  const [controlError, setControlError] = useState<{ corpId: string; message: string } | null>(null);
 
   useEffect(() => {
     live.current.focus = focus;
@@ -110,6 +143,7 @@ export function App() {
       }
       setShipsOpen(false);
       setCorpId(null);
+      setCommandOpen(false);
       setAsset(null);
       setShipId(null);
       setHighlightId(null);
@@ -119,6 +153,59 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [modal]);
+
+  useEffect(() => {
+    const store = browserStore();
+    const stored = store ? readControl(store) : null;
+    if (!stored) {
+      setPendingRestore(false);
+      return;
+    }
+    const epoch = controlEpoch.current;
+    controlToken.current = stored.token;
+    let cancel = false;
+    const restore = async () => {
+      try {
+        const res = await fetch("/api/me/briefing", { headers: authHeaders(stored.token) });
+        if (cancel || controlEpoch.current !== epoch) return;
+        if (res.status === 401) {
+          controlToken.current = null;
+          clockToken.current = null;
+          if (store) clearControl(store);
+          setControl(null);
+          setCommandOpen(false);
+          setPersistWarning(null);
+          setControlNotice(TOKEN_REJECTED);
+          setPendingRestore(false);
+          return;
+        }
+        if (!res.ok) {
+          setControlNotice("Could not restore control. The token is still saved in this browser.");
+          setPendingRestore(false);
+          return;
+        }
+        const view = parseBriefing(await res.json().catch(() => null));
+        if (cancel || controlEpoch.current !== epoch) return;
+        if (!view) {
+          setControlNotice("Could not read the briefing. The token is still saved in this browser.");
+          setPendingRestore(false);
+          return;
+        }
+        setControl({ id: view.corp.id, name: view.corp.name, color: view.corp.color });
+        setControlNotice(null);
+        if (store) writeControl(store, stored.token, view.corp.id);
+        setPendingRestore(false);
+      } catch {
+        if (cancel || controlEpoch.current !== epoch) return;
+        setControlNotice("Could not restore control. The token is still saved in this browser.");
+        setPendingRestore(false);
+      }
+    };
+    void restore();
+    return () => {
+      cancel = true;
+    };
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -293,14 +380,88 @@ export function App() {
     };
   }, [corpId]);
 
-  const clockHeaders = async (): Promise<Record<string, string> | null> => {
+  const forgetControl = (notice: string | null) => {
+    controlEpoch.current += 1;
+    controlToken.current = null;
+    clockToken.current = null;
+    const store = browserStore();
+    if (store) clearControl(store);
+    setControl(null);
+    setCommandOpen(false);
+    setPersistWarning(null);
+    setPendingRestore(false);
+    setControlError(null);
+    setControlNotice(notice);
+  };
+  const holdToken = (token: string, corpId: string) => {
+    controlToken.current = token;
+    const store = browserStore();
+    if (!store) {
+      setPersistWarning(PERSIST_WARNING);
+      return;
+    }
+    try {
+      writeControl(store, token, corpId);
+      setPersistWarning(null);
+    } catch {
+      setPersistWarning(PERSIST_WARNING);
+    }
+  };
+  const takeControl = async (corpIdToTake: string, color: string | undefined) => {
+    const epoch = controlEpoch.current;
+    setControlError(null);
+    try {
+      const fetched = await fetchCorpToken(corpIdToTake);
+      if (controlEpoch.current !== epoch) return;
+      controlEpoch.current += 1;
+      holdToken(fetched.token, fetched.id);
+      setControl({ id: fetched.id, name: fetched.name, color: displayColor(color) });
+      setControlNotice(null);
+      setPendingRestore(false);
+      setCommandOpen(true);
+      setCorpId(null);
+      setShipsOpen(false);
+      setShipId(null);
+      setHighlightId(null);
+      live.current.highlight = null;
+      live.current.frameRequest += 1;
+      setAsset(null);
+      setModal(null);
+    } catch (err) {
+      if (controlEpoch.current !== epoch) return;
+      const message = err instanceof Error ? err.message : "Could not load the token.";
+      setControlError({ corpId: corpIdToTake, message: publicMessage(message) });
+    }
+  };
+  const assumeFounded = (founded: FoundedCorp) => {
+    controlEpoch.current += 1;
+    holdToken(founded.token, founded.id);
+    setControl({ id: founded.id, name: founded.name, color: founded.color });
+    setControlNotice(null);
+    setControlError(null);
+    setPendingRestore(false);
+    setCommandOpen(true);
+    setCorpId(null);
+    setShipsOpen(false);
+    setShipId(null);
+    setHighlightId(null);
+    live.current.highlight = null;
+    live.current.frameRequest += 1;
+    setAsset(null);
+    setModal(null);
+  };
+  const clockHeaders = async (): Promise<{ headers: Record<string, string>; controlled: string | null } | null> => {
+    const controlled = controlToken.current;
+    if (controlled) {
+      return { headers: { "content-type": "application/json", authorization: `Bearer ${controlled}` }, controlled };
+    }
     if (!clockToken.current) {
       for (const id of clockCorps.current) {
         try {
           const res = await fetch(`/api/corporations/${encodeURIComponent(id)}/token`);
           const body = (await res.json().catch(() => null)) as { token?: unknown } | null;
-          if (res.ok && body && typeof body.token === "string") {
-            clockToken.current = body.token;
+          if (res.ok && body && typeof body.token === "string" && body.token.trim() && !/\s/.test(body.token)) {
+            clockToken.current = body.token.trim();
             break;
           }
         } catch {
@@ -312,14 +473,18 @@ export function App() {
       setError("Pause needs a corporation token, and none could be loaded.");
       return null;
     }
-    return { "content-type": "application/json", authorization: `Bearer ${clockToken.current}` };
+    return { headers: { "content-type": "application/json", authorization: `Bearer ${clockToken.current}` }, controlled: null };
   };
   const postClock = async (body: { speed?: number; paused?: boolean }) => {
-    const headers = await clockHeaders();
-    if (!headers) return;
-    const res = await fetch("/api/sim/clock", { method: "POST", headers, body: JSON.stringify(body) });
+    const ready = await clockHeaders();
+    if (!ready) return;
+    const res = await fetch("/api/sim/clock", { method: "POST", headers: ready.headers, body: JSON.stringify(body) });
     if (res.status === 401) {
-      clockToken.current = null;
+      if (ready.controlled && controlToken.current === ready.controlled) {
+        forgetControl(TOKEN_REJECTED);
+      } else {
+        clockToken.current = null;
+      }
       setError("The clock rejected that token. Try the speed button again.");
     }
   };
@@ -379,6 +544,7 @@ export function App() {
     setShipId(ship.id);
     setShipsOpen(false);
     setCorpId(null);
+    setCommandOpen(false);
     setAsset(null);
     setFocus(placement.focus);
     setSelected(placement.selectedId);
@@ -433,6 +599,36 @@ export function App() {
           <small>{snapshot ? `${snapshot.clock.speed}×` : ""}</small>
         </div>
         <span className="status">{error ? error : connected ? "live" : "reconnecting"}</span>
+        {control ? (
+          <div className="youare" data-you-are={control.name}>
+            <span className="swatch" data-corp-color={displayColor(control.color)} style={{ background: displayColor(control.color) }} />
+            <span className="youare-name" title={control.name} style={{ color: displayColor(control.color) }}>
+              You are {control.name}
+            </span>
+            <button
+              type="button"
+              className="textbtn"
+              data-action="open-command"
+              onClick={() => {
+                setCorpId(null);
+                setShipsOpen(false);
+                setCommandOpen(true);
+              }}
+            >
+              Command
+            </button>
+            <button type="button" className="textbtn" data-action="release-control" onClick={() => forgetControl(null)}>
+              Release
+            </button>
+            {persistWarning && <span className="youare-note warn">{persistWarning}</span>}
+          </div>
+        ) : pendingRestore ? (
+          <span className="status">Checking saved control…</span>
+        ) : controlNotice ? (
+          <span className="status warn" data-control-notice>
+            {controlNotice}
+          </span>
+        ) : null}
         <div className="speeds">
           <button
             type="button"
@@ -442,6 +638,7 @@ export function App() {
                 const next = !open;
                 if (next) {
                   setCorpId(null);
+                  setCommandOpen(false);
                   setAsset(null);
                 }
                 return next;
@@ -517,10 +714,11 @@ export function App() {
               <button
                 key={row.id}
                 type="button"
-                className={row.id === corpId ? "rowbtn on" : "rowbtn"}
+                className={["rowbtn", row.id === corpId ? "on" : "", control?.id === row.id ? "you" : ""].filter(Boolean).join(" ")}
                 data-corp-id={row.id}
                 onClick={() => {
                   setShipsOpen(false);
+                  setCommandOpen(false);
                   setAsset(null);
                   setCorpId((current) => (current === row.id ? null : row.id));
                 }}
@@ -529,6 +727,7 @@ export function App() {
                   <span className="swatch" data-corp-color={row.color ?? ""} style={{ background: displayColor(row.color) }} />
                   <span className={`dot ${band}`} data-activity={band} title={phrase} role="img" aria-label={phrase} />
                   <span>{row.name}</span>
+                  {control?.id === row.id && <span className="you-tag">you</span>}
                 </span>
                 <span className="num">{Math.round(row.credits).toLocaleString()}</span>
               </button>
@@ -641,17 +840,47 @@ export function App() {
           loading={corpLoading}
           error={corpError}
           now={now}
+          controlling={control?.id === corp.id}
+          otherControlName={control && control.id !== corp.id ? control.name : null}
+          controlError={controlError?.corpId === corp.id ? controlError.message : null}
           onClose={() => setCorpId(null)}
           onConnect={() => void openConnect(corp.id, corp.name)}
+          onTakeControl={() => void takeControl(corp.id, corp.color)}
+          onOpenCommand={() => {
+            setCorpId(null);
+            setCommandOpen(true);
+          }}
+          onRelease={() => forgetControl(null)}
           onSelectShip={(ship: CorpShip) => showShip(ship)}
           onSelectAsset={showAsset}
         />
       )}
+      {commandOpen && control && (
+        <CommandCenter
+          corpId={control.id}
+          fallback={{ name: control.name, color: control.color }}
+          names={Object.fromEntries((snapshot?.leaderboard ?? []).map((row) => [row.id, row.name]))}
+          getToken={() => controlToken.current}
+          onClose={() => setCommandOpen(false)}
+          onRelease={() => forgetControl(null)}
+          onRejected={() => forgetControl(TOKEN_REJECTED)}
+          onIdentity={(next) => {
+            setControl((current) => {
+              if (current && current.id === next.id && current.name === next.name && current.color === next.color) return current;
+              return { id: next.id, name: next.name, color: next.color };
+            });
+          }}
+          onSelectShip={(ship) => showShip(ship)}
+        />
+      )}
       {modal?.kind === "create" && (
+        <CreateCorpForm onClose={() => setModal(null)} onCreated={assumeFounded} onCopyPrompt={() => setModal({ kind: "create-prompt" })} />
+      )}
+      {modal?.kind === "create-prompt" && (
         <PromptModal
           kind="create"
           title="Create corporation"
-          lede="Paste this into an agent. It registers a new corporation, saves the token, and then plays from the manual."
+          lede="Paste this into an agent. It registers a new corporation, saves the token, and then plays from the manual. This does not create the corporation itself."
           prompt={createCorpPrompt(location.origin)}
           onClose={() => setModal(null)}
         />
