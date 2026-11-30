@@ -311,7 +311,7 @@ const routes: ApiRoute[] = [
     path: "/api/leases/:id/seize",
     authRequired: true,
     summary:
-      "Landlord seizes a bay after 5 unpaid game-days. Success is seizedTons, the unreserved tonnes moved. Before then, error not_seizable: \"Unpaid balance is N cr. Seizure opens after 5 game-days unpaid. About N game-days of grace remain. Rent is collected automatically when the tenant has free credits.\" details is {accrued, graceDays}.",
+      "Landlord seizes a bay after 5 unpaid game-days. Success is seizedTons, the unreserved tonnes moved into the landlord warehouse. Reserved tonnes stay in the bay, still owned by the tenant, and the offer or sell order that reserved them still matches those tonnes. The bay keeps capacity for that reserved stock until the tonnes leave. accrued_unpaid becomes 0. No credits are collected. Before then, error not_seizable: \"Unpaid balance is N cr. Seizure opens after 5 game-days unpaid. About N game-days of grace remain. Rent is collected automatically when the tenant has free credits.\" details is {accrued, graceDays}.",
     exampleRequest: { path: { id: "lease_x" }, headers: json, body: {} },
     exampleResponse: { seizedTons: 12 },
   },
