@@ -553,9 +553,10 @@ export class Simulation {
     return this.groundContainers(corpId, bodyId).reduce((sum, c) => sum + this.freeIn(c), 0);
   }
 
-  private available(corpId: string, bodyId: string, commodity: string): number {
+  private available(corpId: string, bodyId: string, commodity: string, excludeShipId?: string): number {
     let sum = 0;
     for (const c of this.groundContainers(corpId, bodyId)) {
+      if (excludeShipId && c.ship_id === excludeShipId) continue;
       const lot = get<Lot>(this.db, "SELECT * FROM lots WHERE container_id = ? AND commodity = ?", c.id, commodity);
       if (lot) sum += Math.max(0, lot.tons - lot.reserved_tons);
     }
@@ -1531,12 +1532,15 @@ export class Simulation {
       if (room <= 1e-6) throw new ApiError(400, "tank_full", `The tank is full at ${ship.tank_capacity} t.`);
       const got = this.draw(corpId, ship.body_id, commodity, Math.min(qty, room), ship.id);
       if (got <= 1e-8) {
-        const have = this.available(corpId, ship.body_id, commodity);
+        const have = tons(this.available(corpId, ship.body_id, commodity, ship.id));
+        const aboard = tons(this.available(corpId, ship.body_id, commodity) - have);
+        const holdNote =
+          aboard > 1e-8 ? ` This ship's hold has ${aboard} t, and loading the tank does not draw that hold.` : "";
         throw new ApiError(
           400,
           "insufficient_goods",
-          `No unreserved propellant at ${ship.body_id} outside this ship (found ${tons(have)} t). Buy propellant on the local market into a bay or warehouse, then load it.`,
-          { have: tons(have), bodyId: ship.body_id },
+          `No unreserved propellant at ${ship.body_id} outside this ship (found ${have} t).${holdNote} Buy propellant on the local market into a bay or warehouse, then load it.`,
+          { have, bodyId: ship.body_id },
         );
       }
       const tankTons = tons(ship.tank_tons + got);
