@@ -1540,6 +1540,85 @@ describe("acs world", () => {
     expect(inbox.messages.some((row: { text: string }) => row.text === "still good")).toBe(true);
     expect(inbox.sent.some((row: { text: string }) => row.text === "still good")).toBe(false);
   });
+
+  it("does not count a ship's own hold propellant as fuel outside the ship", async () => {
+    const ctx = await boot();
+    const board = await ctx.app.inject({ method: "GET", url: "/api/leaderboard" });
+    const terra = board.json().find((row: { name: string }) => row.name === "Terra Directorate") as { id: string };
+    const terraToken = (await ctx.app.inject({ method: "GET", url: `/api/corporations/${terra.id}/token` })).json().token as string;
+    const terraBrief = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(terraToken) });
+    const runner = terraBrief.json().fleet.find((ship: { name: string }) => ship.name === "Directorate Runner") as { id: string };
+    const listed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/list",
+      headers: auth(terraToken),
+      payload: { assetType: "ship", assetId: runner.id, price: 1000 },
+    });
+    expect(listed.statusCode, listed.body).toBe(200);
+    const corp = await register(ctx, "Hold Fuel");
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const surplus = market.json().assets.find((asset: { name: string }) => asset.name === "Surplus Hauler") as { assetId: string };
+    const second = market.json().assets.find((asset: { name: string }) => asset.name === "Directorate Runner") as { assetId: string };
+    for (const assetId of [surplus.assetId, second.assetId]) {
+      const bought = await ctx.app.inject({
+        method: "POST",
+        url: "/api/assets/buy",
+        headers: auth(corp.token),
+        payload: { assetType: "ship", assetId },
+      });
+      expect(bought.statusCode, bought.body).toBe(200);
+    }
+    const owned = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) });
+    const earth = owned.json().sites.find((site: { bodyId: string }) => site.bodyId === "earth");
+    const surplusShip = earth.ships.find((ship: { name: string }) => ship.name === "Surplus Hauler");
+    const runnerShip = earth.ships.find((ship: { name: string }) => ship.name === "Directorate Runner");
+    expect(earth.freeStorageTons).toBe(100);
+    expect(runnerShip.tankCapacity - runnerShip.tankTons).toBe(80);
+
+    const unloaded = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${surplusShip.id}/unload`,
+      headers: auth(corp.token),
+      payload: { commodity: "propellant", tons: 10, containerId: "box_ignored" },
+    });
+    expect(unloaded.statusCode, unloaded.body).toBe(200);
+    expect(unloaded.json().unloaded).toBe(10);
+    expect(unloaded.json().tankTons).toBe(150);
+
+    const moved = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) });
+    const movedEarth = moved.json().sites.find((site: { bodyId: string }) => site.bodyId === "earth");
+    const runnerHold = movedEarth.containers.find((box: { shipId: string }) => box.shipId === runnerShip.id);
+    const surplusHold = movedEarth.containers.find((box: { shipId: string }) => box.shipId === surplusShip.id);
+    expect(movedEarth.inventory.propellant).toBe(10);
+    expect(runnerHold.inventory.propellant).toBe(10);
+    expect(surplusHold.inventory.propellant).toBe(0);
+
+    const own = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${runnerShip.id}/load`,
+      headers: auth(corp.token),
+      payload: { commodity: "propellant", tons: 10 },
+    });
+    expect(own.statusCode, own.body).toBe(400);
+    expect(own.json().error).toBe("insufficient_goods");
+    expect(own.json().details.have).toBe(0);
+    expect(own.json().message).toContain("outside this ship (found 0 t)");
+    expect(own.json().message).toContain("This ship's hold has 10 t");
+
+    const other = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${surplusShip.id}/load`,
+      headers: auth(corp.token),
+      payload: { commodity: "propellant", tons: 10 },
+    });
+    expect(other.statusCode, other.body).toBe(200);
+    expect(other.json().loaded).toBe(10);
+    expect(other.json().tankTons).toBe(160);
+    const cleared = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) });
+    const clearedEarth = cleared.json().sites.find((site: { bodyId: string }) => site.bodyId === "earth");
+    expect(clearedEarth.inventory.propellant).toBe(0);
+    expect(clearedEarth.containers.find((box: { shipId: string }) => box.shipId === runnerShip.id).inventory.propellant).toBe(0);
+  });
 });
 
 const COMMODITY_KEYS = new Set([

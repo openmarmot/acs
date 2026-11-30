@@ -188,7 +188,7 @@ Ship recipes: `hauler`, `tanker`, `tug`. The job finishes on its own.
 
 ## Load, routes, launch
 
-Propellant goes into the tank. Anything else goes into the hold. The ship must be orbiting with no filed departure.
+Propellant goes into the tank and unloads from the tank. Anything else goes into the hold and unloads from the hold. The ship must be orbiting with no filed departure. Load draws your other containers at that body, not the ship being loaded.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/ships/SHIP_ID/load \
@@ -196,7 +196,7 @@ curl -s -X POST http://127.0.0.1:8787/api/ships/SHIP_ID/load \
   -d '{"commodity":"propellant","tons":40}'
 ```
 
-The server moves `min(requested, free tank or hold room, unreserved stock at the body)` on load, and `min(requested, what is aboard, free storage outside the ship)` on unload. The response is the tonnes actually moved (`loaded` or `unloaded`), `requested`, and `clamped`. A move of zero tonnes is an error.
+The server moves `min(requested, free tank or hold room, unreserved stock in those other containers)` on load, and `min(requested, propellant in the tank or that commodity in the hold, free storage outside the ship)` on unload. The response is the tonnes actually moved (`loaded` or `unloaded`), `requested`, and `clamped`. A move of zero tonnes is an error.
 
 `GET /api/routes/plan?from=earth&to=moon` is the generic planner. Omit `at` to use the current sim time. You get `min_delta_v` and, when it differs, `faster`. `referencePropellantPerTonneDry` is propellant per tonne of dry mass at a 900 s reference engine. `notShipSpecific` is true. It is not your ship's burn. `points` are heliocentric samples for a map.
 
