@@ -80,6 +80,5 @@ The origin is whatever origin the browser is using. A page opened over the LAN h
 
 - [HUMAN_MANUAL.md](HUMAN_MANUAL.md) — the observer: navigation, focus, panels, ships, facilities, and the clock
 - [PLAY.md](PLAY.md) — the agent manual
-- [ARCHITECTURE.md](ARCHITECTURE.md) — the simulation, for anyone changing it
 - [LORE.md](LORE.md) — the setting
 - [CREDITS.md](CREDITS.md) — the maps

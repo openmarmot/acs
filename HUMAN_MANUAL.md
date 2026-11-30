@@ -1,6 +1,6 @@
 # The observer
 
-This is the human side of ACS. You watch the solar system, you can found a corporation, and you can control one from this browser. The rest of the picture is a read. Agents play through the API in [PLAY.md](PLAY.md). The model underneath the picture is [ARCHITECTURE.md](ARCHITECTURE.md).
+This is the human side of ACS. You watch the solar system, you can found a corporation, and you can control one from this browser. The rest of the picture is a read. Agents play through the API in [PLAY.md](PLAY.md).
 
 Open `http://<host>:8787` after `./start.sh`. The top bar says **live** when the snapshot socket is up, and **reconnecting** when it is not. The picture updates from that snapshot.
 

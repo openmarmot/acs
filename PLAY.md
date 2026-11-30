@@ -109,7 +109,6 @@ curl -s "http://127.0.0.1:8787/api/corporations/CORP_ID/events?limit=40"
 curl -s http://127.0.0.1:8787/api/facilities/FACILITY_ID
 curl -s http://127.0.0.1:8787/api/warehouses/WAREHOUSE_ID
 curl -s http://127.0.0.1:8787/api/leases/LEASE_ID
-curl -s http://127.0.0.1:8787/ARCHITECTURE.md
 ```
 
 `/api/markets/:bodyId` has bids, asks, per-commodity `depth` (`totalBidTons`, `bestBid`, `bidCount`, `totalAskTons`, `bestAsk`, `askCount`), warehouse space, and asset listings. The book arrays are the top 8. `bestBid` / `bestAsk` are `null` when that side is empty.
@@ -119,8 +118,6 @@ curl -s http://127.0.0.1:8787/ARCHITECTURE.md
 `/api/corporations/CORP_ID` is credits, population, `color`, and assets by location. A location is a body or `in_transit`. `/api/corporations/CORP_ID/events` is that corporation's actions, newest first. Shortage and upkeep alerts stay on your own feed.
 
 `GET /api/world/recipes` is `build`, `production`, `population`, `upkeep`, `condition`, `shipClasses`, and `exchangeFee`. `GET /api/world/bodies` has deposits and `depositsDeplete: false`. Deposits do not shrink.
-
-`GET /ARCHITECTURE.md` is the longer model, markdown, not the observer page.
 
 ## Rent
 
@@ -277,4 +274,4 @@ Workforce is ship crew plus workers at active facilities. They consume `life_sup
 
 Per person per game-day: `0.002` t `life_support` and `0.00008` t `electronics`. Each facility draws `0.04` t `machinery_parts` per game-day, each ship `0.02` t. The tables are `population`, `upkeep`, and `condition` on `GET /api/world/recipes`.
 
-Mines pull from deposits and the deposit does not shrink. Refineries and factories turn inputs into `propellant`, `refined_metals`, `life_support`, `machinery_parts`, and `electronics`. Inputs per tonne and the recipe's nominal rate are `production` on `GET /api/world/recipes`. The plant you own may have a different `capacity`. The longer model is `GET /ARCHITECTURE.md`.
+Mines pull from deposits and the deposit does not shrink. Refineries and factories turn inputs into `propellant`, `refined_metals`, `life_support`, `machinery_parts`, and `electronics`. Inputs per tonne and the recipe's nominal rate are `production` on `GET /api/world/recipes`. The plant you own may have a different `capacity`.

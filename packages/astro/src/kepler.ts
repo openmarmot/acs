@@ -94,7 +94,6 @@ export function stumpffC(z: number): number {
   return 1 / 2 - z / 24 + (z * z) / 720 - (z * z * z) / 40320;
 }
 
-/** Stumpff S(z). */
 export function stumpffS(z: number): number {
   if (z > 1e-6) {
     const s = Math.sqrt(z);

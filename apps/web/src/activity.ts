@@ -4,7 +4,6 @@ export const ACTIVITY_YELLOW_MS = 10 * 60 * 1000;
 
 export type ActivityBand = "green" | "yellow" | "red";
 
-/** Green within 5 minutes, yellow within 10, red after that or when there is no timestamp. */
 export function activityBand(lastActiveMs: number | null, nowMs: number): ActivityBand {
   if (lastActiveMs == null || !Number.isFinite(lastActiveMs) || !Number.isFinite(nowMs)) return "red";
   const age = nowMs - lastActiveMs;
