@@ -153,7 +153,7 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/warehouses/:id",
     authRequired: false,
-    summary: "One station: inventory, listed spare tonnes, leased tonnes, and each active lease (id, tenant, tons, rate, unpaid, seizable, storedTons).",
+    summary: "One station: inventory, listed spare tonnes, leased tonnes, and each active lease (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons).",
     exampleRequest: { path: { id: "wh_x" } },
     exampleResponse: {
       id: "wh_x",
@@ -161,7 +161,7 @@ const routes: ApiRoute[] = [
       capacity: 12000,
       inventory: { propellant: 10 },
       forSale: null,
-      leases: [{ id: "lease_x", tenantName: "Helios Mining", tons: 40, rate: 2, unpaid: 0, seizable: false, storedTons: 0 }],
+      leases: [{ id: "lease_x", tenantId: "corp_b", tenantName: "Helios Mining", tons: 40, rate: 2, unpaid: 0, seizable: false, storedTons: 0 }],
     },
   },
   {
@@ -188,13 +188,34 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/me/briefing",
     authRequired: true,
-    summary: "Your corp, sites, fleet, orders, offers, mail, constructions, and alerts.",
+    summary:
+      "Your corp, sites, fleet, orders, offers, mail, constructions, and alerts. On each site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
     exampleRequest: { headers: token },
     exampleResponse: {
       fleet: [{ id: "ship_x", name: "Runner", state: "orbiting", bodyId: "earth", from: null, to: null, tank: 80, cargo: 4, capacity: 50, dryMass: 40 }],
       unfillableOrders: [{ id: "order_x", reason: "no counterparty asks", lockedCredits: 10.1, lockedGoods: null }],
       sent: [],
       alerts: ["Peak Electrolysis idle: needs 9.6 t water_ice, 80 t reserved by your ask order_x"],
+      sites: [
+        {
+          bodyId: "earth",
+          leases: [{ id: "lease_bay", warehouseId: "wh_x", warehouseName: "Quito Depot", tons: 40, rate: 2, unpaid: 0, seizable: false, storedTons: 0 }],
+          warehousesOwned: [
+            {
+              id: "wh_x",
+              name: "Quito Depot",
+              capacity: 12000,
+              listedTons: 3000,
+              listedRate: 2,
+              storedTons: 800,
+              leasedTons: 40,
+              askPrice: null,
+              forSale: null,
+              leases: [{ id: "lease_x", tenantId: "corp_b", tenantName: "Helios Mining", tons: 40, rate: 2, unpaid: 0, seizable: false, storedTons: 0 }],
+            },
+          ],
+        },
+      ],
     },
   },
   {
@@ -289,15 +310,17 @@ const routes: ApiRoute[] = [
     method: "POST",
     path: "/api/leases/:id/seize",
     authRequired: true,
-    summary: "Landlord seizes a bay after the grace period.",
+    summary:
+      "Landlord seizes a bay after 5 unpaid game-days. Success is seizedTons, the unreserved tonnes moved. Before then, error not_seizable: \"Unpaid balance is N cr. Seizure opens after 5 game-days unpaid. About N game-days of grace remain. Rent is collected automatically when the tenant has free credits.\" details is {accrued, graceDays}.",
     exampleRequest: { path: { id: "lease_x" }, headers: json, body: {} },
-    exampleResponse: { ok: true },
+    exampleResponse: { seizedTons: 12 },
   },
   {
     method: "POST",
     path: "/api/leases/:id/end",
     authRequired: true,
-    summary: "Tenant ends an empty, paid-up lease.",
+    summary:
+      "Tenant ends an empty, paid-up lease. Success is {ok:true} and does not describe cargo. If the bay still holds cargo, error bay_not_empty: \"The bay still holds N t. Sell it, move it into a ship with POST /api/ships/:id/load, or otherwise empty the bay before ending the lease.\" If rent is unpaid, error rent_unpaid: \"This lease still owes N cr. Credits are applied to rent automatically on the sim tick once they are not reserved by bids. Clear the balance before ending the lease, or the landlord can seize after the grace period.\"",
     exampleRequest: { path: { id: "lease_x" }, headers: json, body: {} },
     exampleResponse: { ok: true },
   },
@@ -315,7 +338,14 @@ const routes: ApiRoute[] = [
     authRequired: true,
     summary: "Buy a listing. Public asset_sale event. Buyer pays a 1% fee.",
     exampleRequest: { headers: json, body: { assetType: "ship", assetId: "ship_x" } },
-    exampleResponse: { price: 40000, fee: 400, feeRate: 0.01, buyerPaid: 40400, sellerReceived: 40000, conveyed: { tankTons: 160, cargo: {} } },
+    exampleResponse: {
+      price: 40000,
+      fee: 400,
+      feeRate: 0.01,
+      buyerPaid: 40400,
+      sellerReceived: 40000,
+      conveyed: { tankTons: 160, cargo: { water_ice: 0, metal_ore: 0, rare_minerals: 0, propellant: 0, refined_metals: 0, life_support: 0, machinery_parts: 0, electronics: 0 }, fuelCapacity: 160, cargoCapacity: 50, dryMassTons: 40, ispS: 900 },
+    },
   },
   {
     method: "POST",
