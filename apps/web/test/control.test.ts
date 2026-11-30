@@ -112,7 +112,27 @@ test("briefing inventory merges reserved tonnes by order and drops any token", (
     ],
     standingOrders: [{ id: "stand_1" }],
     constructions: [],
-    offers: { incoming: [{ id: "offer_in" }], outgoing: [] },
+    offers: {
+      incoming: [
+        {
+          id: "offer_in",
+          fromCorpId: "corp_luna",
+          toCorpId: "corp_terra",
+          bodyId: "earth",
+          creditsOffered: 2000,
+          creditsRequested: 0,
+          goodsOffered: [],
+          goodsRequested: [{ commodity: "propellant", tons: 5 }],
+          reservedCredits: 2000,
+          reservedGoods: [],
+          note: "pad",
+          status: "open",
+          expiresAt: 820886400,
+          expiresIso: "2026-01-06T00:00:00.000Z",
+        },
+      ],
+      outgoing: [],
+    },
     messages: [{ text: secret }],
   });
   assert.ok(view);
@@ -139,6 +159,10 @@ test("briefing inventory merges reserved tonnes by order and drops any token", (
   assert.equal(view.standingOrders[0]?.id, "stand_1");
   assert.equal(view.standingOrders[0]?.fillableNow, false);
   assert.deepEqual(view.offerCounts, { incoming: 1, outgoing: 0 });
+  assert.equal(view.offers.incoming[0]?.creditsOffered, 2000);
+  assert.equal(view.offers.incoming[0]?.goodsRequested[0]?.tons, 5);
+  assert.equal(view.offers.incoming[0]?.note, "pad");
+  assert.equal(view.offers.incoming[0]?.expiresIso, "2026-01-06T00:00:00.000Z");
   assert.equal(view.fleet[0]?.name, "Directorate Runner");
   assert.equal(freeCredits(view.corp.credits, view.corp.reservedCredits), 46364);
 });

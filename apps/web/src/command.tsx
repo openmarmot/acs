@@ -21,12 +21,15 @@ import {
 import { OrderTicket, RestingOrder, StandingOrderRow, StandingTicket, tradeBodies } from "./orders";
 import { ConstructionDesk, WarehouseDesk, type YardOnBody } from "./holdings";
 import { FleetShipOps } from "./shipOps";
+import { DealDesk, OfferDecision } from "./deals";
 
 /**
  * `data-section-actions` is where a section's controls live.
  * Commodity orders and standing orders attach to Orders. Inventory rows bid and ask in place.
  * Fleet rows load, quote, launch, and list that ship.
  * Construction starts and cancels jobs. Warehouse rows list spare space, end a lease, or seize one.
+ * Messages send mail and post offers. An offer row accepts, rejects, or cancels it.
+ * An inventory reservation for an outgoing offer cancels that offer.
  */
 function Section(props: { id: string; title: string; actions?: ReactNode; children: ReactNode }) {
   return (
@@ -42,7 +45,7 @@ function Section(props: { id: string; title: string; actions?: ReactNode; childr
   );
 }
 
-function ReservationLine(props: { line: ReservationView; onCancel?: () => void; busy?: boolean }) {
+function ReservationLine(props: { line: ReservationView; onCancel?: () => void; onCancelOffer?: () => void; busy?: boolean }) {
   const line = props.line;
   const where = line.bodyId ? bodyLabel(line.bodyId) : null;
   return (
@@ -67,6 +70,11 @@ function ReservationLine(props: { line: ReservationView; onCancel?: () => void; 
       {props.onCancel && (
         <button type="button" className="textbtn" data-action="cancel-order" data-order-id={line.orderId ?? ""} disabled={props.busy} onClick={props.onCancel}>
           {props.busy ? "Cancelling…" : "Cancel"}
+        </button>
+      )}
+      {props.onCancelOffer && (
+        <button type="button" className="textbtn" data-action="cancel-offer" data-offer-id={line.offerId ?? ""} disabled={props.busy} onClick={props.onCancelOffer}>
+          Cancel
         </button>
       )}
     </div>
@@ -104,6 +112,7 @@ export function CommandCenter(props: {
   focusBodyId: string;
   yards: readonly YardOnBody[];
   feeRate: number;
+  simTime: number | null;
   getToken: () => string | null;
   onClose: () => void;
   onRelease: () => void;
@@ -119,6 +128,7 @@ export function CommandCenter(props: {
   const [composer, setComposer] = useState<Composer>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [offerCancelId, setOfferCancelId] = useState<string | null>(null);
   const getTokenRef = useRef(props.getToken);
   const onRejectedRef = useRef(props.onRejected);
   const onIdentityRef = useRef(props.onIdentity);
@@ -135,6 +145,7 @@ export function CommandCenter(props: {
     setComposer(null);
     setActionError(null);
     setBusyId(null);
+    setOfferCancelId(null);
   }, [props.corpId]);
 
   useEffect(() => {
@@ -311,13 +322,27 @@ export function CommandCenter(props: {
                             </div>
                             {item.reservations.map((line, index) => {
                               const owned = line.orderId ? briefing.orders.some((order) => order.id === line.orderId) : false;
+                              const offer = line.offerId ? briefing.offers.outgoing.find((row) => row.id === line.offerId) ?? null : null;
                               return (
-                                <ReservationLine
-                                  key={`${line.orderId ?? line.offerId ?? "lock"}-${index}`}
-                                  line={line}
-                                  busy={line.orderId != null && busyId === line.orderId}
-                                  onCancel={owned && line.orderId ? () => void runCancel("order", line.orderId as string) : undefined}
-                                />
+                                <div key={`${line.orderId ?? line.offerId ?? "lock"}-${index}`}>
+                                  <ReservationLine
+                                    line={line}
+                                    busy={line.orderId != null && busyId === line.orderId}
+                                    onCancel={owned && line.orderId ? () => void runCancel("order", line.orderId as string) : undefined}
+                                    onCancelOffer={offer ? () => setOfferCancelId((current) => (current === offer.id ? null : offer.id)) : undefined}
+                                  />
+                                  {offer && offerCancelId === offer.id && (
+                                    <OfferDecision
+                                      offer={offer}
+                                      action="cancel"
+                                      names={props.names}
+                                      getToken={props.getToken}
+                                      onChanged={props.onChanged}
+                                      onRejected={props.onRejected}
+                                      onDismiss={() => setOfferCancelId(null)}
+                                    />
+                                  )}
+                                </div>
                               );
                             })}
                             {rowTicket && (
@@ -464,12 +489,20 @@ export function CommandCenter(props: {
                   ))}
                 </Section>
                 <Section id="messages" title="Messages">
-                  <div data-section="offers">
-                    <h4>Offers</h4>
-                    <p className="muted">
-                      {briefing.offerCounts.incoming} incoming, {briefing.offerCounts.outgoing} outgoing.
-                    </p>
-                  </div>
+                  <DealDesk
+                    selfId={briefing.corp.id}
+                    names={props.names}
+                    simTime={props.simTime}
+                    focusBodyId={props.focusBodyId}
+                    sites={briefing.sites}
+                    incoming={briefing.offers.incoming}
+                    outgoing={briefing.offers.outgoing}
+                    expiring={snap?.expiringOffers ?? []}
+                    showOffers
+                    getToken={props.getToken}
+                    onChanged={props.onChanged}
+                    onRejected={props.onRejected}
+                  />
                   {snap?.mailError && <p className="warn">{snap.mailError}</p>}
                   <h4>Inbox</h4>
                   {snap && snap.inbox.length === 0 && <p className="muted">Inbox is empty.</p>}

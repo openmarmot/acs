@@ -872,6 +872,20 @@ export function App() {
           onRelease={() => forgetControl(null)}
           onSelectShip={(ship: CorpShip) => showShip(ship)}
           onSelectAsset={showAsset}
+          deal={
+            control && control.id !== corp.id
+              ? {
+                  selfId: control.id,
+                  names: Object.fromEntries((snapshot?.leaderboard ?? []).map((row) => [row.id, row.name])),
+                  simTime: snapshot?.clock.simTime ?? null,
+                  focusBodyId: selected,
+                  sites: ownedBriefing?.sites ?? [],
+                  getToken: () => controlToken.current,
+                  onChanged: afterTrade,
+                  onRejected: () => forgetControl(TOKEN_REJECTED),
+                }
+              : null
+          }
         />
       )}
       {commandOpen && control && (
@@ -886,6 +900,7 @@ export function App() {
             .filter((row) => row.kind === "shipyard")
             .map((row) => ({ bodyId: row.bodyId, name: row.name, ownerName: row.ownerName, active: row.active }))}
           feeRate={readFeeRate(market?.fee)}
+          simTime={snapshot?.clock.simTime ?? null}
           getToken={() => controlToken.current}
           onClose={() => setCommandOpen(false)}
           onRelease={() => forgetControl(null)}
