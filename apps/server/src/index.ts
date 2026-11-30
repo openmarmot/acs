@@ -12,7 +12,6 @@ await ctx.app.listen({ port, host });
 const publicHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
 console.log(`ACS listening on http://${publicHost}:${port}`);
 console.log(`Playbook: http://${publicHost}:${port}/play.md`);
-console.log(`Architecture: http://${publicHost}:${port}/ARCHITECTURE.md`);
 const observer = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../apps/web/dist/index.html");
 if (existsSync(observer)) console.log(`Observer: http://${publicHost}:${port}`);
 console.log(`Database: ${dbPath}`);

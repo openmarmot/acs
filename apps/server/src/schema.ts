@@ -42,14 +42,6 @@ const routes: ApiRoute[] = [
   },
   {
     method: "GET",
-    path: "/ARCHITECTURE.md",
-    authRequired: false,
-    summary: "Longer model, markdown.",
-    exampleRequest: null,
-    exampleResponse: "# Architecture\n",
-  },
-  {
-    method: "GET",
     path: "/api/world/bodies",
     authRequired: false,
     summary: "Bodies, deposits, and depositsDeplete: false.",

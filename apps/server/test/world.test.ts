@@ -624,17 +624,12 @@ describe("acs world", () => {
     expect(summary.json().events.some((row: { type: string }) => row.type === "launch")).toBe(true);
   });
 
-  it("speaks camelCase, serves the architecture, and quotes flights without burning", async () => {
+  it("speaks camelCase and serves the playbook", async () => {
     const ctx = await boot();
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
     expect(play.headers["content-type"]).toMatch(/markdown/);
     expect(play.body).toContain("## TL;DR");
-    expect(play.body).toContain("/ARCHITECTURE.md");
-    const arch = await ctx.app.inject({ method: "GET", url: "/ARCHITECTURE.md" });
-    expect(arch.statusCode).toBe(200);
-    expect(String(arch.headers["content-type"])).toMatch(/markdown/);
-    expect(arch.body).toContain("## Clock");
-    expect(arch.body).not.toContain("<html");
+    expect(play.body).not.toContain("ARCHITECTURE.md");
 
     const snake = await ctx.app.inject({
       method: "POST",
@@ -1493,6 +1488,7 @@ describe("acs world", () => {
       expect(route).toHaveProperty("exampleRequest");
       expect(route.exampleResponse).toBeTruthy();
     }
+    expect(routes.some((route) => route.path.includes("ARCHITECTURE"))).toBe(false);
     expect(routes.find((route) => route.method === "POST" && route.path === "/api/sim/clock")?.authRequired).toBe(true);
     expect(routes.find((route) => route.path === "/api/routes/plan")?.authRequired).toBe(false);
     expect(routes.find((route) => route.method === "GET" && route.path === "/api/messages")?.authRequired).toBe(true);

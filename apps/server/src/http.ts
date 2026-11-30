@@ -200,10 +200,6 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     reply.type("text/markdown; charset=utf-8");
     return readFileSync(repoMarkdown("PLAY.md"), "utf8");
   });
-  app.get("/ARCHITECTURE.md", async (_req, reply) => {
-    reply.type("text/markdown; charset=utf-8");
-    return readFileSync(repoMarkdown("ARCHITECTURE.md"), "utf8");
-  });
   app.get("/api/world/bodies", async () => sim.bodiesPayload());
   app.get("/api/world/snapshot", async () => sim.snapshot());
   app.get("/api/world/recipes", async () => worldRules());

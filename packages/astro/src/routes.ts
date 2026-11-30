@@ -245,7 +245,6 @@ export function arcVelocity(arc: FlightArc, t: number): Vec3 {
   return add(bodyState(arc.frameId, t).v, rel);
 }
 
-/** Sanity helper for tests: specific angular momentum sign. */
 export function specificEnergy(r: Vec3, v: Vec3, mu: number): number {
   return (dot(v, v) / 2) - mu / norm(r);
 }

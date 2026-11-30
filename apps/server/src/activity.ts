@@ -6,11 +6,6 @@ export const ACTIVITY_WRITE_INTERVAL_MS = 5 * 1000;
 
 export type ActivityBand = "green" | "yellow" | "red";
 
-/**
- * Green: token used in the last 5 minutes (age <= 5 min).
- * Yellow: in the last 10 minutes.
- * Red: older than that, or the token has never been used.
- */
 export function activityBand(lastActiveMs: number | null, nowMs: number): ActivityBand {
   if (lastActiveMs == null || !Number.isFinite(lastActiveMs) || !Number.isFinite(nowMs)) return "red";
   const age = nowMs - lastActiveMs;
