@@ -612,14 +612,27 @@ export class Simulation {
   }
 
   private storeOutput(corpId: string, bodyId: string, commodity: string, amount: number): number {
+    return this.storeInto(this.containersByStorageOrder(corpId, bodyId), commodity, amount);
+  }
+
+  /** Warehouse, then bay, then a parked hold. Same order as storeOutput, skipping the ship being unloaded. */
+  private storeOutsideHold(corpId: string, ship: Ship, commodity: string, amount: number): number {
+    const containers = this.containersByStorageOrder(corpId, ship.body_id).filter((container) => container.ship_id !== ship.id);
+    return this.storeInto(containers, commodity, amount);
+  }
+
+  private containersByStorageOrder(corpId: string, bodyId: string): Container[] {
+    return [...this.groundContainers(corpId, bodyId)].sort((a, b) => this.kindRank(a.kind) - this.kindRank(b.kind));
+  }
+
+  private storeInto(containers: Container[], commodity: string, amount: number): number {
     let left = amount;
-    const containers = [...this.groundContainers(corpId, bodyId)].sort((a, b) => this.kindRank(a.kind) - this.kindRank(b.kind));
-    for (const c of containers) {
+    for (const container of containers) {
       if (left <= 1e-9) break;
-      const room = this.freeIn(c);
+      const room = this.freeIn(container);
       const put = Math.min(room, left);
       if (put > 1e-9) {
-        this.addCommodity(c.id, commodity, put);
+        this.addCommodity(container.id, commodity, put);
         left -= put;
       }
     }
@@ -1592,20 +1605,6 @@ export class Simulation {
       throw new ApiError(400, "insufficient_storage", `Only ${tons(stored)} t of storage was free outside the ship.`);
     }
     return this.cargoMove("unloaded", got, qty, commodity, ship, ship.tank_tons);
-  }
-
-  private storeOutsideHold(corpId: string, ship: Ship, commodity: string, amount: number): number {
-    let left = amount;
-    for (const c of this.groundContainers(corpId, ship.body_id)) {
-      if (c.ship_id === ship.id) continue;
-      const room = this.freeIn(c);
-      const put = Math.min(room, left);
-      if (put > 0) {
-        this.addCommodity(c.id, commodity, put);
-        left -= put;
-      }
-    }
-    return tons(amount - left);
   }
 
   /** Propellant, tank, cargo, departure, and ETA for a flight. Does not burn or file a plan. */
