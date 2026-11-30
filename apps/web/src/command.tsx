@@ -19,12 +19,14 @@ import {
   type ReservationView,
 } from "./control";
 import { OrderTicket, RestingOrder, StandingOrderRow, StandingTicket, tradeBodies } from "./orders";
+import { ConstructionDesk, WarehouseDesk, type YardOnBody } from "./holdings";
 import { FleetShipOps } from "./shipOps";
 
 /**
  * `data-section-actions` is where a section's controls live.
  * Commodity orders and standing orders attach to Orders. Inventory rows bid and ask in place.
- * Fleet rows load, quote, launch, and list that ship. Construction, offers, and messages stay empty.
+ * Fleet rows load, quote, launch, and list that ship.
+ * Construction starts and cancels jobs. Warehouse rows list spare space, end a lease, or seize one.
  */
 function Section(props: { id: string; title: string; actions?: ReactNode; children: ReactNode }) {
   return (
@@ -100,6 +102,7 @@ export function CommandCenter(props: {
   names: Record<string, string>;
   revision: number;
   focusBodyId: string;
+  yards: readonly YardOnBody[];
   feeRate: number;
   getToken: () => string | null;
   onClose: () => void;
@@ -340,19 +343,18 @@ export function CommandCenter(props: {
                   ))}
                 </Section>
                 <Section id="construction" title="Construction">
-                  {briefing.constructions.length === 0 && <p className="muted">Nothing under construction.</p>}
-                  {briefing.constructions.map((job) => (
-                    <p key={job.id} className="asset">
-                      <b>{job.name ?? job.recipe.replaceAll("_", " ")}</b>
-                      <span className="muted">
-                        {" "}
-                        · {job.recipe.replaceAll("_", " ")}
-                        {job.bodyId ? ` · ${bodyLabel(job.bodyId)}` : ""}
-                        {job.completesIso ? ` · completes ${formatWhen(job.completesIso)}` : ""}
-                      </span>
-                      <span className="id">{job.id}</span>
-                    </p>
-                  ))}
+                  <ConstructionDesk
+                    jobs={briefing.constructions}
+                    sites={briefing.sites}
+                    yards={props.yards}
+                    focusBodyId={props.focusBodyId}
+                    getToken={props.getToken}
+                    onRejected={props.onRejected}
+                    onChanged={props.onChanged}
+                  />
+                </Section>
+                <Section id="warehouse" title="Warehouse space">
+                  <WarehouseDesk sites={briefing.sites} getToken={props.getToken} onRejected={props.onRejected} onChanged={props.onChanged} />
                 </Section>
                 <Section
                   id="orders"

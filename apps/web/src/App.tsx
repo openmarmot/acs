@@ -21,6 +21,7 @@ import {
   type BriefingView,
   type FoundedCorp,
 } from "./control";
+import { BodyHoldings } from "./holdings";
 import { BodyMarket, type MarketView } from "./orders";
 import { CorpPanel, type CorpDetail, type CorpEvent, type CorpShip } from "./corporation";
 import { PromptModal } from "./PromptModal";
@@ -41,8 +42,8 @@ interface Clock {
 interface Snapshot {
   clock: Clock;
   ships: Array<ShipView & { ownerName: string; ownerId: string }>;
-  facilities: Array<{ id: string; name: string; kind: string; bodyId: string; ownerName: string; askPrice: number | null; condition: number }>;
-  warehouses: Array<{ id: string; name: string; bodyId: string; ownerName: string; capacity: number; listedTons: number; listedRate: number | null; storedTons: number; leasedTons: number }>;
+  facilities: Array<{ id: string; name: string; kind: string; bodyId: string; ownerId: string; ownerName: string; askPrice: number | null; condition: number; active: boolean }>;
+  warehouses: Array<{ id: string; name: string; bodyId: string; ownerId: string; ownerName: string; capacity: number; listedTons: number; listedRate: number | null; askPrice: number | null; storedTons: number; leasedTons: number }>;
   events: Array<{ id: number; simTime: number; iso?: string; type: string; message: string }>;
   leaderboard: Array<{ id: string; name: string; credits: number; population: number; ships: number; facilities: number; legacy: boolean; lastActiveMs: number | null; color?: string }>;
 }
@@ -786,22 +787,23 @@ export function App() {
             onChanged={afterTrade}
             onRejected={() => forgetControl(TOKEN_REJECTED)}
           />
-          <h2>Warehouses</h2>
-          {bodyWarehouses.length === 0 && <p className="muted">No warehouses here.</p>}
-          {bodyWarehouses.map((row) => (
-            <p key={row.id} className="muted">
-              {row.name} · {row.ownerName}. {Math.round(row.capacity)} t, {Math.round(row.leasedTons)} t leased
-              {row.listedRate != null ? `, ${Math.round(row.listedTons)} t listed at ${row.listedRate} cr/t/day` : ""}.
-            </p>
-          ))}
-          <h2>Facilities</h2>
-          {bodyFacilities.length === 0 && <p className="muted">No facilities here.</p>}
-          {bodyFacilities.map((row) => (
-            <p key={row.id} className="muted">
-              {row.name} ({row.kind}) · {row.ownerName}
-              {row.askPrice != null ? ` · listed ${row.askPrice.toLocaleString()} cr` : ""}
-            </p>
-          ))}
+          <BodyHoldings
+            bodyId={selected}
+            bodyName={getBody(selected).name}
+            controlling={control !== null}
+            controlId={control?.id ?? null}
+            facilities={bodyFacilities}
+            warehouses={bodyWarehouses}
+            market={market}
+            sites={ownedBriefing?.sites ?? []}
+            yards={(snapshot?.facilities ?? [])
+              .filter((row) => row.kind === "shipyard")
+              .map((row) => ({ bodyId: row.bodyId, name: row.name, ownerName: row.ownerName, active: row.active }))}
+            getToken={() => controlToken.current}
+            onRejected={() => forgetControl(TOKEN_REJECTED)}
+            onChanged={afterTrade}
+            onOpenAsset={showAsset}
+          />
           <h2>Orbiting ships</h2>
           {bodyShips.length === 0 && <p className="muted">No ships in orbit.</p>}
           {bodyShips.map((row) => (
@@ -809,18 +811,18 @@ export function App() {
               {row.name}
             </p>
           ))}
-          {market && market.assets.length > 0 && (
-            <>
-              <h2>For sale</h2>
-              {market.assets.map((asset) => (
-                <p key={asset.name + asset.assetType} className="muted">
-                  {asset.name} · {asset.kind} · {asset.price.toLocaleString()} cr
-                </p>
-              ))}
-            </>
-          )}
         </aside>
-        {asset && <AssetPanel asset={asset} onClose={() => setAsset(null)} />}
+        {asset && (
+          <AssetPanel
+            asset={asset}
+            revision={tradeEpoch}
+            controlId={control?.id ?? null}
+            getToken={() => controlToken.current}
+            onRejected={() => forgetControl(TOKEN_REJECTED)}
+            onChanged={afterTrade}
+            onClose={() => setAsset(null)}
+          />
+        )}
         {shipId && (
           <ShipCard
             shipId={shipId}
@@ -880,6 +882,9 @@ export function App() {
           names={Object.fromEntries((snapshot?.leaderboard ?? []).map((row) => [row.id, row.name]))}
           revision={tradeEpoch}
           focusBodyId={selected}
+          yards={(snapshot?.facilities ?? [])
+            .filter((row) => row.kind === "shipyard")
+            .map((row) => ({ bodyId: row.bodyId, name: row.name, ownerName: row.ownerName, active: row.active }))}
           feeRate={readFeeRate(market?.fee)}
           getToken={() => controlToken.current}
           onClose={() => setCommandOpen(false)}
