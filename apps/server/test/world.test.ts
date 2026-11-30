@@ -2051,7 +2051,294 @@ describe("acs world", () => {
     expect(container(site, (box) => box.shipId === runnerId).inventory.machinery_parts).toBeCloseTo(4, 4);
     expect(container(site, (box) => box.shipId === surplusId).inventory.machinery_parts).toBeCloseTo(26, 4);
   });
+
+  it("keeps reserved bay tonnes when the landlord seizes the lease", async () => {
+    const ctx = await boot();
+    const tenant = await register(ctx, "Holdfast Tenant");
+    const buyer = await register(ctx, "Holdfast Buyer");
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const ask = market.json().space.asks[0];
+    const warehouseId = ask.warehouseId as string;
+    const leased = async (token: string, tons: number) => {
+      const res = await ctx.app.inject({
+        method: "POST",
+        url: "/api/leases",
+        headers: auth(token),
+        payload: { warehouseId, tons },
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json().leaseId as string;
+    };
+    const freeLeaseId = await leased(tenant.token, 30);
+    const reservedLeaseId = await leased(tenant.token, 80);
+    const buyerLeaseId = await leased(buyer.token, 50);
+    const bayOf = (leaseId: string) =>
+      ctx.sim.db.prepare("SELECT id, owner_corp_id, capacity_tons FROM containers WHERE lease_id = ?").get(leaseId) as {
+        id: string;
+        owner_corp_id: string;
+        capacity_tons: number;
+      };
+    const freeBay = bayOf(freeLeaseId);
+    const reservedBay = bayOf(reservedLeaseId);
+    const insertLot = (containerId: string, commodity: string, qty: number) => {
+      ctx.sim.db
+        .prepare("INSERT INTO lots (id, container_id, commodity, tons, reserved_tons) VALUES (?, ?, ?, ?, 0)")
+        .run(`lot_${leaseTail(containerId)}_${commodity}`, containerId, commodity, qty);
+    };
+    insertLot(freeBay.id, "electronics", 4);
+    insertLot(reservedBay.id, "refined_metals", 27);
+    insertLot(reservedBay.id, "electronics", 3);
+    const sell = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(tenant.token),
+      payload: { bodyId: "earth", commodity: "refined_metals", side: "sell", quantity: 10, price: 1 },
+    });
+    expect(sell.statusCode, sell.body).toBe(200);
+    expect(sell.json().resting).toBe(10);
+    const offerBody = (tons: number) => ({
+      toCorpId: buyer.id,
+      bodyId: "earth",
+      goodsOffered: [{ commodity: "refined_metals", tons }],
+      expiresAt: ctx.sim.simTime + 40 * 86400,
+    });
+    const acceptedOffer = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(tenant.token),
+      payload: offerBody(5),
+    });
+    expect(acceptedOffer.statusCode, acceptedOffer.body).toBe(200);
+    const cancelledOffer = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(tenant.token),
+      payload: offerBody(4),
+    });
+    expect(cancelledOffer.statusCode, cancelledOffer.body).toBe(200);
+    const lotBefore = ctx.sim.db.prepare("SELECT id, tons, reserved_tons FROM lots WHERE container_id = ? AND commodity = 'refined_metals'").get(reservedBay.id) as {
+      id: string;
+      tons: number;
+      reserved_tons: number;
+    };
+    expect(lotBefore.tons).toBeCloseTo(27, 4);
+    expect(lotBefore.reserved_tons).toBeCloseTo(19, 4);
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0 WHERE id = ?").run(tenant.id);
+    ctx.sim.advance(7 * 86400);
+    const reservedView = await ctx.app.inject({ method: "GET", url: `/api/leases/${reservedLeaseId}` });
+    expect(reservedView.json().seizable).toBe(true);
+    expect((await ctx.app.inject({ method: "GET", url: `/api/leases/${freeLeaseId}` })).json().seizable).toBe(true);
+    const stillEscrowed = ctx.sim.db.prepare("SELECT tons, reserved_tons FROM lots WHERE id = ?").get(lotBefore.id) as {
+      tons: number;
+      reserved_tons: number;
+    };
+    expect(stillEscrowed.tons).toBeCloseTo(27, 4);
+    expect(stillEscrowed.reserved_tons).toBeCloseTo(19, 4);
+    const offerStatus = (id: string) => (ctx.sim.db.prepare("SELECT status FROM offers WHERE id = ?").get(id) as { status: string }).status;
+    expect(offerStatus(acceptedOffer.json().id)).toBe("open");
+    expect(offerStatus(cancelledOffer.json().id)).toBe("open");
+
+    const terra = (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json().find((row: { name: string }) => row.name === "Terra Directorate") as {
+      id: string;
+    };
+    const terraToken = (await ctx.app.inject({ method: "GET", url: `/api/corporations/${terra.id}/token` })).json().token as string;
+    const ownerBox = () =>
+      ctx.sim.db.prepare("SELECT id, capacity_tons FROM containers WHERE warehouse_id = ? AND kind = 'warehouse_owner'").get(warehouseId) as {
+        id: string;
+        capacity_tons: number;
+      };
+    const commodityTons = (containerId: string, commodity: string) => {
+      const row = ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS s FROM lots WHERE container_id = ? AND commodity = ?").get(containerId, commodity) as {
+        s: number;
+      };
+      return row.s;
+    };
+    const books = () => {
+      const wh = ctx.sim.db.prepare("SELECT capacity_tons FROM warehouses WHERE id = ?").get(warehouseId) as { capacity_tons: number };
+      const owner = ownerBox();
+      const active = ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS s FROM leases WHERE warehouse_id = ? AND status = 'active'").get(warehouseId) as {
+        s: number;
+      };
+      const seized = ctx.sim.db
+        .prepare(
+          `SELECT COALESCE(SUM(c.capacity_tons), 0) AS s
+           FROM containers c JOIN leases l ON l.id = c.lease_id
+           WHERE c.warehouse_id = ? AND c.kind = 'bay' AND l.status = 'seized'`,
+        )
+        .get(warehouseId) as { s: number };
+      expect(owner.capacity_tons + active.s + seized.s).toBeCloseTo(wh.capacity_tons, 3);
+      const stored = ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS s FROM lots WHERE container_id = ?").get(owner.id) as { s: number };
+      expect(stored.s).toBeLessThanOrEqual(owner.capacity_tons + 1e-4);
+    };
+    const reservations = () =>
+      ctx.sim.db
+        .prepare("SELECT order_id, offer_id, lot_id, corp_id, tons, commodity FROM reservations WHERE corp_id = ? ORDER BY tons, offer_id")
+        .all(tenant.id) as Array<{ order_id: string | null; offer_id: string | null; lot_id: string; corp_id: string; tons: number; commodity: string }>;
+    books();
+    const metalsBefore = commodityTons(ownerBox().id, "refined_metals");
+    const electronicsBefore = commodityTons(ownerBox().id, "electronics");
+    const creditsBefore = creditLedger(ctx);
+
+    const seizeFree = await ctx.app.inject({
+      method: "POST",
+      url: `/api/leases/${freeLeaseId}/seize`,
+      headers: auth(terraToken),
+      payload: {},
+    });
+    expect(seizeFree.statusCode, seizeFree.body).toBe(200);
+    expect(seizeFree.json().seizedTons).toBeCloseTo(4, 4);
+    expect(ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM lots WHERE container_id = ?").get(freeBay.id)).toMatchObject({ n: 0 });
+    expect(bayOf(freeLeaseId).capacity_tons).toBeCloseTo(0, 4);
+    expect(commodityTons(ownerBox().id, "electronics") - electronicsBefore).toBeCloseTo(4, 4);
+    expect(creditLedger(ctx).sum).toBeCloseTo(creditsBefore.sum, 4);
+
+    const seizeReserved = await ctx.app.inject({
+      method: "POST",
+      url: `/api/leases/${reservedLeaseId}/seize`,
+      headers: auth(terraToken),
+      payload: {},
+    });
+    expect(seizeReserved.statusCode, seizeReserved.body).toBe(200);
+    expect(seizeReserved.json().seizedTons).toBeCloseTo(11, 4);
+    const afterSeize = creditLedger(ctx);
+    expect(afterSeize.sum).toBeCloseTo(creditsBefore.sum, 4);
+    expect(afterSeize.rows).toEqual(creditsBefore.rows);
+    expect(commodityTons(ownerBox().id, "refined_metals") - metalsBefore).toBeCloseTo(8, 4);
+    expect(commodityTons(ownerBox().id, "electronics") - electronicsBefore).toBeCloseTo(7, 4);
+    const kept = ctx.sim.db.prepare("SELECT id, tons, reserved_tons, container_id FROM lots WHERE id = ?").get(lotBefore.id) as {
+      id: string;
+      tons: number;
+      reserved_tons: number;
+      container_id: string;
+    };
+    expect(kept.container_id).toBe(reservedBay.id);
+    expect(kept.tons).toBeCloseTo(19, 4);
+    expect(kept.reserved_tons).toBeCloseTo(19, 4);
+    expect(bayOf(reservedLeaseId)).toMatchObject({ owner_corp_id: tenant.id });
+    expect(bayOf(reservedLeaseId).capacity_tons).toBeCloseTo(19, 4);
+    const held = reservations();
+    expect(held).toHaveLength(3);
+    for (const row of held) {
+      expect(row.lot_id).toBe(lotBefore.id);
+      expect(row.corp_id).toBe(tenant.id);
+      expect(row.commodity).toBe("refined_metals");
+    }
+    expect(held.reduce((sum, row) => sum + row.tons, 0)).toBeCloseTo(19, 4);
+    const seizedLease = await ctx.app.inject({ method: "GET", url: `/api/leases/${reservedLeaseId}` });
+    expect(seizedLease.json()).toMatchObject({ status: "seized", unpaid: 0, storedTons: 19, seizable: false });
+    const orphan = ctx.sim.db
+      .prepare("SELECT COUNT(*) AS n FROM reservations r LEFT JOIN lots l ON l.id = r.lot_id WHERE r.corp_id = ? AND l.id IS NULL")
+      .get(tenant.id) as { n: number };
+    expect(orphan.n).toBe(0);
+    books();
+    const briefing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(tenant.token) });
+    const site = briefing.json().sites.find((row: { bodyId: string }) => row.bodyId === "earth");
+    const bayCard = site.containers.find((row: { leaseId: string }) => row.leaseId === reservedLeaseId);
+    expect(bayCard.capacityTons).toBeCloseTo(19, 4);
+    expect(bayCard.inventory.refined_metals).toBeCloseTo(19, 4);
+    expect(bayCard.reservations).toHaveLength(3);
+    expect(site.leases).toEqual([]);
+    const profile = await ctx.app.inject({ method: "GET", url: `/api/corporations/${tenant.id}` });
+    const earth = profile.json().locations.find((row: { bodyId: string | null }) => row.bodyId === "earth");
+    expect(earth.inventory.refined_metals).toBeCloseTo(19, 4);
+    expect(earth.bays.some((row: { id: string }) => row.id === reservedLeaseId)).toBe(false);
+    const metalsHeld = commodityTons(ownerBox().id, "refined_metals");
+
+    const cancel = await ctx.app.inject({
+      method: "POST",
+      url: `/api/offers/${cancelledOffer.json().id}/cancel`,
+      headers: auth(tenant.token),
+      payload: {},
+    });
+    expect(cancel.statusCode, cancel.body).toBe(200);
+    const afterCancel = ctx.sim.db.prepare("SELECT tons, reserved_tons FROM lots WHERE id = ?").get(lotBefore.id) as {
+      tons: number;
+      reserved_tons: number;
+    };
+    expect(afterCancel).toMatchObject({ tons: 19, reserved_tons: 15 });
+    expect(bayOf(reservedLeaseId).capacity_tons).toBeCloseTo(19, 4);
+    expect(commodityTons(ownerBox().id, "refined_metals")).toBeCloseTo(metalsHeld, 4);
+    expect(reservations().some((row) => row.offer_id === cancelledOffer.json().id)).toBe(false);
+
+    const accept = await ctx.app.inject({
+      method: "POST",
+      url: `/api/offers/${acceptedOffer.json().id}/accept`,
+      headers: auth(buyer.token),
+      payload: {},
+    });
+    expect(accept.statusCode, accept.body).toBe(200);
+    const afterAccept = ctx.sim.db.prepare("SELECT tons, reserved_tons FROM lots WHERE id = ?").get(lotBefore.id) as {
+      tons: number;
+      reserved_tons: number;
+    };
+    expect(afterAccept.tons).toBeCloseTo(14, 4);
+    expect(afterAccept.reserved_tons).toBeCloseTo(10, 4);
+    expect(bayOf(reservedLeaseId).capacity_tons).toBeCloseTo(14, 4);
+    expect(bayOf(reservedLeaseId).owner_corp_id).toBe(tenant.id);
+    expect(commodityTons(ownerBox().id, "refined_metals")).toBeCloseTo(metalsHeld, 4);
+    const buyerMetals = async () => {
+      const body = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(buyer.token) });
+      return body.json().sites.find((row: { bodyId: string }) => row.bodyId === "earth").inventory.refined_metals as number;
+    };
+    expect(await buyerMetals()).toBeCloseTo(5, 4);
+    expect(reservations()).toEqual([
+      expect.objectContaining({ order_id: sell.json().id, offer_id: null, lot_id: lotBefore.id, corp_id: tenant.id, tons: 10, commodity: "refined_metals" }),
+    ]);
+    books();
+
+    const buyReserved = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", commodity: "refined_metals", side: "buy", quantity: 10, price: 1 },
+    });
+    expect(buyReserved.statusCode, buyReserved.body).toBe(200);
+    expect(buyReserved.json().filled).toBeCloseTo(10, 4);
+    const afterFill = ctx.sim.db.prepare("SELECT tons, reserved_tons FROM lots WHERE id = ?").get(lotBefore.id) as {
+      tons: number;
+      reserved_tons: number;
+    };
+    expect(afterFill.tons).toBeCloseTo(4, 4);
+    expect(afterFill.reserved_tons).toBeCloseTo(0, 4);
+    expect(bayOf(reservedLeaseId).capacity_tons).toBeCloseTo(4, 4);
+    expect(reservations()).toEqual([]);
+    expect(await buyerMetals()).toBeCloseTo(15, 4);
+    expect(commodityTons(ownerBox().id, "refined_metals")).toBeCloseTo(metalsHeld, 4);
+    expect(ctx.sim.db.prepare("SELECT status FROM orders WHERE id = ?").get(sell.json().id)).toMatchObject({ status: "filled" });
+    books();
+
+    const leftover = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(tenant.token),
+      payload: { bodyId: "earth", commodity: "refined_metals", side: "sell", quantity: 4, price: 1 },
+    });
+    expect(leftover.statusCode, leftover.body).toBe(200);
+    const buyLeftover = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", commodity: "refined_metals", side: "buy", quantity: 4, price: 1 },
+    });
+    expect(buyLeftover.statusCode, buyLeftover.body).toBe(200);
+    expect(buyLeftover.json().filled).toBeCloseTo(4, 4);
+    expect(ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM lots WHERE container_id = ?").get(reservedBay.id)).toMatchObject({ n: 0 });
+    expect(bayOf(reservedLeaseId).capacity_tons).toBeCloseTo(0, 4);
+    expect(await buyerMetals()).toBeCloseTo(19, 4);
+    expect(commodityTons(ownerBox().id, "refined_metals")).toBeCloseTo(metalsHeld, 4);
+    books();
+    expect((await ctx.app.inject({ method: "GET", url: `/api/leases/${buyerLeaseId}` })).json().status).toBe("active");
+
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    const seizeRoute = schema.json().routes.find((route: { method: string; path: string }) => route.method === "POST" && route.path === "/api/leases/:id/seize");
+    expect(seizeRoute.summary).toContain("Reserved tonnes stay in the bay");
+    expect(seizeRoute.summary).toContain("No credits are collected");
+  });
 });
+
+function leaseTail(id: string): string {
+  return id.slice(-8);
+}
 
 type StorageBox = {
   id: string;

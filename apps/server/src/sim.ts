@@ -589,6 +589,7 @@ export class Simulation {
     const left = tons(lot.tons - got);
     if (left <= 1e-9) run(this.db, "DELETE FROM lots WHERE id = ?", lot.id);
     else run(this.db, "UPDATE lots SET tons = ? WHERE id = ?", left, lot.id);
+    this.reclaimSeizedBay(containerId);
     return got;
   }
 
@@ -856,6 +857,7 @@ export class Simulation {
       );
       let moved = 0;
       let left = qty;
+      const touched = new Set<string>();
       for (const res of reservations) {
         if (left <= 1e-9) break;
         const lot = get<Lot>(this.db, "SELECT * FROM lots WHERE id = ?", res.lot_id);
@@ -863,6 +865,7 @@ export class Simulation {
           run(this.db, "DELETE FROM reservations WHERE id = ?", res.id);
           continue;
         }
+        touched.add(lot.container_id);
         const part = tons(Math.min(left, res.tons, lot.tons, lot.reserved_tons));
         if (part <= 0) continue;
         const nextTons = tons(lot.tons - part);
@@ -901,6 +904,7 @@ export class Simulation {
       run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(seller.credits + notional), seller.id);
       this.shrinkOrder(buy, moved);
       this.shrinkOrder(sell, moved);
+      for (const containerId of touched) this.reclaimSeizedBay(containerId);
       const payload = {
         bodyId,
         commodity,
@@ -1026,14 +1030,14 @@ export class Simulation {
       return;
     }
     const price = pos(rate, "rate");
-    const leased = this.leasedTons(wh.id);
-    const owner = this.ownerContainer(wh.id);
-    const free = wh.capacity_tons - leased - this.storedTons(owner.id);
+    const space = this.warehouseSpace(wh);
+    const free = space.free;
     if (qty > free + 1e-4) {
+      const held = space.seized > 1e-6 ? `, ${tons(space.seized)} t still occupied by reserved cargo from a seized bay` : "";
       throw new ApiError(
         400,
         "insufficient_space",
-        `Only ${tons(Math.max(0, free))} t of ${wh.name} is free to list (${wh.capacity_tons} t total, ${tons(leased)} t leased, ${tons(this.storedTons(owner.id))} t of your own cargo). Lower tons or move cargo out.`,
+        `Only ${tons(Math.max(0, free))} t of ${wh.name} is free to list (${wh.capacity_tons} t total, ${tons(space.leased)} t leased, ${tons(space.ownerStored)} t of your own cargo${held}). Lower tons or move cargo out.`,
         { free: tons(Math.max(0, free)) },
       );
     }
@@ -1082,9 +1086,7 @@ export class Simulation {
     if (wh.owner_corp_id === tenantId) {
       throw new ApiError(400, "own_warehouse", "You own that warehouse, so you already control its free space. List it if you want someone else to rent it.");
     }
-    const leased = this.leasedTons(wh.id);
-    const owner = this.ownerContainer(wh.id);
-    const free = wh.capacity_tons - leased - this.storedTons(owner.id);
+    const free = this.warehouseSpace(wh).free;
     if (amount > free + 1e-4) {
       throw new ApiError(400, "insufficient_space", `Only ${tons(Math.max(0, free))} t can be leased in ${wh.name} right now.`);
     }
@@ -1110,7 +1112,7 @@ export class Simulation {
       id,
     );
     run(this.db, "UPDATE warehouses SET listed_tons = ? WHERE id = ?", tons(Math.max(0, wh.listed_tons - amount)), wh.id);
-    run(this.db, "UPDATE containers SET capacity_tons = ? WHERE id = ?", tons(wh.capacity_tons - leased - amount), owner.id);
+    this.assignOwnerCapacity(wh);
     const tenant = this.requireCorp(tenantId);
     const ownerCorp = this.requireCorp(wh.owner_corp_id);
     this.log(
@@ -1170,25 +1172,32 @@ export class Simulation {
     const bay = get<Container>(this.db, "SELECT * FROM containers WHERE lease_id = ?", lease.id);
     let seized = 0;
     if (bay) {
+      // Only unreserved tonnes are taken. Reserved tonnes stay on the same lots, still
+      // owned by the tenant, so the offer or sell order that reserved them still matches.
       const owner = this.ownerContainer(wh.id);
       for (const lot of all<Lot>(this.db, "SELECT * FROM lots WHERE container_id = ?", bay.id)) {
-        const freeLots = tons(lot.tons - lot.reserved_tons);
+        const reserved = tons(Math.min(lot.tons, Math.max(0, lot.reserved_tons)));
+        const freeLots = tons(lot.tons - reserved);
         if (freeLots > 0) {
           this.addCommodity(owner.id, lot.commodity, freeLots);
           seized += freeLots;
         }
-        run(this.db, "DELETE FROM lots WHERE id = ?", lot.id);
+        if (reserved <= 1e-9) run(this.db, "DELETE FROM lots WHERE id = ?", lot.id);
+        else run(this.db, "UPDATE lots SET tons = ?, reserved_tons = ? WHERE id = ?", reserved, reserved, lot.id);
       }
-      run(this.db, "UPDATE containers SET capacity_tons = 0 WHERE id = ?", bay.id);
+      run(this.db, "UPDATE containers SET capacity_tons = ? WHERE id = ?", tons(this.storedTons(bay.id)), bay.id);
     }
-    const leasedOthers = this.leasedTons(wh.id) - lease.tons;
-    const ownerBox = this.ownerContainer(wh.id);
-    run(this.db, "UPDATE containers SET capacity_tons = ? WHERE id = ?", tons(wh.capacity_tons - Math.max(0, leasedOthers)), ownerBox.id);
     run(this.db, "UPDATE leases SET status = 'seized', accrued_unpaid = 0 WHERE id = ?", lease.id);
-    this.log("seizure", `Landlord seized ${tons(seized)} t from lease ${lease.id} at ${wh.body_id}.`, {
+    this.assignOwnerCapacity(wh);
+    const retained = bay ? tons(this.storedTons(bay.id)) : 0;
+    const message =
+      retained > 1e-9
+        ? `Landlord seized ${tons(seized)} t of unreserved cargo from lease ${lease.id} at ${wh.body_id}. ${retained} t stayed in the bay, still reserved.`
+        : `Landlord seized ${tons(seized)} t from lease ${lease.id} at ${wh.body_id}.`;
+    this.log("seizure", message, {
       public: true,
       corpIds: [lease.tenant_corp_id, corpId],
-      payload: { leaseId, tons: tons(seized), tenantId: lease.tenant_corp_id, landlordId: corpId },
+      payload: { leaseId, tons: tons(seized), retainedTons: retained, tenantId: lease.tenant_corp_id, landlordId: corpId },
     });
     return { seizedTons: tons(seized) };
   }
@@ -1215,8 +1224,7 @@ export class Simulation {
     const wh = this.warehouse(lease.warehouse_id);
     if (bay) run(this.db, "DELETE FROM containers WHERE id = ?", bay.id);
     run(this.db, "UPDATE leases SET status = 'ended' WHERE id = ?", lease.id);
-    const owner = this.ownerContainer(wh.id);
-    run(this.db, "UPDATE containers SET capacity_tons = ? WHERE id = ?", tons(wh.capacity_tons - this.leasedTons(wh.id)), owner.id);
+    this.assignOwnerCapacity(wh);
   }
 
   private leaseSeizable(lease: Lease): boolean {
@@ -1277,6 +1285,58 @@ export class Simulation {
   private leasedTons(warehouseId: string): number {
     const row = get<{ s: number }>(this.db, "SELECT COALESCE(SUM(tons), 0) AS s FROM leases WHERE warehouse_id = ? AND status = 'active'", warehouseId);
     return row?.s ?? 0;
+  }
+
+  /** Capacity a seized bay still holds for reserved cargo that was not taken. */
+  private seizedBayCapacity(warehouseId: string): number {
+    const row = get<{ s: number }>(
+      this.db,
+      `SELECT COALESCE(SUM(c.capacity_tons), 0) AS s
+       FROM containers c
+       JOIN leases l ON l.id = c.lease_id
+       WHERE c.warehouse_id = ? AND c.kind = 'bay' AND l.status = 'seized'`,
+      warehouseId,
+    );
+    return row?.s ?? 0;
+  }
+
+  private warehouseSpace(wh: Warehouse): { leased: number; ownerStored: number; seized: number; free: number } {
+    const owner = this.ownerContainer(wh.id);
+    const leased = this.leasedTons(wh.id);
+    const ownerStored = this.storedTons(owner.id);
+    const seized = this.seizedBayCapacity(wh.id);
+    return { leased, ownerStored, seized, free: wh.capacity_tons - leased - ownerStored - seized };
+  }
+
+  /** Owner-box capacity is warehouse capacity minus active leases and seized bays that still hold cargo. */
+  private assignOwnerCapacity(wh: Warehouse): void {
+    const owner = this.ownerContainer(wh.id);
+    const held = this.leasedTons(wh.id) + this.seizedBayCapacity(wh.id);
+    run(this.db, "UPDATE containers SET capacity_tons = ? WHERE id = ?", tons(Math.max(0, wh.capacity_tons - held)), owner.id);
+  }
+
+  /** When cargo leaves a seized bay, return that space to the landlord. */
+  private reclaimSeizedBay(containerId: string): void {
+    const container = get<Container>(this.db, "SELECT * FROM containers WHERE id = ?", containerId);
+    if (!container || container.kind !== "bay" || !container.lease_id || !container.warehouse_id) return;
+    const lease = get<Lease>(this.db, "SELECT * FROM leases WHERE id = ?", container.lease_id);
+    if (!lease || lease.status !== "seized") return;
+    const stored = tons(this.storedTons(container.id));
+    if (stored + 1e-9 >= container.capacity_tons) return;
+    run(this.db, "UPDATE containers SET capacity_tons = ? WHERE id = ?", stored, container.id);
+    this.assignOwnerCapacity(this.warehouse(container.warehouse_id));
+  }
+
+  private addSeizedBayBodies(corpId: string, bodies: Set<string>): void {
+    const rows = all<{ body_id: string }>(
+      this.db,
+      `SELECT DISTINCT c.body_id AS body_id
+       FROM containers c
+       JOIN leases l ON l.id = c.lease_id
+       WHERE c.owner_corp_id = ? AND c.kind = 'bay' AND l.status = 'seized' AND c.capacity_tons > 1e-6`,
+      corpId,
+    );
+    for (const row of rows) bodies.add(row.body_id);
   }
 
   private ownerContainer(warehouseId: string): Container {
@@ -1857,10 +1917,12 @@ export class Simulation {
       throw new ApiError(400, "insufficient_storage", `You need room for ${incoming} t at ${offer.body_id}. Free storage is ${tons(free)} t. Rent a larger bay before accepting.`);
     }
     const buffer = new Map<string, number>();
+    const touched = new Set<string>();
     const reservations = all<{ id: string; lot_id: string; tons: number; commodity: string }>(this.db, "SELECT * FROM reservations WHERE offer_id = ?", offer.id);
     for (const res of reservations) {
       const lot = get<Lot>(this.db, "SELECT * FROM lots WHERE id = ?", res.lot_id);
       if (!lot) continue;
+      touched.add(lot.container_id);
       const part = tons(Math.min(res.tons, lot.tons));
       const left = tons(lot.tons - part);
       const reserved = Math.max(0, tons(lot.reserved_tons - res.tons));
@@ -1869,6 +1931,7 @@ export class Simulation {
       buffer.set(res.commodity, tons((buffer.get(res.commodity) ?? 0) + part));
       run(this.db, "DELETE FROM reservations WHERE id = ?", res.id);
     }
+    for (const containerId of touched) this.reclaimSeizedBay(containerId);
     for (const line of requested) {
       const got = this.draw(corpId, offer.body_id, line.commodity, line.tons);
       if (got + 1e-4 < line.tons) throw new ApiError(400, "insufficient_goods", `Could not draw ${line.commodity} to settle the offer.`);
@@ -2177,6 +2240,7 @@ export class Simulation {
     for (const row of ships) bodies.add(row.body_id);
     for (const row of warehouses) bodies.add(row.body_id);
     for (const lease of leases) bodies.add(this.warehouse(lease.warehouse_id).body_id);
+    this.addSeizedBayBodies(corpId, bodies);
     this.sweepExpired();
     const sites = [...bodies].sort().map((bodyId) => ({
       bodyId,
@@ -2732,6 +2796,7 @@ export class Simulation {
     for (const row of warehouses) bodyIds.add(row.body_id);
     for (const row of ships) if (row.state !== "in_transit") bodyIds.add(row.body_id);
     for (const lease of leases) bodyIds.add(this.warehouse(lease.warehouse_id).body_id);
+    this.addSeizedBayBodies(corpId, bodyIds);
 
     const locations: CorpLocation[] = [...bodyIds].map((bodyId) => {
       const atBody = ships
