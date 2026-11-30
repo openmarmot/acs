@@ -184,7 +184,7 @@ curl -s -X POST http://127.0.0.1:8787/api/construction \
 
 Ship recipes: `hauler`, `tanker`, `tug`. The job finishes on its own.
 
-`DELETE /api/construction/JOB_ID` cancels a job that is still `building` and refunds every material tonne and every credit the job charged. Credits paid to a yard owner are taken back, and that balance can go negative. If you own the yard, the credit refund is `0`. If the materials will not fit, the cancel fails with `insufficient_storage` and nothing is refunded.
+`DELETE /api/construction/JOB_ID` cancels a job that is still `building` and refunds every material tonne. Credits that were not paid to another corporation are refunded in full. Credits paid to a yard owner are taken back only from that owner's unreserved balance, so `refundedCredits` can be less than the credits the job charged, and that balance does not go below zero. Reserved credits stay reserved. If you own the yard, the credit refund is `0`. If the materials will not fit, the cancel fails with `insufficient_storage` and nothing is refunded.
 
 ## Load, routes, launch
 

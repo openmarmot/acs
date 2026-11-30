@@ -1480,9 +1480,11 @@ export class Simulation {
   }
 
   /**
-   * Cancel a job that has not completed. Full refund: every material tonne goes back into
-   * storage at that body, and every credit charged is returned. Credits that were paid to a
-   * shipyard owner are clawed back from that owner, whose balance may go negative.
+   * Cancel a job that has not completed. Every material tonne goes back into storage at
+   * that body. Credits that were not paid to another corporation are returned in full.
+   * Credits paid to a shipyard owner are clawed back only from that owner's unreserved
+   * balance, and the builder is refunded only that amount. A balance stays at or above
+   * zero, reserved credits are not seized, and the shortfall is not minted.
    */
   cancelConstruction(corpId: string, jobId: string): { id: string; refundedCredits: number; materials: Record<string, number> } {
     const job = get<ConstructionRow>(this.db, "SELECT * FROM constructions WHERE id = ?", jobId);
@@ -1514,20 +1516,32 @@ export class Simulation {
         throw new ApiError(400, "insufficient_storage", `Could only return ${stored} t of ${commodity}. Free storage at ${job.body_id} and try again.`);
       }
     }
-    const refund = tons(job.credits_paid ?? 0);
+    const charged = tons(job.credits_paid ?? 0);
+    // No payee: the charge was destroyed when the job started, so the refund recreates it.
+    // A payee was paid, so the refund can only move credits that owner still has free.
+    let refund = job.payee_corp_id ? 0 : charged;
+    if (charged > 0 && job.payee_corp_id && job.payee_corp_id !== corpId) {
+      const payee = this.requireCorp(job.payee_corp_id);
+      const credits = tons(payee.credits);
+      const floor = Math.max(0, tons(payee.reserved_credits));
+      refund = Math.min(charged, Math.max(0, tons(credits - floor)));
+      // tons() rounds to 1e-6 and does not floor at zero. Step back if that rounding
+      // would leave reserved credits above the balance.
+      if (refund > 0 && tons(credits - refund) + 1e-9 < floor) refund = Math.max(0, tons(refund - 1e-6));
+      if (refund > 0) {
+        run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(credits - refund), payee.id);
+      }
+    }
     if (refund > 0) {
       const builder = this.requireCorp(corpId);
       run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(builder.credits + refund), builder.id);
-      if (job.payee_corp_id) {
-        const payee = this.requireCorp(job.payee_corp_id);
-        run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(payee.credits - refund), payee.id);
-      }
     }
     run(this.db, "UPDATE constructions SET status = 'cancelled' WHERE id = ?", job.id);
     const corp = this.requireCorp(corpId);
+    const creditNote = charged > refund ? `Refunded ${refund} cr of ${charged} cr charged` : `Refunded ${refund} cr`;
     this.log(
       "construction_cancelled",
-      `${corp.name} cancelled ${job.recipe} at ${job.body_id}. Refunded ${refund} cr and ${tons(materialTons)} t of materials.`,
+      `${corp.name} cancelled ${job.recipe} at ${job.body_id}. ${creditNote} and ${tons(materialTons)} t of materials.`,
       { corpId, public: true, payload: { id: job.id, refundedCredits: refund, materials } },
     );
     return { id: job.id, refundedCredits: refund, materials };

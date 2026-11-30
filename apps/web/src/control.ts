@@ -1797,7 +1797,7 @@ export const LIST_WAREHOUSE_NOTE =
   "The ask is for this station. The server refuses the listing while your own cargo is still in it. Leased bays can stay.";
 
 export const CANCEL_CONSTRUCT_NOTE =
-  "Cancelling refunds the material tonnes and the credits the job charged. If the materials will not fit, the server refuses and refunds nothing.";
+  "Cancelling returns the material tonnes. Credits are refunded in full unless they were paid to a yard; then only that owner's unreserved balance comes back, and it does not go negative. If the materials will not fit, the server refuses and refunds nothing.";
 
 export const END_LEASE_NOTE =
   "The server ends an empty, paid-up lease. If the bay still holds cargo, or rent is unpaid, it refuses and the lease stays. A successful response is ok and does not describe cargo.";
