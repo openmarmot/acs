@@ -261,10 +261,16 @@ test("asset, construction, and warehouse calls hit the existing endpoints", asyn
     const job = await startConstruction("acs_ok", "earth", "warehouse_small", "  ");
     assert.equal(job.creditsPaid, 6000);
     assert.deepEqual(seen.find((call) => call.url.endsWith("/api/construction"))?.body, { bodyId: "earth", recipe: "warehouse_small" });
+    await startConstruction("acs_ok", "deimos", "mine_water", "", "site_x");
+    assert.deepEqual(seen.filter((call) => call.url.endsWith("/api/construction")).at(-1)?.body, {
+      bodyId: "deimos",
+      recipe: "mine_water",
+      siteId: "site_x",
+    });
     const named = await startConstruction("acs_ok", "earth", "warehouse_small", " Test Shed ");
     assert.equal(named.name, "Test Shed");
     const posts = seen.filter((call) => call.method === "POST" && call.url.endsWith("/api/construction"));
-    assert.deepEqual(posts[1]?.body, { bodyId: "earth", recipe: "warehouse_small", name: "Test Shed" });
+    assert.deepEqual(posts[2]?.body, { bodyId: "earth", recipe: "warehouse_small", name: "Test Shed" });
     const refund = await cancelConstruction("acs_ok", "job_x");
     assert.equal(refund.refundedCredits, 6000);
     await listWarehouseSpace("acs_ok", "wh_quito", 0, 0);
@@ -280,6 +286,7 @@ test("asset, construction, and warehouse calls hit the existing endpoints", asyn
       [
         "POST /api/assets/buy",
         "POST /api/assets/list",
+        "POST /api/construction",
         "POST /api/construction",
         "POST /api/construction",
         "DELETE /api/construction/job_x",

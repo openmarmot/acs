@@ -125,6 +125,92 @@ export interface BuildRecipe {
   requiresDeposit?: Commodity;
 }
 
+/** Credits per game-day for an empty site, or a site whose plant is not finished. */
+export const SITE_FEE_BASE = 25;
+
+/** Added to the base fee while that plant is standing. Does not scale with condition. */
+export const SITE_FEE_ADDON: Record<string, number> = {
+  mine_water: 40,
+  mine_metal: 50,
+  mine_rare: 40,
+  refinery_propellant: 50,
+  refinery_metals: 80,
+  factory_life_support: 120,
+  factory_parts: 120,
+  factory_electronics: 100,
+  shipyard: 400,
+};
+
+export type MineDeposit = "water_ice" | "metal_ore" | "rare_minerals";
+
+export interface BodySiteCaps {
+  sites: number;
+  /** Null means that deposit is not on the body, so that mine cannot be built. */
+  water: number | null;
+  metal: number | null;
+  rare: number | null;
+}
+
+/**
+ * Explicit site and mine-slot caps. Not derived from radius.
+ * Sun, the four gas giants, and any body missing from this table are cap 0.
+ */
+export const SITE_CAPS: Record<string, BodySiteCaps> = {
+  earth: { sites: 16, water: 2, metal: 4, rare: null },
+  mars: { sites: 12, water: 3, metal: 3, rare: null },
+  moon: { sites: 10, water: 2, metal: 2, rare: 3 },
+  mercury: { sites: 8, water: null, metal: 3, rare: 2 },
+  venus: { sites: 6, water: null, metal: 2, rare: null },
+  ganymede: { sites: 8, water: 3, metal: 2, rare: null },
+  titan: { sites: 8, water: 2, metal: null, rare: 2 },
+  callisto: { sites: 8, water: 2, metal: 1, rare: null },
+  io: { sites: 6, water: null, metal: 2, rare: 2 },
+  europa: { sites: 6, water: 3, metal: null, rare: null },
+  triton: { sites: 6, water: 2, metal: null, rare: 2 },
+  pluto: { sites: 6, water: 3, metal: null, rare: 1 },
+  ceres: { sites: 6, water: 3, metal: 1, rare: null },
+  psyche: { sites: 6, water: null, metal: 3, rare: 2 },
+  rhea: { sites: 5, water: 2, metal: null, rare: null },
+  iapetus: { sites: 5, water: 1, metal: 1, rare: null },
+  titania: { sites: 5, water: 2, metal: 1, rare: null },
+  oberon: { sites: 5, water: 2, metal: 1, rare: null },
+  vesta: { sites: 4, water: null, metal: 2, rare: 1 },
+  pallas: { sites: 4, water: 1, metal: 2, rare: null },
+  enceladus: { sites: 4, water: 2, metal: null, rare: null },
+  phobos: { sites: 3, water: 1, metal: 1, rare: null },
+  deimos: { sites: 2, water: 1, metal: 1, rare: null },
+  sun: { sites: 0, water: null, metal: null, rare: null },
+  jupiter: { sites: 0, water: null, metal: null, rare: null },
+  saturn: { sites: 0, water: null, metal: null, rare: null },
+  uranus: { sites: 0, water: null, metal: null, rare: null },
+  neptune: { sites: 0, water: null, metal: null, rare: null },
+};
+
+const ZERO_CAPS: BodySiteCaps = { sites: 0, water: null, metal: null, rare: null };
+
+export function siteCapsFor(bodyId: string): BodySiteCaps {
+  return SITE_CAPS[bodyId] ?? ZERO_CAPS;
+}
+
+export function mineCapFor(bodyId: string, deposit: MineDeposit): number | null {
+  const caps = siteCapsFor(bodyId);
+  if (deposit === "water_ice") return caps.water;
+  if (deposit === "metal_ore") return caps.metal;
+  return caps.rare;
+}
+
+/** Daily site fee. A null kind is an empty site or a facility job that has not finished. */
+export function dailySiteFee(facilityKind: string | null): number {
+  if (!facilityKind) return SITE_FEE_BASE;
+  return SITE_FEE_BASE + (SITE_FEE_ADDON[facilityKind] ?? 0);
+}
+
+export function mineDepositForKind(kind: string): MineDeposit | null {
+  const output = MINE_OUTPUT[kind];
+  if (output === "water_ice" || output === "metal_ore" || output === "rare_minerals") return output;
+  return null;
+}
+
 export const BUILD: Record<string, BuildRecipe> = {
   mine_water: { kind: "facility", facilityKind: "mine_water", days: 4, credits: 8000, materials: { refined_metals: 8, machinery_parts: 4 }, capacity: 12, requiresDeposit: "water_ice" },
   mine_metal: { kind: "facility", facilityKind: "mine_metal", days: 4, credits: 9000, materials: { refined_metals: 10, machinery_parts: 4 }, capacity: 14, requiresDeposit: "metal_ore" },
@@ -204,7 +290,7 @@ export function worldRules(): Record<string, unknown> {
     commodities: [...COMMODITIES],
     exchangeFee: FEE,
     exchangeFeeNote:
-      "On a commodity trade the buyer pays the notional plus this fraction of the notional. The fee is destroyed. The resting order sets the price. Buying a listed ship, facility, or warehouse uses the same fraction on the ask price, paid by the buyer on top of the price.",
+      "On a commodity trade the buyer pays the notional plus this fraction of the notional. The fee is destroyed. The resting order sets the price. Buying a listed ship, facility, warehouse, or empty site uses the same fraction on the ask price, paid by the buyer on top of the price. The fee is destroyed. It is not a site fee.",
     population: {
       lifeSupportTonnesPerPersonPerDay: LIFE_PER_PERSON_DAY,
       electronicsTonnesPerPersonPerDay: ELEC_PER_PERSON_DAY,
@@ -228,5 +314,17 @@ export function worldRules(): Record<string, unknown> {
     shipClasses,
     production,
     build: Object.entries(BUILD).map(([id, recipe]) => ({ id, ...recipe })),
+    facilitySites: {
+      baseCreditsPerDay: SITE_FEE_BASE,
+      addOnCreditsPerDay: { ...SITE_FEE_ADDON },
+      caps: Object.entries(SITE_CAPS).map(([bodyId, caps]) => ({
+        bodyId,
+        sites: caps.sites,
+        waterMines: caps.water,
+        metalMines: caps.metal,
+        rareMines: caps.rare,
+      })),
+      note: "An owned facility plot pays baseCreditsPerDay, plus addOnCreditsPerDay for the plant standing on it. An empty plot, and a facility job that has not finished, pay the base only. The fee does not scale with condition. It accrues with the sim tick the same way rent does, against the credit balance, and can drive credits below 0. unpaidFees is the part of those fees the collector has not received. Actions that cost credits are refused when credits are at or below 0, and when the balance after the cost would be below 0. Incoming credits pay unpaidFees first. Warehouses and ships do not use plots. A body missing from caps has site cap 0. Null mine caps mean that deposit is not on the body. Occupied plots are owned sites. Unclaimed capacity is not owned and pays nothing. POST /api/construction of a facility without siteId claims a new plot. siteId builds on an empty plot that corporation already owns. Scrap removes the plant and keeps the plot and any mine right. assetType site lists an empty plot.",
+    },
   };
 }

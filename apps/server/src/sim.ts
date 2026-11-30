@@ -30,9 +30,14 @@ import {
   STARTING_CREDITS,
   TRANSFORMS,
   WORKERS,
+  dailySiteFee,
   depositOf,
   isCommodity,
+  mineCapFor,
+  mineDepositForKind,
+  siteCapsFor,
   type Commodity,
+  type MineDeposit,
 } from "./content.js";
 import { ACTIVITY_WRITE_INTERVAL_MS } from "./activity.js";
 import { LEGACY_COLORS, isHexColor, nextCorpColor } from "./colors.js";
@@ -46,6 +51,7 @@ interface Corp {
   token: string | null;
   credits: number;
   reserved_credits: number;
+  unpaid_fees: number;
   legacy: number;
   created_sim_time: number;
   last_active_ms: number | null;
@@ -744,6 +750,7 @@ export class Simulation {
         );
       }
       const reserve = quantity * price * (1 + FEE);
+      this.assertCanSpend(corp, reserve, `This buy reserves ${reserve.toFixed(2)} cr.`);
       const freeCredits = corp.credits - corp.reserved_credits;
       if (freeCredits + 1e-6 < reserve) {
         throw new ApiError(
@@ -894,14 +901,14 @@ export class Simulation {
       const seller = this.requireCorp(sell.corp_id);
       const release = moved * buy.price * (1 + FEE);
       const buyerPaid = tons(notional + fee);
+      this.debitCredits(buyer.id, buyerPaid);
       run(
         this.db,
-        "UPDATE corporations SET credits = ?, reserved_credits = ? WHERE id = ?",
-        tons(buyer.credits - buyerPaid),
+        "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
         Math.max(0, tons(buyer.reserved_credits - release)),
         buyer.id,
       );
-      run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(seller.credits + notional), seller.id);
+      this.receiveCredits(seller.id, notional);
       this.shrinkOrder(buy, moved);
       this.shrinkOrder(sell, moved);
       for (const containerId of touched) this.reclaimSeizedBay(containerId);
@@ -1379,7 +1386,23 @@ export class Simulation {
       this.noteDelist(corpId, "warehouse", wh.id, wh.name, previous, price);
       return;
     }
-    throw new ApiError(400, "bad_asset", 'assetType must be "ship", "facility", or "warehouse".');
+    if (assetType === "site") {
+      const site = get<SiteRow>(this.db, "SELECT * FROM sites WHERE id = ?", assetId);
+      if (!site) throw new ApiError(404, "not_found", `No facility site ${assetId}.`);
+      if (site.owner_corp_id !== corpId) throw new ApiError(403, "not_owner", "You do not own that facility site.");
+      if (site.facility_id) {
+        throw new ApiError(400, "site_has_plant", `Site ${site.id} has a plant. List the facility, not the site.`);
+      }
+      const busy = get<{ id: string }>(this.db, "SELECT id FROM constructions WHERE site_id = ? AND status = 'building'", site.id);
+      if (price != null && busy) {
+        throw new ApiError(400, "site_busy", `Construction ${busy.id} is pointed at site ${site.id}. Cancel it before listing the site.`);
+      }
+      const previous = site.ask_price;
+      run(this.db, "UPDATE sites SET ask_price = ? WHERE id = ?", price, site.id);
+      this.noteDelist(corpId, "site", site.id, `site ${site.id}`, previous, price);
+      return;
+    }
+    throw new ApiError(400, "bad_asset", 'assetType must be "ship", "facility", "warehouse", or "site".');
   }
 
   buyAsset(corpId: string, assetType: string, assetId: string): {
@@ -1415,29 +1438,44 @@ export class Simulation {
       sellerId = wh.owner_corp_id;
       price = wh.ask_price;
       label = wh.name;
+    } else if (assetType === "site") {
+      const site = get<SiteRow>(this.db, "SELECT * FROM sites WHERE id = ?", assetId);
+      if (!site) throw new ApiError(404, "not_found", `No facility site ${assetId}.`);
+      if (site.ask_price == null) throw new ApiError(400, "not_for_sale", `Site ${site.id} is not listed.`);
+      if (site.facility_id) throw new ApiError(400, "site_has_plant", `Site ${site.id} has a plant. Buy the facility, not the site.`);
+      const busy = get<{ id: string }>(this.db, "SELECT id FROM constructions WHERE site_id = ? AND status = 'building'", site.id);
+      if (busy) throw new ApiError(400, "site_busy", `Construction ${busy.id} is pointed at site ${site.id}.`);
+      sellerId = site.owner_corp_id;
+      price = site.ask_price;
+      label = `site ${site.id}`;
     } else {
-      throw new ApiError(400, "bad_asset", 'assetType must be "ship", "facility", or "warehouse".');
+      throw new ApiError(400, "bad_asset", 'assetType must be "ship", "facility", "warehouse", or "site".');
     }
     if (sellerId === corpId) throw new ApiError(400, "own_asset", "You already own that. Unlist it with POST /api/assets/unlist, or POST /api/assets/list with price null.");
     const fee = tons(price * FEE);
     const buyerPaid = tons(price + fee);
+    this.assertCanSpend(buyer, buyerPaid, `${label} costs ${price} cr plus ${fee.toFixed(2)} cr exchange fee.`);
     const freeCredits = buyer.credits - buyer.reserved_credits;
-    if (freeCredits + 1e-6 < buyerPaid) {
+    if (buyerPaid > 1e-9 && freeCredits + 1e-6 < buyerPaid) {
+      const unpaid = tons(Math.max(0, buyer.unpaid_fees ?? 0));
       throw new ApiError(
         400,
         "insufficient_credits",
-        `${label} costs ${price} cr plus ${fee.toFixed(2)} cr exchange fee. You have ${freeCredits.toFixed(2)} cr free.`,
-        { price, fee, buyerPaid, freeCredits, feeRate: FEE },
+        `${label} costs ${price} cr plus ${fee.toFixed(2)} cr exchange fee. You have ${freeCredits.toFixed(2)} cr free. Credits are ${buyer.credits.toFixed(2)} and unpaid site fees are ${unpaid.toFixed(2)} cr.`,
+        { price, fee, buyerPaid, freeCredits, feeRate: FEE, credits: buyer.credits, unpaidFees: unpaid },
       );
     }
     const seller = this.requireCorp(sellerId);
-    run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(buyer.credits - buyerPaid), buyer.id);
-    run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(seller.credits + price), seller.id);
+    this.debitCredits(buyer.id, buyerPaid);
+    this.receiveCredits(seller.id, price);
     if (assetType === "ship") {
       run(this.db, "UPDATE ships SET owner_corp_id = ?, ask_price = NULL WHERE id = ?", corpId, assetId);
       run(this.db, "UPDATE containers SET owner_corp_id = ? WHERE ship_id = ?", corpId, assetId);
     } else if (assetType === "facility") {
       run(this.db, "UPDATE facilities SET owner_corp_id = ?, ask_price = NULL WHERE id = ?", corpId, assetId);
+      run(this.db, "UPDATE sites SET owner_corp_id = ?, ask_price = NULL WHERE facility_id = ?", corpId, assetId);
+    } else if (assetType === "site") {
+      run(this.db, "UPDATE sites SET owner_corp_id = ?, ask_price = NULL WHERE id = ?", corpId, assetId);
     } else {
       run(this.db, "UPDATE warehouses SET owner_corp_id = ?, ask_price = NULL WHERE id = ?", corpId, assetId);
       run(this.db, "UPDATE containers SET owner_corp_id = ? WHERE warehouse_id = ? AND kind = 'warehouse_owner'", corpId, assetId);
@@ -1463,11 +1501,20 @@ export class Simulation {
     return { price, fee, feeRate: FEE, buyerPaid, sellerReceived: price, conveyed };
   }
 
-  construct(corpId: string, bodyIdRaw: string, recipeId: string, nameRaw?: string): { id: string; completesAt: number; creditsPaid: number; name: string | null } {
+  construct(
+    corpId: string,
+    bodyIdRaw: string,
+    recipeId: string,
+    nameRaw?: string,
+    siteIdRaw?: string,
+  ): { id: string; completesAt: number; creditsPaid: number; name: string | null; siteId: string | null } {
     const bodyId = this.body(bodyIdRaw);
     const recipe = BUILD[recipeId];
     if (!recipe) {
       throw new ApiError(400, "bad_recipe", `Unknown recipe "${recipeId}". Recipes: ${Object.keys(BUILD).join(", ")}.`);
+    }
+    if (siteIdRaw && recipe.kind !== "facility") {
+      throw new ApiError(400, "site_not_used", `Recipe ${recipeId} is a ${recipe.kind}. Warehouses and ships do not use facility sites. Omit siteId.`);
     }
     if (recipe.requiresDeposit && depositOf(bodyId, recipe.requiresDeposit) <= 0) {
       const present = Object.entries(DEPOSITS[bodyId] ?? {})
@@ -1499,28 +1546,33 @@ export class Simulation {
       }
     }
     const corp = this.requireCorp(corpId);
-    const freeCredits = corp.credits - corp.reserved_credits;
     const creditsLeave = payee === corpId ? 0 : recipe.credits;
-    if (freeCredits + 1e-6 < creditsLeave) {
-      throw new ApiError(400, "insufficient_credits", `${recipeId} costs ${recipe.credits} cr. You have ${freeCredits.toFixed(2)} cr free.`);
+    this.assertCanSpend(corp, creditsLeave, `${recipeId} costs ${recipe.credits} cr.`);
+    const freeCredits = corp.credits - corp.reserved_credits;
+    if (creditsLeave > 1e-9 && freeCredits + 1e-6 < creditsLeave) {
+      const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
+      throw new ApiError(
+        400,
+        "insufficient_credits",
+        `${recipeId} costs ${recipe.credits} cr. You have ${freeCredits.toFixed(2)} cr free. Credits are ${corp.credits.toFixed(2)} and unpaid site fees are ${unpaid.toFixed(2)} cr.`,
+        { credits: corp.credits, unpaidFees: unpaid, freeCredits },
+      );
     }
+    const id = nid("job");
+    const siteId = recipe.kind === "facility" ? this.prepareFacilitySite(corpId, bodyId, recipeId, siteIdRaw, id) : null;
     for (const [commodity, need] of Object.entries(recipe.materials)) {
       const got = this.draw(corpId, bodyId, commodity, need ?? 0);
       if (got + 1e-6 < (need ?? 0)) throw new ApiError(400, "insufficient_goods", `Could only draw ${got} t of ${commodity}.`);
     }
     if (creditsLeave > 0) {
-      run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(corp.credits - creditsLeave), corp.id);
-      if (payee) {
-        const owner = this.requireCorp(payee);
-        run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(owner.credits + creditsLeave), owner.id);
-      }
+      this.debitCredits(corp.id, creditsLeave);
+      if (payee) this.receiveCredits(payee, creditsLeave);
     }
-    const id = nid("job");
     const completesAt = this.simTime + recipe.days * 86400;
     const name = this.optionalName(nameRaw);
     run(
       this.db,
-      "INSERT INTO constructions (id, corp_id, body_id, recipe, completes_at, status, created_sim_time, credits_paid, payee_corp_id, name) VALUES (?, ?, ?, ?, ?, 'building', ?, ?, ?, ?)",
+      "INSERT INTO constructions (id, corp_id, body_id, recipe, completes_at, status, created_sim_time, credits_paid, payee_corp_id, name, site_id) VALUES (?, ?, ?, ?, ?, 'building', ?, ?, ?, ?, ?)",
       id,
       corpId,
       bodyId,
@@ -1530,13 +1582,14 @@ export class Simulation {
       creditsLeave,
       payee,
       name,
+      siteId,
     );
     this.log("construction", `${corp.name} started ${recipeId} at ${bodyId}${name ? ` (${name})` : ""}.`, {
       corpId,
       public: true,
-      payload: { id, completesAt, creditsPaid: creditsLeave, payeeCorpId: payee, name },
+      payload: { id, completesAt, creditsPaid: creditsLeave, payeeCorpId: payee, name, siteId },
     });
-    return { id, completesAt, creditsPaid: creditsLeave, name };
+    return { id, completesAt, creditsPaid: creditsLeave, name, siteId };
   }
 
   /**
@@ -1592,9 +1645,10 @@ export class Simulation {
         run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(credits - refund), payee.id);
       }
     }
-    if (refund > 0) {
-      const builder = this.requireCorp(corpId);
-      run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(builder.credits + refund), builder.id);
+    if (refund > 0) this.receiveCredits(corpId, refund);
+    if (job.site_id) {
+      const site = get<SiteRow>(this.db, "SELECT * FROM sites WHERE id = ?", job.site_id);
+      if (site && site.claim_job_id === job.id) run(this.db, "DELETE FROM sites WHERE id = ?", site.id);
     }
     run(this.db, "UPDATE constructions SET status = 'cancelled' WHERE id = ?", job.id);
     const corp = this.requireCorp(corpId);
@@ -1838,8 +1892,15 @@ export class Simulation {
     }
     const expiresAt = this.offerExpiry(input.expiresAt);
     const corp = this.requireCorp(corpId);
-    if (corp.credits - corp.reserved_credits + 1e-6 < creditsOffered) {
-      throw new ApiError(400, "insufficient_credits", `Offering ${creditsOffered} cr but only ${(corp.credits - corp.reserved_credits).toFixed(2)} cr is free.`);
+    this.assertCanSpend(corp, creditsOffered, `Offering ${creditsOffered} cr.`);
+    if (creditsOffered > 1e-9 && corp.credits - corp.reserved_credits + 1e-6 < creditsOffered) {
+      const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
+      throw new ApiError(
+        400,
+        "insufficient_credits",
+        `Offering ${creditsOffered} cr but only ${(corp.credits - corp.reserved_credits).toFixed(2)} cr is free. Credits are ${corp.credits.toFixed(2)} and unpaid site fees are ${unpaid.toFixed(2)} cr.`,
+        { credits: corp.credits, unpaidFees: unpaid },
+      );
     }
     for (const line of goodsOffered) {
       const have = this.available(corpId, bodyId, line.commodity);
@@ -1901,8 +1962,15 @@ export class Simulation {
     const offered = JSON.parse(offer.goods_offered_json) as GoodLine[];
     const requested = JSON.parse(offer.goods_requested_json) as GoodLine[];
     const accepter = this.requireCorp(corpId);
-    if (accepter.credits - accepter.reserved_credits + 1e-6 < offer.credits_requested) {
-      throw new ApiError(400, "insufficient_credits", `Accepting requires ${offer.credits_requested} cr free. You have ${(accepter.credits - accepter.reserved_credits).toFixed(2)}.`);
+    this.assertCanSpend(accepter, offer.credits_requested, `Accepting requires ${offer.credits_requested} cr.`);
+    if (offer.credits_requested > 1e-9 && accepter.credits - accepter.reserved_credits + 1e-6 < offer.credits_requested) {
+      const unpaid = tons(Math.max(0, accepter.unpaid_fees ?? 0));
+      throw new ApiError(
+        400,
+        "insufficient_credits",
+        `Accepting requires ${offer.credits_requested} cr free. You have ${(accepter.credits - accepter.reserved_credits).toFixed(2)}. Credits are ${accepter.credits.toFixed(2)} and unpaid site fees are ${unpaid.toFixed(2)} cr.`,
+        { credits: accepter.credits, unpaidFees: unpaid },
+      );
     }
     for (const line of requested) {
       const have = this.available(corpId, offer.body_id, line.commodity);
@@ -1943,20 +2011,16 @@ export class Simulation {
       if (stored + 1e-4 < qty) throw new ApiError(400, "insufficient_storage", `Not enough room to receive ${commodity}.`);
     }
     const from = this.requireCorp(offer.from_corp_id);
+    this.debitCredits(from.id, offer.credits_offered);
+    this.receiveCredits(from.id, offer.credits_requested);
     run(
       this.db,
-      "UPDATE corporations SET credits = ?, reserved_credits = ? WHERE id = ?",
-      tons(from.credits - offer.credits_offered + offer.credits_requested),
+      "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
       Math.max(0, tons(from.reserved_credits - offer.credits_offered)),
       from.id,
     );
-    const accepterFresh = this.requireCorp(corpId);
-    run(
-      this.db,
-      "UPDATE corporations SET credits = ? WHERE id = ?",
-      tons(accepterFresh.credits + offer.credits_offered - offer.credits_requested),
-      corpId,
-    );
+    this.debitCredits(corpId, offer.credits_requested);
+    this.receiveCredits(corpId, offer.credits_offered);
     run(this.db, "UPDATE offers SET status = 'accepted' WHERE id = ?", offer.id);
     this.log(
       "deal",
@@ -2096,7 +2160,7 @@ export class Simulation {
   }
 
   private finishConstruction(): void {
-    const jobs = all<{ id: string; corp_id: string; body_id: string; recipe: string; completes_at: number; name: string | null }>(
+    const jobs = all<{ id: string; corp_id: string; body_id: string; recipe: string; completes_at: number; name: string | null; site_id: string | null }>(
       this.db,
       "SELECT * FROM constructions WHERE status = 'building' AND completes_at <= ?",
       this.simTime,
@@ -2107,20 +2171,429 @@ export class Simulation {
       const corp = this.requireCorp(job.corp_id);
       const named = job.name?.trim() ? job.name.trim() : null;
       if (recipe.kind === "facility" && recipe.facilityKind) {
-        this.insertFacility(job.corp_id, job.body_id, recipe.facilityKind, named ?? `${corp.name} ${recipe.facilityKind}`, recipe.capacity ?? 1, null);
+        const facilityId = this.insertFacility(
+          job.corp_id,
+          job.body_id,
+          recipe.facilityKind,
+          named ?? `${corp.name} ${recipe.facilityKind}`,
+          recipe.capacity ?? 1,
+          null,
+        );
+        const deposit = mineDepositForKind(recipe.facilityKind);
+        const site = job.site_id ? get<SiteRow>(this.db, "SELECT * FROM sites WHERE id = ?", job.site_id) : undefined;
+        if (site) {
+          run(
+            this.db,
+            "UPDATE sites SET facility_id = ?, mine_right = ?, claim_job_id = NULL WHERE id = ?",
+            facilityId,
+            deposit,
+            site.id,
+          );
+        }
       } else if (recipe.kind === "warehouse") {
         this.insertWarehouse(job.corp_id, job.body_id, named ?? `${corp.name} warehouse`, recipe.warehouseTons ?? 400, 0, null, null);
       } else if (recipe.kind === "ship" && recipe.shipClass) {
         this.insertShip(job.corp_id, job.body_id, named ?? `${corp.name} ${recipe.shipClass}`, recipe.shipClass, 0, null);
       }
       run(this.db, "UPDATE constructions SET status = 'complete' WHERE id = ?", job.id);
-      this.log("construction_done", `${recipe.kind} ${job.recipe} completed at ${job.body_id}.`, { corpId: job.corp_id, public: true, payload: { id: job.id } });
+      this.log("construction_done", `${recipe.kind} ${job.recipe} completed at ${job.body_id}.`, { corpId: job.corp_id, public: true, payload: { id: job.id, siteId: job.site_id } });
     }
+  }
+
+  private collectorHoldings(): number {
+    const row = get<{ value: string }>(this.db, "SELECT value FROM meta WHERE key = 'collector_credits'");
+    const n = row ? Number(row.value) : 0;
+    return Number.isFinite(n) ? tons(n) : 0;
+  }
+
+  private setCollector(amount: number): void {
+    const value = String(tons(Math.max(0, amount)));
+    const existing = get<{ key: string }>(this.db, "SELECT key FROM meta WHERE key = 'collector_credits'");
+    if (existing) run(this.db, "UPDATE meta SET value = ? WHERE key = 'collector_credits'", value);
+    else run(this.db, "INSERT INTO meta (key, value) VALUES ('collector_credits', ?)", value);
+  }
+
+  private addCollector(amount: number): void {
+    const add = tons(amount);
+    if (add <= 1e-12) return;
+    this.setCollector(this.collectorHoldings() + add);
+  }
+
+  /**
+   * Incoming credits. Unpaid site fees are paid to the collector first, oldest
+   * as one debt. The book balance rises by the full amount so unpaid_fees stays
+   * equal to max(0, -credits) when fees are what made it negative. Only the
+   * part above zero is spendable. The collector's receipt fills the shortfall
+   * the fee did not pay it. It does not mint spendable credits.
+   */
+  private receiveCredits(corpId: string, amount: number): void {
+    const pay = tons(amount);
+    if (pay <= 1e-12) return;
+    const corp = this.requireCorp(corpId);
+    const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
+    const toCollector = tons(Math.min(pay, unpaid));
+    if (toCollector > 0) {
+      this.addCollector(toCollector);
+      run(this.db, "UPDATE corporations SET unpaid_fees = ? WHERE id = ?", tons(unpaid - toCollector), corp.id);
+    }
+    const fresh = this.requireCorp(corpId);
+    run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(fresh.credits + pay), corp.id);
+  }
+
+  private debitCredits(corpId: string, amount: number): void {
+    const cost = tons(amount);
+    if (cost <= 1e-12) return;
+    const corp = this.requireCorp(corpId);
+    run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(corp.credits - cost), corp.id);
+  }
+
+  /** credits >= 0 and the balance after this cost stays >= 0. Free-credit checks stay at the caller. */
+  private assertCanSpend(corp: Corp, cost: number, action: string): void {
+    if (cost <= 1e-9) return;
+    const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
+    if (corp.credits < -1e-9) {
+      throw new ApiError(
+        400,
+        "credits_negative",
+        `${action} Spending is blocked because credits are ${corp.credits.toFixed(2)}, below 0. Unpaid site fees are ${unpaid.toFixed(2)} cr. Incoming credits pay those fees first.`,
+        { credits: corp.credits, unpaidFees: unpaid, cost },
+      );
+    }
+    const after = tons(corp.credits - cost);
+    if (after < -1e-9) {
+      throw new ApiError(
+        400,
+        "credits_negative",
+        `${action} That would leave credits at ${after.toFixed(2)}, below 0. Credits are ${corp.credits.toFixed(2)} and unpaid site fees are ${unpaid.toFixed(2)} cr.`,
+        { credits: corp.credits, unpaidFees: unpaid, cost, balanceAfter: after },
+      );
+    }
+  }
+
+  private chargeCorpFee(corpId: string, fee: number): { charged: number; paid: number; short: number } {
+    const charged = tons(fee);
+    if (charged <= 1e-12) return { charged: 0, paid: 0, short: 0 };
+    const corp = this.requireCorp(corpId);
+    const available = Math.max(0, corp.credits);
+    const paid = tons(Math.min(charged, available));
+    const short = tons(Math.max(0, charged - paid));
+    if (paid > 0) this.addCollector(paid);
+    run(
+      this.db,
+      "UPDATE corporations SET credits = ?, unpaid_fees = ? WHERE id = ?",
+      tons(corp.credits - charged),
+      tons(Math.max(0, corp.unpaid_fees ?? 0) + short),
+      corp.id,
+    );
+    return { charged, paid, short };
+  }
+
+  private overReserved(corpId: string): number {
+    const corp = this.requireCorp(corpId);
+    return tons(corp.reserved_credits - Math.max(0, corp.credits));
+  }
+
+  private releaseBuyCoverage(order: Order, excess: number): void {
+    const unit = order.price * (1 + FEE);
+    const held = tons(order.qty_remaining * unit);
+    const message = "Buy cancelled: site fees left reserved credits above the credit balance.";
+    if (unit <= 1e-12 || held <= excess + 1e-6) {
+      this.forceCancel(order, message);
+      return;
+    }
+    let dropQty = excess / unit;
+    if (tons(dropQty * unit) + 1e-9 < excess) dropQty += 1e-6;
+    dropQty = Math.min(order.qty_remaining, dropQty);
+    const left = tons(order.qty_remaining - dropQty);
+    if (left <= 1e-6) {
+      this.forceCancel(order, message);
+      return;
+    }
+    const release = tons(Math.min(held, dropQty * unit));
+    const corp = this.requireCorp(order.corp_id);
+    run(this.db, "UPDATE orders SET qty_remaining = ? WHERE id = ?", left, order.id);
+    run(
+      this.db,
+      "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
+      Math.max(0, tons(corp.reserved_credits - release)),
+      corp.id,
+    );
+    this.log("order_shrunk", `Buy ${order.id} shrank to ${left} t because site fees left reserved credits above the credit balance.`, {
+      corpId: order.corp_id,
+      public: false,
+      payload: { orderId: order.id, qtyRemaining: left, releasedCredits: release },
+    });
+  }
+
+  private releaseOfferCoverage(offer: OfferRow, excess: number): void {
+    const held = tons(offer.credits_offered);
+    if (held <= excess + 1e-6) {
+      this.releaseOffer(offer, "cancelled");
+      this.log(
+        "offer_cancelled",
+        `Offer ${offer.id} was cancelled because site fees left reserved credits above the credit balance. ${held} cr and the reserved goods were released.`,
+        {
+          public: false,
+          corpIds: [offer.from_corp_id, offer.to_corp_id],
+          payload: { offerId: offer.id, releasedCredits: held },
+        },
+      );
+      return;
+    }
+    const cut = tons(Math.min(held, excess));
+    const left = tons(held - cut);
+    const from = this.requireCorp(offer.from_corp_id);
+    run(this.db, "UPDATE offers SET credits_offered = ? WHERE id = ?", left, offer.id);
+    run(
+      this.db,
+      "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
+      Math.max(0, tons(from.reserved_credits - cut)),
+      from.id,
+    );
+    this.log("offer_shrunk", `Offer ${offer.id} now offers ${left} cr because site fees left reserved credits above the credit balance.`, {
+      public: false,
+      corpIds: [offer.from_corp_id, offer.to_corp_id],
+      payload: { offerId: offer.id, creditsOffered: left, releasedCredits: cut },
+    });
+  }
+
+  /** Buy orders, lowest price first, then credit-offering offers, oldest first. Sell orders stay. */
+  private releaseOverReserved(corpId: string): void {
+    if (this.overReserved(corpId) <= 1e-6) return;
+    const orders = all<Order>(
+      this.db,
+      "SELECT * FROM orders WHERE corp_id = ? AND side = 'buy' AND status = 'open' ORDER BY price ASC, created_sim_time ASC, id ASC",
+      corpId,
+    );
+    for (const order of orders) {
+      const excess = this.overReserved(corpId);
+      if (excess <= 1e-6) return;
+      const fresh = get<Order>(this.db, "SELECT * FROM orders WHERE id = ?", order.id);
+      if (!fresh || fresh.status !== "open") continue;
+      this.releaseBuyCoverage(fresh, excess);
+    }
+    const offers = all<OfferRow>(
+      this.db,
+      "SELECT * FROM offers WHERE from_corp_id = ? AND status = 'open' AND credits_offered > 1e-9 ORDER BY created_sim_time ASC, id ASC",
+      corpId,
+    );
+    for (const offer of offers) {
+      const excess = this.overReserved(corpId);
+      if (excess <= 1e-6) return;
+      const fresh = get<OfferRow>(this.db, "SELECT * FROM offers WHERE id = ?", offer.id);
+      if (!fresh || fresh.status !== "open" || fresh.credits_offered <= 1e-9) continue;
+      this.releaseOfferCoverage(fresh, excess);
+    }
+  }
+
+  private chargeSiteFees(days: number): void {
+    if (days <= 0) return;
+    const sites = all<SiteRow>(this.db, "SELECT * FROM sites");
+    const fees = new Map<string, number>();
+    for (const site of sites) {
+      const fee = dailySiteFee(this.sitePlantKind(site)) * days;
+      fees.set(site.owner_corp_id, (fees.get(site.owner_corp_id) ?? 0) + fee);
+    }
+    for (const [corpId, fee] of fees) {
+      const result = this.chargeCorpFee(corpId, fee);
+      if (result.charged <= 1e-8) continue;
+      const corp = this.requireCorp(corpId);
+      this.log(
+        "site_fee",
+        `${corp.name} was charged ${result.charged} cr in site fees. ${result.paid} cr reached the collector. Unpaid site fees are ${tons(corp.unpaid_fees)} cr.`,
+        {
+          corpId,
+          public: false,
+          payload: {
+            charged: result.charged,
+            paid: result.paid,
+            short: result.short,
+            unpaidFees: tons(corp.unpaid_fees),
+            credits: corp.credits,
+          },
+        },
+      );
+    }
+    for (const corp of all<{ id: string }>(this.db, "SELECT id FROM corporations")) this.releaseOverReserved(corp.id);
+  }
+
+  private sitePlantKind(site: SiteRow): string | null {
+    if (!site.facility_id) return null;
+    const fac = get<Facility>(this.db, "SELECT * FROM facilities WHERE id = ?", site.facility_id);
+    return fac?.kind ?? null;
+  }
+
+  private occupiedSiteCount(bodyId: string): number {
+    return get<{ n: number }>(this.db, "SELECT COUNT(*) AS n FROM sites WHERE body_id = ?", bodyId)?.n ?? 0;
+  }
+
+  /** Standing mines, in-progress mines, and empty sites with that right. A same-mine rebuild counts once. */
+  private mineSlotCount(bodyId: string, deposit: MineDeposit): number {
+    const kind = Object.entries(MINE_OUTPUT).find(([, output]) => output === deposit)?.[0] ?? "";
+    const standing =
+      get<{ n: number }>(this.db, "SELECT COUNT(*) AS n FROM facilities WHERE body_id = ? AND kind = ?", bodyId, kind)?.n ?? 0;
+    const rights =
+      get<{ n: number }>(
+        this.db,
+        "SELECT COUNT(*) AS n FROM sites WHERE body_id = ? AND facility_id IS NULL AND mine_right = ?",
+        bodyId,
+        deposit,
+      )?.n ?? 0;
+    const jobs = all<{ site_id: string | null }>(
+      this.db,
+      "SELECT site_id FROM constructions WHERE body_id = ? AND recipe = ? AND status = 'building'",
+      bodyId,
+      kind,
+    );
+    let extraJobs = 0;
+    for (const job of jobs) {
+      if (!job.site_id) {
+        extraJobs += 1;
+        continue;
+      }
+      const site = get<SiteRow>(this.db, "SELECT * FROM sites WHERE id = ?", job.site_id);
+      if (site && site.facility_id == null && site.mine_right === deposit) continue;
+      extraJobs += 1;
+    }
+    return standing + rights + extraJobs;
+  }
+
+  private assertMineSlot(bodyId: string, deposit: MineDeposit, pendingSiteId: string | null): void {
+    const cap = mineCapFor(bodyId, deposit);
+    const count = this.mineSlotCount(bodyId, deposit);
+    let next = count + 1;
+    if (pendingSiteId) {
+      const site = get<SiteRow>(this.db, "SELECT * FROM sites WHERE id = ?", pendingSiteId);
+      if (site && site.facility_id == null && site.mine_right === deposit) next = count;
+    }
+    if (cap == null || next > cap) {
+      throw new ApiError(
+        400,
+        "mine_cap",
+        `${bodyId} ${deposit} mine cap is ${cap == null ? "none" : cap} and the count is ${count}. This build would make it ${next}. Standing mines, mines under construction, and empty sites with that mine right all count. Rebuilding the same mine on a site that already holds that right counts as one slot.`,
+        { bodyId, deposit, cap, count, next },
+      );
+    }
+  }
+
+  private prepareFacilitySite(corpId: string, bodyId: string, recipeId: string, siteIdRaw: string | undefined, jobId: string): string {
+    const recipe = BUILD[recipeId];
+    const deposit = recipe?.facilityKind ? mineDepositForKind(recipe.facilityKind) : null;
+    const caps = siteCapsFor(bodyId);
+    if (siteIdRaw) {
+      const site = get<SiteRow>(this.db, "SELECT * FROM sites WHERE id = ?", siteIdRaw);
+      if (!site) throw new ApiError(404, "not_found", `No facility site ${siteIdRaw}.`);
+      if (site.owner_corp_id !== corpId) throw new ApiError(403, "not_owner", "You do not own that facility site.");
+      if (site.body_id !== bodyId) throw new ApiError(400, "wrong_body", `Site ${site.id} is on ${site.body_id}, not ${bodyId}.`);
+      if (site.facility_id) {
+        throw new ApiError(400, "site_not_empty", `Site ${site.id} already has a plant. Scrap it, or omit siteId to claim a new site.`);
+      }
+      const busy = get<{ id: string }>(this.db, "SELECT id FROM constructions WHERE site_id = ? AND status = 'building'", site.id);
+      if (busy) {
+        throw new ApiError(400, "site_busy", `Construction ${busy.id} is already pointed at site ${site.id}. Cancel that job before starting another.`);
+      }
+      if (deposit) this.assertMineSlot(bodyId, deposit, site.id);
+      return site.id;
+    }
+    const occupied = this.occupiedSiteCount(bodyId);
+    if (caps.sites <= 0) {
+      throw new ApiError(400, "no_sites", `${bodyId} has no facility sites (site cap 0).`, {
+        bodyId,
+        cap: 0,
+        occupied,
+      });
+    }
+    if (occupied >= caps.sites) {
+      throw new ApiError(
+        400,
+        "site_cap",
+        `${bodyId} site cap is ${caps.sites} and ${occupied} sites are occupied. Build on an empty site you own by passing siteId, buy a site, or wait.`,
+        { bodyId, cap: caps.sites, occupied, unclaimed: Math.max(0, caps.sites - occupied) },
+      );
+    }
+    if (deposit) this.assertMineSlot(bodyId, deposit, null);
+    const siteId = nid("site");
+    run(
+      this.db,
+      "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES (?, ?, ?, NULL, NULL, NULL, ?, ?)",
+      siteId,
+      bodyId,
+      corpId,
+      jobId,
+      this.simTime,
+    );
+    return siteId;
+  }
+
+  private siteForFacility(facilityId: string): SiteRow | undefined {
+    return get<SiteRow>(this.db, "SELECT * FROM sites WHERE facility_id = ?", facilityId);
+  }
+
+  private bodyFacilitySites(bodyId: string): {
+    cap: number;
+    occupied: number;
+    unclaimed: number;
+    mineCaps: Record<MineDeposit, number | null>;
+    mineCounts: Record<MineDeposit, number>;
+  } {
+    const caps = siteCapsFor(bodyId);
+    const occupied = this.occupiedSiteCount(bodyId);
+    return {
+      cap: caps.sites,
+      occupied,
+      unclaimed: Math.max(0, caps.sites - occupied),
+      mineCaps: { water_ice: caps.water, metal_ore: caps.metal, rare_minerals: caps.rare },
+      mineCounts: {
+        water_ice: this.mineSlotCount(bodyId, "water_ice"),
+        metal_ore: this.mineSlotCount(bodyId, "metal_ore"),
+        rare_minerals: this.mineSlotCount(bodyId, "rare_minerals"),
+      },
+    };
+  }
+
+  private siteCard(site: SiteRow): {
+    id: string;
+    bodyId: string;
+    empty: boolean;
+    facilityId: string | null;
+    facilityKind: string | null;
+    facilityName: string | null;
+    mineRight: string | null;
+    dailyFee: number;
+    askPrice: number | null;
+    forSale: { askPrice: number } | null;
+  } {
+    const kind = this.sitePlantKind(site);
+    const fac = site.facility_id ? get<Facility>(this.db, "SELECT * FROM facilities WHERE id = ?", site.facility_id) : undefined;
+    return {
+      id: site.id,
+      bodyId: site.body_id,
+      empty: site.facility_id == null,
+      facilityId: site.facility_id,
+      facilityKind: kind,
+      facilityName: fac?.name ?? null,
+      mineRight: site.mine_right,
+      dailyFee: dailySiteFee(kind),
+      askPrice: site.ask_price,
+      forSale: site.ask_price == null ? null : { askPrice: site.ask_price },
+    };
+  }
+
+  private facilitySitesForCorp(corpId: string, bodyIds: Iterable<string>): unknown[] {
+    const wanted = new Set(bodyIds);
+    const owned = all<SiteRow>(this.db, "SELECT * FROM sites WHERE owner_corp_id = ? ORDER BY body_id, id", corpId);
+    for (const site of owned) wanted.add(site.body_id);
+    return [...wanted].sort().map((bodyId) => ({
+      bodyId,
+      ...this.bodyFacilitySites(bodyId),
+      sites: owned.filter((site) => site.body_id === bodyId).map((site) => this.siteCard(site)),
+    }));
   }
 
   private economy(step: number): void {
     const days = step / 86400;
     if (days <= 0) return;
+    this.chargeSiteFees(days);
     const corps = all<Corp>(this.db, "SELECT * FROM corporations");
     for (const corp of corps) {
       const bodies = new Set<string>();
@@ -2191,8 +2664,8 @@ export class Simulation {
       const freeCredits = Math.max(0, tenant.credits - tenant.reserved_credits);
       const pay = Math.min(accrued, freeCredits);
       if (pay > 1e-8) {
-        run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(tenant.credits - pay), tenant.id);
-        run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(landlord.credits + pay), landlord.id);
+        this.debitCredits(tenant.id, pay);
+        this.receiveCredits(landlord.id, pay);
         accrued -= pay;
       }
       accrued = tons(Math.max(0, accrued));
@@ -2269,9 +2742,9 @@ export class Simulation {
     const standing = all<StandingRow>(this.db, "SELECT * FROM standing_orders WHERE corp_id = ? AND active = 1", corpId);
     const incoming = all<OfferRow>(this.db, "SELECT * FROM offers WHERE to_corp_id = ? AND status = 'open'", corpId);
     const outgoing = all<OfferRow>(this.db, "SELECT * FROM offers WHERE from_corp_id = ? AND status = 'open'", corpId);
-    const jobs = all<{ id: string; body_id: string; recipe: string; completes_at: number; status: string; name: string | null }>(
+    const jobs = all<{ id: string; body_id: string; recipe: string; completes_at: number; status: string; name: string | null; site_id: string | null }>(
       this.db,
-      "SELECT id, body_id, recipe, completes_at, status, name FROM constructions WHERE corp_id = ? AND status = 'building'",
+      "SELECT id, body_id, recipe, completes_at, status, name, site_id FROM constructions WHERE corp_id = ? AND status = 'building'",
       corpId,
     );
     const alerts: string[] = [...this.reservationAlerts(corpId)];
@@ -2298,10 +2771,13 @@ export class Simulation {
         color: this.storedColor(corp),
         credits: corp.credits,
         reservedCredits: corp.reserved_credits,
+        unpaidFees: tons(Math.max(0, corp.unpaid_fees ?? 0)),
+        spendingBlocked: corp.credits <= 1e-9,
         creditReservations,
         goodsReservations,
         population: this.population(corp.id),
       },
+      facilitySites: this.facilitySitesForCorp(corpId, bodies),
       sites,
       fleet: ships.map((ship) => this.fleetRow(ship)),
       orders: orderRows,
@@ -2325,6 +2801,7 @@ export class Simulation {
         bodyId: job.body_id,
         recipe: job.recipe,
         name: job.name,
+        siteId: job.site_id,
         completesAt: job.completes_at,
         completesIso: simTimeToIso(job.completes_at),
         status: job.status,
@@ -2423,6 +2900,7 @@ export class Simulation {
         bids: bids.map((bid) => ({ id: bid.id, corpId: bid.corp_id, tons: bid.tons, maxRate: bid.max_rate })),
       },
       assets: this.assetListings(bodyId),
+      facilitySites: this.bodyFacilitySites(bodyId),
     };
   }
 
@@ -2699,6 +3177,7 @@ export class Simulation {
       systemView: b.systemView,
       deposits: DEPOSITS[b.id] ?? {},
       depositsDeplete: false,
+      facilitySites: this.bodyFacilitySites(b.id),
       depositNote: "Deposits do not deplete. Richness multiplies mine capacity: tonnes per day ≈ capacity × richness × condition. Richness 0 means that mine cannot be built here.",
     }));
   }
@@ -2985,7 +3464,19 @@ export class Simulation {
       buyerPays: w.ask_price == null ? null : tons(w.ask_price * (1 + FEE)),
       conveys: null,
     }));
-    return [...ships, ...facilities, ...warehouses];
+    const plots = all<SiteRow>(this.db, "SELECT * FROM sites WHERE body_id = ? AND ask_price IS NOT NULL AND facility_id IS NULL", bodyId).map((site) => ({
+      assetType: "site",
+      assetId: site.id,
+      name: `site ${site.id}`,
+      kind: "site",
+      price: site.ask_price,
+      ownerCorpId: site.owner_corp_id,
+      mineRight: site.mine_right,
+      feeRate: FEE,
+      buyerPays: site.ask_price == null ? null : tons(site.ask_price * (1 + FEE)),
+      conveys: null,
+    }));
+    return [...ships, ...facilities, ...warehouses, ...plots];
   }
 
   private sweepExpired(): void {
@@ -3630,6 +4121,46 @@ export class Simulation {
     );
   }
 
+  private seedFacility(corpId: string, bodyId: string, kind: string, name: string, capacity: number, ask: number | null): string {
+    const id = this.insertFacility(corpId, bodyId, kind, name, capacity, ask);
+    run(
+      this.db,
+      "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",
+      nid("site"),
+      bodyId,
+      corpId,
+      id,
+      mineDepositForKind(kind),
+      this.simTime,
+    );
+    return id;
+  }
+
+  scrapFacility(corpId: string, facilityId: string): { id: string; siteId: string; mineRight: string | null } {
+    const fac = this.facility(facilityId);
+    if (fac.owner_corp_id !== corpId) throw new ApiError(403, "not_owner", "You can only scrap a facility you own.");
+    const site = this.siteForFacility(fac.id);
+    if (!site || site.owner_corp_id !== corpId) throw new ApiError(500, "corrupt", `Facility ${fac.id} is not on a site you own.`);
+    const job = get<{ id: string }>(this.db, "SELECT id FROM constructions WHERE site_id = ? AND status = 'building'", site.id);
+    if (job) {
+      throw new ApiError(
+        400,
+        "site_busy",
+        `Construction ${job.id} is already pointed at site ${site.id}. Cancel that job before scrapping the plant. A ship still being built does not block scrapping a yard.`,
+      );
+    }
+    if (fac.ask_price != null) this.noteDelist(corpId, "facility", fac.id, fac.name, fac.ask_price, null);
+    run(this.db, "DELETE FROM facilities WHERE id = ?", fac.id);
+    run(this.db, "UPDATE sites SET facility_id = NULL, ask_price = NULL WHERE id = ?", site.id);
+    const corp = this.requireCorp(corpId);
+    this.log(
+      "scrap",
+      `${corp.name} scrapped ${fac.name} at ${fac.body_id}. Site ${site.id} stays${site.mine_right ? ` with mine right ${site.mine_right}` : ""}. No refund.`,
+      { corpId, public: true, payload: { facilityId: fac.id, siteId: site.id, mineRight: site.mine_right } },
+    );
+    return { id: fac.id, siteId: site.id, mineRight: site.mine_right };
+  }
+
   private insertFacility(corpId: string, bodyId: string, kind: string, name: string, capacity: number, ask: number | null): string {
     const id = nid("fac");
     run(
@@ -3742,25 +4273,25 @@ export class Simulation {
     this.insertWarehouse(mars, "mars", "Hellas Stores", 8000, 2000, 1.5, null);
     void whTerra;
 
-    this.insertFacility(terra, "earth", "mine_metal", "Atacama Open Pit", 18, null);
-    this.insertFacility(terra, "earth", "refinery_metals", "Escondida Metals", 8, null);
-    this.insertFacility(terra, "earth", "factory_parts", "Quito Machine Works", 4, null);
-    this.insertFacility(terra, "earth", "factory_electronics", "Guayaquil Electronics", 1.2, null);
-    this.insertFacility(terra, "earth", "factory_life_support", "Amazon Closed Loop", 5, null);
-    this.insertFacility(terra, "earth", "shipyard", "Kourou Yard", 1, null);
+    this.seedFacility(terra, "earth", "mine_metal", "Atacama Open Pit", 18, null);
+    this.seedFacility(terra, "earth", "refinery_metals", "Escondida Metals", 8, null);
+    this.seedFacility(terra, "earth", "factory_parts", "Quito Machine Works", 4, null);
+    this.seedFacility(terra, "earth", "factory_electronics", "Guayaquil Electronics", 1.2, null);
+    this.seedFacility(terra, "earth", "factory_life_support", "Amazon Closed Loop", 5, null);
+    this.seedFacility(terra, "earth", "shipyard", "Kourou Yard", 1, null);
 
-    this.insertFacility(luna, "moon", "mine_water", "Shackleton Ice", 10, null);
-    this.insertFacility(luna, "moon", "mine_metal", "Mare Regolith", 8, null);
-    this.insertFacility(luna, "moon", "mine_rare", "Aitken Prospect", 3, null);
-    this.insertFacility(luna, "moon", "refinery_propellant", "Peak Electrolysis", 6, null);
-    this.insertFacility(luna, "moon", "refinery_metals", "Luna Metals", 4, null);
-    this.insertFacility(luna, "moon", "mine_rare", "Retired Prospector", 2, 28000);
+    this.seedFacility(luna, "moon", "mine_water", "Shackleton Ice", 10, null);
+    this.seedFacility(luna, "moon", "mine_metal", "Mare Regolith", 8, null);
+    this.seedFacility(luna, "moon", "mine_rare", "Aitken Prospect", 3, null);
+    this.seedFacility(luna, "moon", "refinery_propellant", "Peak Electrolysis", 6, null);
+    this.seedFacility(luna, "moon", "refinery_metals", "Luna Metals", 4, null);
+    this.seedFacility(luna, "moon", "mine_rare", "Retired Prospector", 2, 28000);
 
-    this.insertFacility(mars, "mars", "mine_water", "Korolev Ice", 12, null);
-    this.insertFacility(mars, "mars", "mine_metal", "Tharsis Cut", 10, null);
-    this.insertFacility(mars, "mars", "refinery_propellant", "Hellas LOX/LH2", 8, null);
-    this.insertFacility(mars, "mars", "factory_life_support", "Valles Greenhouse", 4, null);
-    this.insertFacility(mars, "mars", "shipyard", "Mariner Yard", 1, null);
+    this.seedFacility(mars, "mars", "mine_water", "Korolev Ice", 12, null);
+    this.seedFacility(mars, "mars", "mine_metal", "Tharsis Cut", 10, null);
+    this.seedFacility(mars, "mars", "refinery_propellant", "Hellas LOX/LH2", 8, null);
+    this.seedFacility(mars, "mars", "factory_life_support", "Valles Greenhouse", 4, null);
+    this.seedFacility(mars, "mars", "shipyard", "Mariner Yard", 1, null);
 
     this.stock(terra, "earth", "metal_ore", 400);
     this.stock(terra, "earth", "refined_metals", 350);
@@ -3844,6 +4375,18 @@ interface ConstructionRow {
   status: string;
   credits_paid: number;
   payee_corp_id: string | null;
+  site_id: string | null;
+}
+
+interface SiteRow {
+  id: string;
+  body_id: string;
+  owner_corp_id: string;
+  facility_id: string | null;
+  mine_right: string | null;
+  ask_price: number | null;
+  claim_job_id: string | null;
+  created_sim_time: number;
 }
 
 interface TradeFill {

@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS corporations (
   token TEXT,
   credits REAL NOT NULL,
   reserved_credits REAL NOT NULL DEFAULT 0,
+  unpaid_fees REAL NOT NULL DEFAULT 0,
   legacy INTEGER NOT NULL DEFAULT 0,
   created_sim_time REAL NOT NULL,
   last_active_ms INTEGER,
@@ -161,7 +162,18 @@ CREATE TABLE IF NOT EXISTS constructions (
   created_sim_time REAL NOT NULL,
   credits_paid REAL NOT NULL DEFAULT 0,
   payee_corp_id TEXT,
-  name TEXT
+  name TEXT,
+  site_id TEXT
+);
+CREATE TABLE IF NOT EXISTS sites (
+  id TEXT PRIMARY KEY,
+  body_id TEXT NOT NULL,
+  owner_corp_id TEXT NOT NULL,
+  facility_id TEXT,
+  mine_right TEXT,
+  ask_price REAL,
+  claim_job_id TEXT,
+  created_sim_time REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS space_bids (
   id TEXT PRIMARY KEY,
@@ -182,6 +194,9 @@ CREATE TABLE IF NOT EXISTS events (
   payload_json TEXT NOT NULL,
   participants_json TEXT NOT NULL DEFAULT '[]'
 );
+CREATE INDEX IF NOT EXISTS idx_sites_body ON sites(body_id);
+CREATE INDEX IF NOT EXISTS idx_sites_owner ON sites(owner_corp_id);
+CREATE INDEX IF NOT EXISTS idx_sites_facility ON sites(facility_id);
 CREATE INDEX IF NOT EXISTS idx_orders_book ON orders(body_id, commodity, status);
 CREATE INDEX IF NOT EXISTS idx_lots_container ON lots(container_id);
 CREATE INDEX IF NOT EXISTS idx_events_corp ON events(corp_id, id);
@@ -214,6 +229,10 @@ export function openDatabase(dbPath: string): DatabaseSync {
   }
   if (!hasColumn(db, "constructions", "payee_corp_id")) db.exec("ALTER TABLE constructions ADD COLUMN payee_corp_id TEXT");
   if (!hasColumn(db, "constructions", "name")) db.exec("ALTER TABLE constructions ADD COLUMN name TEXT");
+  if (!hasColumn(db, "constructions", "site_id")) db.exec("ALTER TABLE constructions ADD COLUMN site_id TEXT");
+  if (!hasColumn(db, "corporations", "unpaid_fees")) {
+    db.exec("ALTER TABLE corporations ADD COLUMN unpaid_fees REAL NOT NULL DEFAULT 0");
+  }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_corporations_token ON corporations(token)");
   // Events written before participants existed still name one corporation in corp_id.
   db.exec(

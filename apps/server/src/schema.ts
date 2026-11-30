@@ -44,9 +44,19 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/world/bodies",
     authRequired: false,
-    summary: "Bodies, deposits, and depositsDeplete: false.",
+    summary: "Bodies, deposits, depositsDeplete: false, and facilitySites (cap, occupied, unclaimed, mine caps and counts).",
     exampleRequest: null,
-    exampleResponse: { bodies: [{ id: "earth", name: "Earth", deposits: { metal_ore: 0.55 }, depositsDeplete: false }] },
+    exampleResponse: {
+      bodies: [
+        {
+          id: "earth",
+          name: "Earth",
+          deposits: { metal_ore: 0.55 },
+          depositsDeplete: false,
+          facilitySites: { cap: 16, occupied: 6, unclaimed: 10, mineCaps: { water_ice: 2, metal_ore: 4, rare_minerals: null }, mineCounts: { water_ice: 0, metal_ore: 1, rare_minerals: 0 } },
+        },
+      ],
+    },
   },
   {
     method: "GET",
@@ -60,9 +70,15 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/world/recipes",
     authRequired: false,
-    summary: "Build recipes, production, upkeep, ship classes, exchange fee.",
+    summary: "Build recipes, production, upkeep, ship classes, exchange fee, and facilitySites caps and fees.",
     exampleRequest: null,
-    exampleResponse: { exchangeFee: 0.01, build: [{ id: "mine_water", capacity: 12 }], production: [], shipClasses: {} },
+    exampleResponse: {
+      exchangeFee: 0.01,
+      build: [{ id: "mine_water", capacity: 12 }],
+      production: [],
+      shipClasses: {},
+      facilitySites: { baseCreditsPerDay: 25, addOnCreditsPerDay: { shipyard: 400 }, caps: [{ bodyId: "enceladus", sites: 4, waterMines: 2, metalMines: null, rareMines: null }] },
+    },
   },
   {
     method: "GET",
@@ -76,9 +92,9 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/markets/:bodyId",
     authRequired: false,
-    summary: "Order book, warehouse space, and asset listings at one body.",
+    summary: "Order book, warehouse space, asset listings, and facilitySites (cap, occupied, unclaimed) at one body.",
     exampleRequest: { path: { bodyId: "earth" } },
-    exampleResponse: { bodyId: "earth", fee: 0.01, commodities: {}, space: { asks: [], bids: [] }, assets: [] },
+    exampleResponse: { bodyId: "earth", fee: 0.01, commodities: {}, space: { asks: [], bids: [] }, assets: [], facilitySites: { cap: 16, occupied: 6, unclaimed: 10 } },
   },
   {
     method: "GET",
@@ -181,13 +197,22 @@ const routes: ApiRoute[] = [
     path: "/api/me/briefing",
     authRequired: true,
     summary:
-      "Your corp, sites, fleet, orders, offers, mail, constructions, and alerts. On each site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
+      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, and alerts. corp has credits, unpaidFees, and spendingBlocked. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
     exampleRequest: { headers: token },
     exampleResponse: {
       fleet: [{ id: "ship_x", name: "Runner", state: "orbiting", bodyId: "earth", from: null, to: null, tank: 80, cargo: 4, capacity: 50, dryMass: 40 }],
       unfillableOrders: [{ id: "order_x", reason: "no counterparty asks", lockedCredits: 10.1, lockedGoods: null }],
       sent: [],
       alerts: ["Peak Electrolysis idle: needs 9.6 t water_ice, 80 t reserved by your ask order_x"],
+      facilitySites: [
+        {
+          bodyId: "earth",
+          cap: 16,
+          occupied: 6,
+          unclaimed: 10,
+          sites: [{ id: "site_x", empty: false, facilityId: "fac_x", mineRight: "metal_ore", dailyFee: 75, askPrice: null }],
+        },
+      ],
       sites: [
         {
           bodyId: "earth",
@@ -320,7 +345,7 @@ const routes: ApiRoute[] = [
     method: "POST",
     path: "/api/assets/list",
     authRequired: true,
-    summary: "List a ship, facility, or warehouse. price null delists and emits a public asset_delisted event.",
+    summary: "List a ship, facility, warehouse, or empty site (assetType site). A site with a plant is listed as the facility. price null delists and emits a public asset_delisted event.",
     exampleRequest: { headers: json, body: { assetType: "ship", assetId: "ship_x", price: 40000 } },
     exampleResponse: { ok: true },
   },
@@ -328,7 +353,7 @@ const routes: ApiRoute[] = [
     method: "POST",
     path: "/api/assets/buy",
     authRequired: true,
-    summary: "Buy a listing. Public asset_sale event. Buyer pays a 1% fee.",
+    summary: "Buy a listing. Public asset_sale event. Buyer pays a 1% fee, which is destroyed. assetType site buys an empty plot. A facility sale transfers its site and mine right.",
     exampleRequest: { headers: json, body: { assetType: "ship", assetId: "ship_x" } },
     exampleResponse: {
       price: 40000,
@@ -351,8 +376,9 @@ const routes: ApiRoute[] = [
     method: "POST",
     path: "/api/construction",
     authRequired: true,
-    summary: "Start a build. name is optional and becomes the finished asset's name.",
-    exampleRequest: { headers: json, body: { bodyId: "ceres", recipe: "mine_water", name: "Ceres Ice" } },
+    summary:
+      "Start a build. name is optional and becomes the finished asset's name. A facility recipe without siteId always claims a new site and fails at the body cap. Pass siteId to build on an empty site you own. Warehouse and ship recipes must omit siteId. Facility recipes cannot be built where the site cap is 0.",
+    exampleRequest: { headers: json, body: { bodyId: "ceres", recipe: "mine_water", name: "Ceres Ice", siteId: "site_x" } },
     exampleResponse: { id: "job_x", completesAt: 821145600, creditsPaid: 8000, name: "Ceres Ice" },
   },
   {
@@ -362,6 +388,15 @@ const routes: ApiRoute[] = [
     summary: "Cancel a building job and return its materials. Credits are refunded in full unless a yard was paid, in which case refundedCredits is limited to that owner's unreserved balance.",
     exampleRequest: { path: { id: "job_x" }, headers: token },
     exampleResponse: { id: "job_x", refundedCredits: 8000, materials: { refined_metals: 8 } },
+  },
+  {
+    method: "POST",
+    path: "/api/facilities/:id/scrap",
+    authRequired: true,
+    summary:
+      "Owner scraps a plant. The plant is deleted and unlisted. The empty site and its mine right stay. No refund. Refused while a construction job is pointed at that site. A ship under construction does not block scrapping the yard.",
+    exampleRequest: { path: { id: "fac_x" }, headers: json, body: {} },
+    exampleResponse: { id: "fac_x", siteId: "site_x", mineRight: "metal_ore" },
   },
   {
     method: "POST",

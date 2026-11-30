@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { propellantForDeltaV, propellantForLoadedTank } from "@acs/astro";
 import { afterEach, describe, expect, it } from "vitest";
 import { ACTIVITY_GREEN_MS, ACTIVITY_WRITE_INTERVAL_MS, ACTIVITY_YELLOW_MS, activityBand } from "../src/activity.js";
+import { dailySiteFee } from "../src/content.js";
 import { LUNA_COLOR, MARS_COLOR, TERRA_COLOR, colorDistance, nextCorpColor } from "../src/colors.js";
 import { openDatabase } from "../src/db.js";
 import { createApp, type AppContext } from "../src/http.js";
@@ -2456,3 +2457,595 @@ function badKeys(value: unknown, path = "$"): string[] {
   }
   return [];
 }
+
+function worldMoney(ctx: AppContext): {
+  sum: number;
+  collector: number;
+  combined: number;
+  positive: number;
+  unpaid: number;
+  rows: Array<{ id: string; name: string; credits: number; unpaid_fees: number; reserved_credits: number }>;
+} {
+  const rows = ctx.sim.db
+    .prepare("SELECT id, name, credits, unpaid_fees, reserved_credits FROM corporations")
+    .all() as Array<{ id: string; name: string; credits: number; unpaid_fees: number; reserved_credits: number }>;
+  const collectorRow = ctx.sim.db.prepare("SELECT value FROM meta WHERE key = 'collector_credits'").get() as { value: string } | undefined;
+  const collector = collectorRow ? Number(collectorRow.value) : 0;
+  const sum = rows.reduce((total, row) => total + row.credits, 0);
+  const positive = rows.reduce((total, row) => total + Math.max(0, row.credits), 0) + collector;
+  const unpaid = rows.reduce((total, row) => total + row.unpaid_fees, 0);
+  return { sum, collector, combined: sum + collector, positive, unpaid, rows };
+}
+
+function quietBooks(ctx: AppContext): void {
+  ctx.sim.db.prepare("UPDATE orders SET status = 'cancelled', qty_remaining = 0 WHERE status = 'open'").run();
+  ctx.sim.db.prepare("UPDATE standing_orders SET active = 0").run();
+  ctx.sim.db.prepare("UPDATE corporations SET reserved_credits = 0").run();
+  ctx.sim.db.prepare("DELETE FROM reservations").run();
+  ctx.sim.db.prepare("UPDATE lots SET reserved_tons = 0").run();
+}
+
+function stockAt(ctx: AppContext, corpId: string, bodyId: string, goods: Record<string, number>): void {
+  const boxId = `box_${corpId}_${bodyId}`;
+  ctx.sim.db
+    .prepare(
+      "INSERT INTO containers (id, kind, body_id, owner_corp_id, capacity_tons, warehouse_id, lease_id, ship_id) VALUES (?, 'warehouse_owner', ?, ?, 5000, NULL, NULL, NULL)",
+    )
+    .run(boxId, bodyId, corpId);
+  for (const [commodity, qty] of Object.entries(goods)) {
+    ctx.sim.db
+      .prepare("INSERT INTO lots (id, container_id, commodity, tons, reserved_tons) VALUES (?, ?, ?, ?, 0)")
+      .run(`lot_${boxId}_${commodity}`, boxId, commodity, qty);
+  }
+}
+
+function siteCount(ctx: AppContext, bodyId?: string): number {
+  if (bodyId) {
+    return (ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM sites WHERE body_id = ?").get(bodyId) as { n: number }).n;
+  }
+  return (ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM sites").get() as { n: number }).n;
+}
+
+describe("facility sites and upkeep", () => {
+  it("publishes caps and fees, including Enceladus", async () => {
+    const ctx = await boot();
+    const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    const enceladus = rules.json().facilitySites.caps.find((row: { bodyId: string }) => row.bodyId === "enceladus");
+    expect(enceladus).toEqual({ bodyId: "enceladus", sites: 4, waterMines: 2, metalMines: null, rareMines: null });
+    expect(rules.json().facilitySites.baseCreditsPerDay).toBe(25);
+    expect(rules.json().facilitySites.addOnCreditsPerDay.shipyard).toBe(400);
+    const moon = rules.json().facilitySites.caps.find((row: { bodyId: string }) => row.bodyId === "moon");
+    expect(moon.rareMines).toBeGreaterThanOrEqual(2);
+    const bodies = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
+    const earth = bodies.json().find((row: { id: string }) => row.id === "earth");
+    expect(earth.facilitySites.cap).toBe(16);
+    expect(earth.facilitySites.occupied).toBe(6);
+    expect(earth.facilitySites.unclaimed).toBe(10);
+    const seededMoonRare = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'moon' AND kind = 'mine_rare'").get() as { n: number };
+    expect(seededMoonRare.n).toBe(2);
+    expect(siteCount(ctx, "earth")).toBe(6);
+    expect(siteCount(ctx, "moon")).toBe(6);
+    expect(siteCount(ctx, "mars")).toBe(5);
+    const collector = ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'collector' OR id = 'collector'").get();
+    expect(collector).toBeUndefined();
+  });
+
+  it("keeps site fees from increasing corp credits plus collector holdings", async () => {
+    const ctx = await boot();
+    quietBooks(ctx);
+    const poor = await register(ctx, "Thin Ledger");
+    const payer = await register(ctx, "Wire Payer");
+    stockAt(ctx, poor.id, "ceres", { refined_metals: 40, machinery_parts: 20, electronics: 4 });
+    const job = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(poor.token),
+      payload: { bodyId: "ceres", recipe: "mine_water", name: "Thin Ice" },
+    });
+    expect(job.statusCode, job.body).toBe(200);
+    expect(job.json().siteId).toBeTruthy();
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 10, reserved_credits = 0 WHERE id = ?").run(poor.id);
+    const before = worldMoney(ctx);
+    ctx.sim.advance(86400);
+    const after = worldMoney(ctx);
+    expect(after.combined).toBeLessThanOrEqual(before.combined + 1e-6);
+    const row = after.rows.find((entry) => entry.id === poor.id);
+    expect(row?.credits).toBeCloseTo(-15, 4);
+    expect(row?.unpaid_fees).toBeCloseTo(15, 4);
+    expect(row?.unpaid_fees).toBeCloseTo(Math.max(0, -(row?.credits ?? 0)), 4);
+    expect(after.combined).toBeCloseTo(before.combined - 15, 3);
+    expect(after.positive).toBeCloseTo(before.positive, 3);
+    const sites = ctx.sim.db.prepare("SELECT s.facility_id, f.kind FROM sites s LEFT JOIN facilities f ON f.id = s.facility_id").all() as Array<{
+      facility_id: string | null;
+      kind: string | null;
+    }>;
+    const expectedFees = sites.reduce((total, site) => total + dailySiteFee(site.facility_id ? site.kind : null), 0);
+    expect(after.collector - before.collector).toBeCloseTo(expectedFees - 15, 3);
+    expect(before.sum - after.sum).toBeCloseTo(expectedFees, 3);
+
+    const partial = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(payer.token),
+      payload: { toCorpId: poor.id, bodyId: "ceres", creditsOffered: 6 },
+    });
+    expect(partial.statusCode, partial.body).toBe(200);
+    const mid = worldMoney(ctx);
+    const accepted = await ctx.app.inject({
+      method: "POST",
+      url: `/api/offers/${partial.json().id}/accept`,
+      headers: auth(poor.token),
+      payload: {},
+    });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    const paid = worldMoney(ctx);
+    const poorPaid = paid.rows.find((entry) => entry.id === poor.id);
+    expect(poorPaid?.credits).toBeCloseTo(-9, 4);
+    expect(poorPaid?.unpaid_fees).toBeCloseTo(9, 4);
+    expect(poorPaid?.unpaid_fees).toBeCloseTo(Math.max(0, -(poorPaid?.credits ?? 0)), 4);
+    expect(paid.collector - mid.collector).toBeCloseTo(6, 4);
+    expect(paid.combined).toBeCloseTo(mid.combined + 6, 3);
+    expect(paid.combined).toBeLessThanOrEqual(before.combined + 1e-4);
+    expect(paid.positive).toBeCloseTo(mid.positive, 3);
+
+    const rest = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(payer.token),
+      payload: { toCorpId: poor.id, bodyId: "ceres", creditsOffered: 20 },
+    });
+    expect(rest.statusCode, rest.body).toBe(200);
+    const cleared = await ctx.app.inject({
+      method: "POST",
+      url: `/api/offers/${rest.json().id}/accept`,
+      headers: auth(poor.token),
+      payload: {},
+    });
+    expect(cleared.statusCode, cleared.body).toBe(200);
+    const done = worldMoney(ctx);
+    const solvent = done.rows.find((entry) => entry.id === poor.id);
+    expect(solvent?.unpaid_fees).toBeCloseTo(0, 4);
+    expect(solvent?.credits).toBeCloseTo(11, 4);
+    expect(done.combined).toBeCloseTo(before.combined, 3);
+    expect(done.positive).toBeCloseTo(before.positive, 3);
+  });
+
+  it("releases buy orders lowest price first, then credit offers, and leaves sell orders", async () => {
+    const ctx = await boot();
+    quietBooks(ctx);
+    const corp = await register(ctx, "Parked Bid");
+    stockAt(ctx, corp.id, "ceres", { refined_metals: 30, machinery_parts: 10, water_ice: 20 });
+    const claimed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(corp.token),
+      payload: { bodyId: "ceres", recipe: "mine_water" },
+    });
+    expect(claimed.statusCode, claimed.body).toBe(200);
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 500, reserved_credits = 0 WHERE id = ?").run(corp.id);
+    const low = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(corp.token),
+      payload: { bodyId: "ceres", commodity: "water_ice", side: "buy", quantity: 10, price: 1 },
+    });
+    expect(low.statusCode, low.body).toBe(200);
+    const high = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(corp.token),
+      payload: { bodyId: "ceres", commodity: "water_ice", side: "buy", quantity: 2, price: 40 },
+    });
+    expect(high.statusCode, high.body).toBe(200);
+    const sell = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(corp.token),
+      payload: { bodyId: "ceres", commodity: "water_ice", side: "sell", quantity: 5, price: 80 },
+    });
+    expect(sell.statusCode, sell.body).toBe(200);
+    const other = await register(ctx, "Offer Target");
+    const offer = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(corp.token),
+      payload: { toCorpId: other.id, bodyId: "ceres", creditsOffered: 80 },
+    });
+    expect(offer.statusCode, offer.body).toBe(200);
+    const reservedBefore = (ctx.sim.db.prepare("SELECT reserved_credits AS n FROM corporations WHERE id = ?").get(corp.id) as { n: number }).n;
+    expect(reservedBefore).toBeGreaterThan(100);
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 30 WHERE id = ?").run(corp.id);
+    const before = worldMoney(ctx);
+    ctx.sim.advance(6 * 3600);
+    const after = worldMoney(ctx);
+    expect(after.combined).toBeLessThanOrEqual(before.combined + 1e-6);
+    const lowRow = ctx.sim.db.prepare("SELECT status, qty_remaining FROM orders WHERE id = ?").get(low.json().id) as { status: string; qty_remaining: number };
+    const highRow = ctx.sim.db.prepare("SELECT status, qty_remaining FROM orders WHERE id = ?").get(high.json().id) as { status: string; qty_remaining: number };
+    const sellRow = ctx.sim.db.prepare("SELECT status, qty_remaining FROM orders WHERE id = ?").get(sell.json().id) as { status: string; qty_remaining: number };
+    const offerRow = ctx.sim.db.prepare("SELECT status, credits_offered FROM offers WHERE id = ?").get(offer.json().id) as { status: string; credits_offered: number };
+    expect(lowRow.status).toBe("cancelled");
+    expect(sellRow.status).toBe("open");
+    expect(sellRow.qty_remaining).toBeCloseTo(5, 4);
+    expect(highRow.status === "cancelled" || highRow.qty_remaining < 2).toBe(true);
+    expect(offerRow.status === "cancelled" || offerRow.credits_offered < 80).toBe(true);
+    const corpRow = after.rows.find((entry) => entry.id === corp.id);
+    expect(corpRow?.reserved_credits ?? 0).toBeLessThanOrEqual(Math.max(0, corpRow?.credits ?? 0) + 1e-4);
+  });
+
+  it("enforces site caps, mine slots, scrap, and sales", async () => {
+    const ctx = await boot();
+    const builder = await register(ctx, "Deimos Works");
+    const buyer = await register(ctx, "Deimos Buyer");
+    stockAt(ctx, builder.id, "deimos", { refined_metals: 80, machinery_parts: 40, electronics: 4 });
+    stockAt(ctx, builder.id, "jupiter", { refined_metals: 20, machinery_parts: 10 });
+    const blocked = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(builder.token),
+      payload: { bodyId: "jupiter", recipe: "refinery_propellant" },
+    });
+    expect(blocked.statusCode).toBe(400);
+    expect(blocked.json().error).toBe("no_sites");
+    expect(blocked.json().message).toMatch(/site cap 0/);
+
+    const beforeSites = siteCount(ctx);
+    const shed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(builder.token),
+      payload: { bodyId: "deimos", recipe: "warehouse_small" },
+    });
+    expect(shed.statusCode, shed.body).toBe(200);
+    expect(shed.json().siteId).toBeNull();
+    expect(siteCount(ctx)).toBe(beforeSites);
+    const ship = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(builder.token),
+      payload: { bodyId: "earth", recipe: "hauler" },
+    });
+    expect(ship.statusCode).toBe(400);
+
+    const first = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(builder.token),
+      payload: { bodyId: "deimos", recipe: "mine_water", name: "Deimos Ice" },
+    });
+    expect(first.statusCode, first.body).toBe(200);
+    const siteId = first.json().siteId as string;
+    const secondWater = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(builder.token),
+      payload: { bodyId: "deimos", recipe: "mine_water" },
+    });
+    expect(secondWater.statusCode).toBe(400);
+    expect(secondWater.json().error).toBe("mine_cap");
+    expect(secondWater.json().message).toMatch(/mine cap is 1/);
+    expect(secondWater.json().message).toMatch(/count is 1/);
+    ctx.sim.advance(4 * 86400);
+    const facId = (ctx.sim.db.prepare("SELECT facility_id FROM sites WHERE id = ?").get(siteId) as { facility_id: string }).facility_id;
+    expect(facId).toBeTruthy();
+    const listed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/list",
+      headers: auth(builder.token),
+      payload: { assetType: "facility", assetId: facId, price: 1000 },
+    });
+    expect(listed.statusCode, listed.body).toBe(200);
+    const moneyBeforeSale = worldMoney(ctx);
+    const bought = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/buy",
+      headers: auth(buyer.token),
+      payload: { assetType: "facility", assetId: facId },
+    });
+    expect(bought.statusCode, bought.body).toBe(200);
+    expect(bought.json().fee).toBeCloseTo(10, 4);
+    expect(bought.json().buyerPaid).toBeCloseTo(1010, 4);
+    const siteOwner = ctx.sim.db.prepare("SELECT owner_corp_id, mine_right, ask_price FROM sites WHERE id = ?").get(siteId) as {
+      owner_corp_id: string;
+      mine_right: string;
+      ask_price: number | null;
+    };
+    expect(siteOwner.owner_corp_id).toBe(buyer.id);
+    expect(siteOwner.mine_right).toBe("water_ice");
+    expect(siteOwner.ask_price).toBeNull();
+    const afterSale = worldMoney(ctx);
+    expect(moneyBeforeSale.sum - afterSale.sum).toBeCloseTo(10, 3);
+    expect(afterSale.collector).toBeCloseTo(moneyBeforeSale.collector, 3);
+
+    const outsider = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${facId}/scrap`,
+      headers: auth(builder.token),
+      payload: {},
+    });
+    expect(outsider.statusCode).toBe(403);
+    const scrapped = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${facId}/scrap`,
+      headers: auth(buyer.token),
+      payload: {},
+    });
+    expect(scrapped.statusCode, scrapped.body).toBe(200);
+    expect(scrapped.json().mineRight).toBe("water_ice");
+    const empty = ctx.sim.db.prepare("SELECT facility_id, mine_right, owner_corp_id FROM sites WHERE id = ?").get(siteId) as {
+      facility_id: string | null;
+      mine_right: string;
+      owner_corp_id: string;
+    };
+    expect(empty.facility_id).toBeNull();
+    expect(empty.mine_right).toBe("water_ice");
+    expect(ctx.sim.db.prepare("SELECT id FROM facilities WHERE id = ?").get(facId)).toBeUndefined();
+    const waterSlots = (await ctx.app.inject({ method: "GET", url: "/api/world/bodies" })).json().find((row: { id: string }) => row.id === "deimos").facilitySites
+      .mineCounts.water_ice as number;
+    expect(waterSlots).toBe(1);
+
+    stockAt(ctx, buyer.id, "deimos", { refined_metals: 80, machinery_parts: 40 });
+    const rebuild = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "deimos", recipe: "mine_water", siteId },
+    });
+    expect(rebuild.statusCode, rebuild.body).toBe(200);
+    const slotsWhileRebuild = (await ctx.app.inject({ method: "GET", url: "/api/markets/deimos" })).json().facilitySites.mineCounts.water_ice as number;
+    expect(slotsWhileRebuild).toBe(1);
+    const surprise = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "deimos", recipe: "refinery_propellant" },
+    });
+    expect(surprise.statusCode, surprise.body).toBe(200);
+    expect(surprise.json().siteId).not.toBe(siteId);
+    const cancelled = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/construction/${rebuild.json().id}`,
+      headers: auth(buyer.token),
+    });
+    expect(cancelled.statusCode, cancelled.body).toBe(200);
+    const kept = ctx.sim.db.prepare("SELECT id, mine_right, facility_id FROM sites WHERE id = ?").get(siteId) as {
+      id: string;
+      mine_right: string;
+      facility_id: string | null;
+    };
+    expect(kept.mine_right).toBe("water_ice");
+    expect(kept.facility_id).toBeNull();
+
+    const otherPlant = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "deimos", recipe: "refinery_metals", siteId },
+    });
+    expect(otherPlant.statusCode, otherPlant.body).toBe(200);
+    const duringOther = (await ctx.app.inject({ method: "GET", url: "/api/markets/deimos" })).json().facilitySites.mineCounts.water_ice as number;
+    expect(duringOther).toBe(1);
+    const keepRight = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/construction/${otherPlant.json().id}`,
+      headers: auth(buyer.token),
+    });
+    expect(keepRight.statusCode, keepRight.body).toBe(200);
+    expect((ctx.sim.db.prepare("SELECT mine_right FROM sites WHERE id = ?").get(siteId) as { mine_right: string }).mine_right).toBe("water_ice");
+
+    const metal = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "deimos", recipe: "mine_metal", siteId },
+    });
+    expect(metal.statusCode, metal.body).toBe(200);
+    const counts = (await ctx.app.inject({ method: "GET", url: "/api/markets/deimos" })).json().facilitySites.mineCounts as {
+      water_ice: number;
+      metal_ore: number;
+    };
+    expect(counts.water_ice).toBe(1);
+    expect(counts.metal_ore).toBe(1);
+    ctx.sim.advance(4 * 86400);
+    const replaced = ctx.sim.db.prepare("SELECT mine_right, facility_id FROM sites WHERE id = ?").get(siteId) as {
+      mine_right: string;
+      facility_id: string;
+    };
+    expect(replaced.mine_right).toBe("metal_ore");
+    expect(replaced.facility_id).toBeTruthy();
+    const afterReplace = (await ctx.app.inject({ method: "GET", url: "/api/markets/deimos" })).json().facilitySites.mineCounts as {
+      water_ice: number;
+      metal_ore: number;
+    };
+    expect(afterReplace.water_ice).toBe(0);
+    expect(afterReplace.metal_ore).toBe(1);
+
+    const blocker = `job_block_${siteId}`;
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO constructions (id, corp_id, body_id, recipe, completes_at, status, created_sim_time, credits_paid, payee_corp_id, name, site_id) VALUES (?, ?, 'deimos', 'refinery_propellant', ?, 'building', ?, 0, NULL, NULL, ?)",
+      )
+      .run(blocker, buyer.id, ctx.sim.simTime + 86400, ctx.sim.simTime, siteId);
+    const busyScrap = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${replaced.facility_id}/scrap`,
+      headers: auth(buyer.token),
+      payload: {},
+    });
+    expect(busyScrap.statusCode).toBe(400);
+    expect(busyScrap.json().error).toBe("site_busy");
+    ctx.sim.db.prepare("DELETE FROM constructions WHERE id = ?").run(blocker);
+    const freed = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${replaced.facility_id}/scrap`,
+      headers: auth(buyer.token),
+      payload: {},
+    });
+    expect(freed.statusCode, freed.body).toBe(200);
+
+    const ask = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/list",
+      headers: auth(buyer.token),
+      payload: { assetType: "site", assetId: siteId, price: 500 },
+    });
+    expect(ask.statusCode, ask.body).toBe(200);
+    const ledger = worldMoney(ctx);
+    const siteBuy = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/buy",
+      headers: auth(builder.token),
+      payload: { assetType: "site", assetId: siteId },
+    });
+    expect(siteBuy.statusCode, siteBuy.body).toBe(200);
+    expect(siteBuy.json().fee).toBeCloseTo(5, 4);
+    expect(siteBuy.json().sellerReceived).toBe(500);
+    const moved = worldMoney(ctx);
+    expect(ledger.sum - moved.sum).toBeCloseTo(5, 3);
+    expect(moved.collector).toBeCloseTo(ledger.collector, 3);
+    expect((ctx.sim.db.prepare("SELECT owner_corp_id, mine_right FROM sites WHERE id = ?").get(siteId) as { owner_corp_id: string; mine_right: string }).owner_corp_id).toBe(builder.id);
+
+    ctx.sim.db.prepare("UPDATE corporations SET credits = -2, unpaid_fees = 2 WHERE id = ?").run(builder.id);
+    const bid = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(builder.token),
+      payload: { bodyId: "deimos", commodity: "water_ice", side: "buy", quantity: 1, price: 1 },
+    });
+    expect(bid.statusCode).toBe(400);
+    expect(bid.json().error).toBe("credits_negative");
+    expect(bid.json().message).toMatch(/below 0/);
+    expect(bid.json().message).toMatch(/unpaid/i);
+    const build = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(builder.token),
+      payload: { bodyId: "deimos", recipe: "mine_water", siteId },
+    });
+    expect(build.statusCode).toBe(400);
+    expect(build.json().message).toMatch(/below 0|unpaid/i);
+    const offer = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(builder.token),
+      payload: { toCorpId: buyer.id, bodyId: "deimos", creditsOffered: 1 },
+    });
+    expect(offer.statusCode).toBe(400);
+    expect(offer.json().error).toBe("credits_negative");
+    const sellOrder = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(builder.token),
+      payload: { bodyId: "deimos", commodity: "refined_metals", side: "sell", quantity: 1, price: 10 },
+    });
+    expect(sellOrder.statusCode, sellOrder.body).toBe(200);
+  });
+
+  it("drops a new site claim when that job is cancelled and keeps an owned site", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Claim And Cancel");
+    stockAt(ctx, corp.id, "vesta", { refined_metals: 40, machinery_parts: 20, electronics: 4 });
+    const claimed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(corp.token),
+      payload: { bodyId: "vesta", recipe: "mine_metal" },
+    });
+    expect(claimed.statusCode, claimed.body).toBe(200);
+    const siteId = claimed.json().siteId as string;
+    expect(siteCount(ctx, "vesta")).toBe(1);
+    const cancelled = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/construction/${claimed.json().id}`,
+      headers: auth(corp.token),
+    });
+    expect(cancelled.statusCode, cancelled.body).toBe(200);
+    expect(siteCount(ctx, "vesta")).toBe(0);
+    const again = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(corp.token),
+      payload: { bodyId: "vesta", recipe: "mine_metal" },
+    });
+    expect(again.statusCode, again.body).toBe(200);
+    ctx.sim.advance(4 * 86400);
+    const facId = (ctx.sim.db.prepare("SELECT facility_id FROM sites WHERE id = ?").get(again.json().siteId) as { facility_id: string }).facility_id;
+    const scrapped = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${facId}/scrap`,
+      headers: auth(corp.token),
+      payload: {},
+    });
+    expect(scrapped.statusCode, scrapped.body).toBe(200);
+    const kept = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(corp.token),
+      payload: { bodyId: "vesta", recipe: "mine_metal", siteId: scrapped.json().siteId },
+    });
+    expect(kept.statusCode, kept.body).toBe(200);
+    const dropped = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/construction/${kept.json().id}`,
+      headers: auth(corp.token),
+    });
+    expect(dropped.statusCode, dropped.body).toBe(200);
+    expect(siteCount(ctx, "vesta")).toBe(1);
+    expect(siteId).not.toBe(scrapped.json().siteId);
+  });
+
+  it("blocks spending at exactly zero credits and still allows a sell", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Zero Ledger");
+    stockAt(ctx, corp.id, "ceres", { water_ice: 5 });
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(corp.id);
+    const briefing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) });
+    expect(briefing.statusCode, briefing.body).toBe(200);
+    expect(briefing.json().corp.credits).toBe(0);
+    expect(briefing.json().corp.spendingBlocked).toBe(true);
+    const bid = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(corp.token),
+      payload: { bodyId: "ceres", commodity: "water_ice", side: "buy", quantity: 1, price: 1 },
+    });
+    expect(bid.statusCode).toBe(400);
+    expect(bid.json().error).toBe("credits_negative");
+    const sell = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(corp.token),
+      payload: { bodyId: "ceres", commodity: "water_ice", side: "sell", quantity: 1, price: 10 },
+    });
+    expect(sell.statusCode, sell.body).toBe(200);
+  });
+
+  it("scraps a yard while a ship is still being built", async () => {
+    const ctx = await boot();
+    const terra = await legacyToken(ctx, "Terra Directorate");
+    const terraId = (ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Terra Directorate'").get() as { id: string }).id;
+    const yard = ctx.sim.db.prepare("SELECT id FROM facilities WHERE name = 'Kourou Yard'").get() as { id: string };
+    const job = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(terra),
+      payload: { bodyId: "earth", recipe: "hauler", name: "Yard Still Builds" },
+    });
+    expect(job.statusCode, job.body).toBe(200);
+    expect(job.json().siteId).toBeNull();
+    const scrapped = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${yard.id}/scrap`,
+      headers: auth(terra),
+      payload: {},
+    });
+    expect(scrapped.statusCode, scrapped.body).toBe(200);
+    const site = ctx.sim.db.prepare("SELECT facility_id, owner_corp_id FROM sites WHERE id = ?").get(scrapped.json().siteId) as {
+      facility_id: string | null;
+      owner_corp_id: string;
+    };
+    expect(site.facility_id).toBeNull();
+    expect(site.owner_corp_id).toBe(terraId);
+    const still = ctx.sim.db.prepare("SELECT status FROM constructions WHERE id = ?").get(job.json().id) as { status: string };
+    expect(still.status).toBe("building");
+  });
+});

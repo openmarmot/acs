@@ -796,6 +796,7 @@ export function App() {
             warehouses={bodyWarehouses}
             market={market}
             sites={ownedBriefing?.sites ?? []}
+            facilityBody={ownedBriefing?.facilitySites.find((row) => row.bodyId === selected) ?? null}
             yards={(snapshot?.facilities ?? [])
               .filter((row) => row.kind === "shipyard")
               .map((row) => ({ bodyId: row.bodyId, name: row.name, ownerName: row.ownerName, active: row.active }))}

@@ -19,7 +19,7 @@ import {
   type ReservationView,
 } from "./control";
 import { OrderTicket, RestingOrder, StandingOrderRow, StandingTicket, tradeBodies } from "./orders";
-import { ConstructionDesk, WarehouseDesk, type YardOnBody } from "./holdings";
+import { ConstructionDesk, FacilitySitesDesk, WarehouseDesk, type YardOnBody } from "./holdings";
 import { FleetShipOps } from "./shipOps";
 import { DealDesk, OfferDecision } from "./deals";
 
@@ -244,7 +244,9 @@ export function CommandCenter(props: {
             {briefing && (
               <p className="stats">
                 <b>{formatCredits(briefing.corp.credits)}</b> credits · <b>{formatCredits(briefing.corp.reservedCredits)}</b> reserved ·{" "}
-                <b>{formatCredits(freeCredits(briefing.corp.credits, briefing.corp.reservedCredits))}</b> free
+                <b>{formatCredits(freeCredits(briefing.corp.credits, briefing.corp.reservedCredits))}</b> free ·{" "}
+                <b data-unpaid-fees={briefing.corp.unpaidFees}>{formatCredits(briefing.corp.unpaidFees)}</b> unpaid site fees
+                {briefing.corp.spendingBlocked ? <span className="warn"> · spending blocked</span> : null}
               </p>
             )}
           </div>
@@ -367,10 +369,19 @@ export function CommandCenter(props: {
                     </section>
                   ))}
                 </Section>
+                <Section id="facility-sites" title="Facility sites">
+                  <FacilitySitesDesk
+                    bodies={briefing.facilitySites}
+                    getToken={props.getToken}
+                    onRejected={props.onRejected}
+                    onChanged={props.onChanged}
+                  />
+                </Section>
                 <Section id="construction" title="Construction">
                   <ConstructionDesk
                     jobs={briefing.constructions}
                     sites={briefing.sites}
+                    plots={briefing.facilitySites.flatMap((body) => body.sites)}
                     yards={props.yards}
                     focusBodyId={props.focusBodyId}
                     getToken={props.getToken}
