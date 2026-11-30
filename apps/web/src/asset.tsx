@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { formatGoods, formatTons, formatWhen } from "./format";
+import { AssetActions, type HeldAsset } from "./holdings";
+import type { LandlordLeaseView } from "./control";
 
 export interface AssetRef {
   assetType: "facility" | "warehouse" | "bay";
@@ -20,7 +22,9 @@ interface AssetDetail {
   assetType: string;
   name: string;
   kind: string;
+  ownerId?: string;
   ownerName: string;
+  landlordId?: string;
   landlordName?: string;
   warehouseName?: string;
   bodyName: string;
@@ -34,10 +38,14 @@ interface AssetDetail {
   productionNote: string | null;
   inventory: Record<string, number> | null;
   askPrice: number | null;
+  storedTons?: number;
+  leasedTons?: number;
   listedTons?: number;
   listedRate?: number | null;
   rate?: number;
   unpaid?: number;
+  seizable?: boolean;
+  leases?: LandlordLeaseView[];
   events: AssetEvent[];
 }
 
@@ -66,9 +74,46 @@ function endpoint(asset: AssetRef): string {
   return `/api/leases/${encodeURIComponent(asset.id)}`;
 }
 
-export function AssetPanel(props: { asset: AssetRef; onClose: () => void }) {
+function heldAsset(detail: AssetDetail): HeldAsset {
+  return {
+    id: detail.id,
+    assetType: detail.assetType,
+    name: detail.name,
+    ownerId: detail.ownerId ?? "",
+    ownerName: detail.ownerName,
+    landlordId: detail.landlordId ?? null,
+    bodyId: detail.bodyId,
+    bodyName: detail.bodyName,
+    askPrice: detail.askPrice,
+    capacity: detail.capacity,
+    storedTons: typeof detail.storedTons === "number" ? detail.storedTons : null,
+    leasedTons: typeof detail.leasedTons === "number" ? detail.leasedTons : null,
+    listedTons: typeof detail.listedTons === "number" ? detail.listedTons : null,
+    listedRate: detail.listedRate ?? null,
+    rate: typeof detail.rate === "number" ? detail.rate : null,
+    unpaid: typeof detail.unpaid === "number" ? detail.unpaid : null,
+    seizable: typeof detail.seizable === "boolean" ? detail.seizable : null,
+    inventory: detail.inventory,
+    leases: Array.isArray(detail.leases) ? detail.leases.filter((lease) => lease && typeof lease.id === "string") : [],
+  };
+}
+
+export function AssetPanel(props: {
+  asset: AssetRef;
+  revision: number;
+  controlId: string | null;
+  getToken: () => string | null;
+  onRejected: () => void;
+  onChanged: () => void;
+  onClose: () => void;
+}) {
   const [detail, setDetail] = useState<AssetDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDetail(null);
+    setError(null);
+  }, [props.asset]);
 
   useEffect(() => {
     let cancel = false;
@@ -89,13 +134,11 @@ export function AssetPanel(props: { asset: AssetRef; onClose: () => void }) {
         setError(err instanceof Error ? err.message : "Could not load this asset.");
       }
     };
-    setDetail(null);
-    setError(null);
     void load();
     return () => {
       cancel = true;
     };
-  }, [props.asset]);
+  }, [props.asset, props.revision]);
 
   const shown = detail;
   const title = shown?.name ?? props.asset.name;
@@ -185,8 +228,22 @@ export function AssetPanel(props: { asset: AssetRef; onClose: () => void }) {
                 <dd>{held === "empty" ? "nothing stored" : held}</dd>
               </>
             )}
+            {shown.assetType === "warehouse" && (shown.leases?.length ?? 0) > 0 && (
+              <>
+                <dt>Leases</dt>
+                <dd>
+                  {shown.leases?.map((lease) => (
+                    <span key={lease.id} className="asset">
+                      {lease.tenantName} · {formatTons(lease.tons)} t · unpaid {Math.round(lease.unpaid).toLocaleString()} cr · {formatTons(lease.storedTons)} t stored
+                      {lease.seizable == null ? "" : lease.seizable ? " · seizable" : " · not seizable"}
+                    </span>
+                  ))}
+                </dd>
+              </>
+            )}
           </dl>
           {shown.productionNote && <p className="muted">{shown.productionNote}</p>}
+          <AssetActions asset={heldAsset(shown)} controlId={props.controlId} getToken={props.getToken} onRejected={props.onRejected} onChanged={props.onChanged} />
           <p className="kicker">Recent events</p>
           {shown.events.length === 0 && <p className="muted">No recorded events for this asset.</p>}
           <ul className="feed">

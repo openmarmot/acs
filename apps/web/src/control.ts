@@ -138,10 +138,46 @@ export interface CommodityStock {
   reservations: ReservationView[];
 }
 
+export interface TenantLeaseView {
+  id: string;
+  warehouseId: string;
+  warehouseName: string;
+  tons: number;
+  rate: number;
+  unpaid: number;
+  seizable: boolean;
+  storedTons: number;
+}
+
+export interface LandlordLeaseView {
+  id: string;
+  tenantId: string;
+  tenantName: string;
+  tons: number;
+  rate: number;
+  unpaid: number;
+  seizable: boolean | null;
+  storedTons: number;
+}
+
+export interface OwnedWarehouseView {
+  id: string;
+  name: string;
+  capacity: number;
+  listedTons: number;
+  listedRate: number | null;
+  storedTons: number;
+  leasedTons: number;
+  askPrice: number | null;
+  leases: LandlordLeaseView[];
+}
+
 export interface SiteView {
   bodyId: string;
   freeStorageTons: number;
   stock: CommodityStock[];
+  leases: TenantLeaseView[];
+  warehousesOwned: OwnedWarehouseView[];
 }
 
 export interface OrderView {
@@ -430,6 +466,60 @@ function parseFleet(raw: unknown): FleetView | null {
   };
 }
 
+function parseTenantLease(raw: unknown): TenantLeaseView | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const id = asString(row.id);
+  const warehouseId = asString(row.warehouseId);
+  if (!id || !warehouseId) return null;
+  return {
+    id,
+    warehouseId,
+    warehouseName: asString(row.warehouseName) ?? warehouseId,
+    tons: asNumber(row.tons) ?? 0,
+    rate: asNumber(row.rate) ?? 0,
+    unpaid: asNumber(row.unpaid) ?? 0,
+    seizable: row.seizable === true,
+    storedTons: asNumber(row.storedTons) ?? 0,
+  };
+}
+
+function parseLandlordLease(raw: unknown): LandlordLeaseView | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const id = asString(row.id);
+  if (!id) return null;
+  return {
+    id,
+    tenantId: asString(row.tenantId) ?? "",
+    tenantName: asString(row.tenantName) ?? "tenant",
+    tons: asNumber(row.tons) ?? 0,
+    rate: asNumber(row.rate) ?? 0,
+    unpaid: asNumber(row.unpaid) ?? 0,
+    seizable: typeof row.seizable === "boolean" ? row.seizable : null,
+    storedTons: asNumber(row.storedTons) ?? 0,
+  };
+}
+
+function parseOwnedWarehouse(raw: unknown): OwnedWarehouseView | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const id = asString(row.id);
+  const name = asString(row.name);
+  if (!id || !name) return null;
+  return {
+    id,
+    name,
+    capacity: asNumber(row.capacity) ?? 0,
+    listedTons: asNumber(row.listedTons) ?? 0,
+    listedRate: asNumber(row.listedRate),
+    storedTons: asNumber(row.storedTons) ?? 0,
+    leasedTons: asNumber(row.leasedTons) ?? 0,
+    askPrice: asNumber(row.askPrice),
+    leases: asArray(row.leases).map(parseLandlordLease).filter((lease): lease is LandlordLeaseView => lease !== null),
+  };
+}
+
 function parseConstruction(raw: unknown): ConstructionView | null {
   const row = asRecord(raw);
   if (!row) return null;
@@ -469,7 +559,13 @@ export function parseBriefing(value: unknown): BriefingView | null {
         if (!record) return null;
         const bodyId = asString(record.bodyId);
         if (!bodyId) return null;
-        return { bodyId, freeStorageTons: asNumber(record.freeStorageTons) ?? 0, stock: stockForSite(record) };
+        return {
+          bodyId,
+          freeStorageTons: asNumber(record.freeStorageTons) ?? 0,
+          stock: stockForSite(record),
+          leases: asArray(record.leases).map(parseTenantLease).filter((lease): lease is TenantLeaseView => lease !== null),
+          warehousesOwned: asArray(record.warehousesOwned).map(parseOwnedWarehouse).filter((row): row is OwnedWarehouseView => row !== null),
+        };
       })
       .filter((site): site is SiteView => site !== null),
     fleet: asArray(root.fleet).map(parseFleet).filter((ship): ship is FleetView => ship !== null),
@@ -1248,4 +1344,511 @@ export async function listShipForSale(token: string, shipId: string, price: numb
 export async function unlistShip(token: string, shipId: string): Promise<void> {
   const { res, body } = await sendJson(token, "/api/assets/unlist", "POST", { assetType: "ship", assetId: shipId });
   if (!res.ok) throw new Error(failureMessage(res, body));
+}
+
+export type SaleAssetType = "ship" | "facility" | "warehouse";
+
+export interface ConveyedView {
+  tankTons: number;
+  cargo: Record<string, number>;
+  fuelCapacity: number | null;
+  cargoCapacity: number | null;
+  dryMassTons: number | null;
+  ispS: number | null;
+}
+
+export interface AssetListing {
+  assetType: SaleAssetType;
+  assetId: string;
+  name: string;
+  kind: string;
+  price: number;
+  ownerCorpId: string;
+  feeRate: number | null;
+  buyerPays: number | null;
+  conveys: ConveyedView | null;
+}
+
+export interface ListingCharge {
+  feeRate: number | null;
+  fee: number | null;
+  buyerPays: number | null;
+}
+
+export interface BuyResult {
+  price: number;
+  fee: number;
+  feeRate: number;
+  buyerPaid: number;
+  sellerReceived: number;
+  conveyed: ConveyedView | null;
+}
+
+export interface RecipeMaterial {
+  commodity: string;
+  tons: number;
+}
+
+export interface RecipeView {
+  id: string;
+  kind: string;
+  days: number;
+  credits: number;
+  materials: RecipeMaterial[];
+  requiresDeposit: string | null;
+  requiresShipyard: boolean;
+}
+
+export interface YardFact {
+  name: string;
+  ownerName: string;
+  active: boolean;
+}
+
+export interface ConstructResult {
+  id: string;
+  completesAt: number;
+  creditsPaid: number;
+  name: string | null;
+}
+
+export interface CancelConstructResult {
+  id: string;
+  refundedCredits: number;
+  materials: Record<string, number>;
+}
+
+export interface SpaceAskView {
+  warehouseId: string;
+  name: string;
+  tons: number;
+  rate: number;
+  ownerCorpId: string;
+  capacity: number | null;
+}
+
+export interface SpaceBidView {
+  id: string;
+  corpId: string;
+  tons: number;
+  maxRate: number;
+}
+
+export interface SpaceStationFacts {
+  id: string;
+  name: string;
+  capacity: number;
+  listedTons: number;
+  listedRate: number | null;
+  storedTons: number;
+  leasedTons: number;
+}
+
+export const LIST_FACILITY_NOTE = "The ask is for this facility.";
+
+export const LIST_WAREHOUSE_NOTE =
+  "The ask is for this station. The server refuses the listing while your own cargo is still in it. Leased bays can stay.";
+
+export const CANCEL_CONSTRUCT_NOTE =
+  "Cancelling refunds the material tonnes and the credits the job charged. If the materials will not fit, the server refuses and refunds nothing.";
+
+export const END_LEASE_NOTE =
+  "The server ends an empty, paid-up lease. If the bay still holds cargo, or rent is unpaid, it refuses and the lease stays. A successful response is ok and does not describe cargo.";
+
+export const SEIZE_LEASE_NOTE =
+  "Only the landlord can seize, and only after the unpaid grace period. The response is seizedTons. It does not say what happened to cargo beyond that number.";
+
+const CONSTRUCTION_NAME = /^[A-Za-z0-9][A-Za-z0-9 .'\-]*$/;
+
+export function constructionNameError(name: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 48 || !CONSTRUCTION_NAME.test(trimmed)) {
+    return "Construction name must be 1–48 characters and start with a letter or number (letters, numbers, spaces, apostrophes, dots, hyphens). Leave it blank to omit the name.";
+  }
+  return null;
+}
+
+function parseCargoBag(raw: unknown): Record<string, number> {
+  const row = asRecord(raw);
+  if (!row) return {};
+  const cargo: Record<string, number> = {};
+  for (const [key, value] of Object.entries(row)) {
+    const qty = asNumber(value);
+    if (qty != null) cargo[key] = qty;
+  }
+  return cargo;
+}
+
+function parseConveyed(raw: unknown): ConveyedView | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const tankTons = asNumber(row.tankTons);
+  if (tankTons == null) return null;
+  return {
+    tankTons,
+    cargo: parseCargoBag(row.cargo),
+    fuelCapacity: asNumber(row.fuelCapacity) ?? asNumber(row.tankCapacity),
+    cargoCapacity: asNumber(row.cargoCapacity),
+    dryMassTons: asNumber(row.dryMassTons),
+    ispS: asNumber(row.ispS),
+  };
+}
+
+export function tonnesPhrase(bag: Record<string, number>): string {
+  const parts = Object.entries(bag)
+    .filter(([, qty]) => qty > 1e-6)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, qty]) => `${formatAmount(qty)} t ${commodityLabel(name)}`);
+  return parts.length ? parts.join(", ") : "nothing";
+}
+
+/** Same shape as an asset_sale: tonnes in the tank, then the hold. */
+export function conveyanceSentence(conveyed: ConveyedView, tense: "conveys" | "transferred"): string {
+  const verb = tense === "transferred" ? "The ship transferred with" : "The hull conveys with";
+  const hold = tonnesPhrase(conveyed.cargo);
+  const cargo = hold === "nothing" ? "no dry cargo" : hold;
+  const caps: string[] = [];
+  if (conveyed.fuelCapacity != null) caps.push(`Tank capacity ${formatAmount(conveyed.fuelCapacity)} t.`);
+  if (conveyed.cargoCapacity != null) caps.push(`Hold capacity ${formatAmount(conveyed.cargoCapacity)} t.`);
+  const extra = caps.length ? ` ${caps.join(" ")}` : "";
+  return `${verb} ${formatAmount(conveyed.tankTons)} t propellant in the tank and cargo ${cargo}.${extra}`;
+}
+
+export function listingCharge(listing: Pick<AssetListing, "price" | "feeRate" | "buyerPays">): ListingCharge {
+  if (listing.feeRate == null) {
+    if (listing.buyerPays == null) return { feeRate: null, fee: null, buyerPays: null };
+    return { feeRate: null, fee: round6(listing.buyerPays - listing.price), buyerPays: listing.buyerPays };
+  }
+  const buyerPays = listing.buyerPays ?? round6(listing.price * (1 + listing.feeRate));
+  return { feeRate: listing.feeRate, fee: round6(buyerPays - listing.price), buyerPays };
+}
+
+export function buyPreview(listing: AssetListing): string {
+  const charge = listingCharge(listing);
+  const ask = `Ask ${formatCredits(listing.price)} cr.`;
+  let fee: string;
+  if (charge.feeRate != null && charge.feeRate > 0 && charge.fee != null && charge.buyerPays != null) {
+    fee = `Buyer fee ${formatFeePercent(charge.feeRate)} (${formatCredits(charge.fee)} cr). Buyer pays ${formatCredits(charge.buyerPays)} cr. Seller receives ${formatCredits(listing.price)} cr.`;
+  } else if (charge.feeRate === 0) {
+    fee = "Buyer fee 0%. Buyer pays the ask. Seller receives the ask.";
+  } else if (charge.fee != null && charge.fee > 1e-6 && charge.buyerPays != null) {
+    fee = `Buyer pays ${formatCredits(charge.buyerPays)} cr, ${formatCredits(charge.fee)} cr over the ask. Seller receives ${formatCredits(listing.price)} cr. The listing did not include a fee rate.`;
+  } else {
+    fee = "The listing did not include a buyer fee.";
+  }
+  const convey =
+    listing.assetType === "ship"
+      ? listing.conveys
+        ? ` ${conveyanceSentence(listing.conveys, "conveys")}`
+        : " The listing did not include what conveys with the hull."
+      : "";
+  return `${ask} ${fee}${convey}`;
+}
+
+export function parseBuyResult(value: unknown): BuyResult | null {
+  const row = asRecord(value);
+  if (!row) return null;
+  const price = asNumber(row.price);
+  const fee = asNumber(row.fee);
+  const feeRate = asNumber(row.feeRate);
+  const buyerPaid = asNumber(row.buyerPaid);
+  const sellerReceived = asNumber(row.sellerReceived);
+  if (price == null || fee == null || feeRate == null || buyerPaid == null || sellerReceived == null) return null;
+  const conveyed = row.conveyed == null ? null : parseConveyed(row.conveyed);
+  if (row.conveyed != null && conveyed == null) return null;
+  return { price, fee, feeRate, buyerPaid, sellerReceived, conveyed };
+}
+
+export function buyResultNote(result: BuyResult): string {
+  const fee =
+    result.feeRate > 0
+      ? `Fee ${formatCredits(result.fee)} cr (${formatFeePercent(result.feeRate)}).`
+      : result.fee > 1e-6
+        ? `Fee ${formatCredits(result.fee)} cr.`
+        : "No buyer fee.";
+  const convey = result.conveyed ? ` ${conveyanceSentence(result.conveyed, "transferred")}` : "";
+  return `Bought for ${formatCredits(result.price)} cr. ${fee} Buyer paid ${formatCredits(result.buyerPaid)} cr. Seller received ${formatCredits(result.sellerReceived)} cr.${convey}`;
+}
+
+export function parseAssetListings(value: unknown): AssetListing[] {
+  const listings: AssetListing[] = [];
+  for (const raw of asArray(value)) {
+    const row = asRecord(raw);
+    if (!row) continue;
+    const assetType = asString(row.assetType);
+    const assetId = asString(row.assetId);
+    const name = asString(row.name);
+    const price = asNumber(row.price);
+    const ownerCorpId = asString(row.ownerCorpId);
+    if ((assetType !== "ship" && assetType !== "facility" && assetType !== "warehouse") || !assetId || !name || price == null || !ownerCorpId) continue;
+    listings.push({
+      assetType,
+      assetId,
+      name,
+      kind: asString(row.kind) ?? assetType,
+      price,
+      ownerCorpId,
+      feeRate: asNumber(row.feeRate),
+      buyerPays: asNumber(row.buyerPays),
+      conveys: assetType === "ship" ? parseConveyed(row.conveys) : null,
+    });
+  }
+  return listings;
+}
+
+export function parseRecipes(value: unknown): RecipeView[] {
+  const root = asRecord(value);
+  if (!root) return [];
+  const recipes: RecipeView[] = [];
+  for (const raw of asArray(root.build)) {
+    const row = asRecord(raw);
+    if (!row) continue;
+    const id = asString(row.id);
+    const kind = asString(row.kind);
+    if (!id || !kind) continue;
+    const materials: RecipeMaterial[] = [];
+    for (const [commodity, amount] of Object.entries(asRecord(row.materials) ?? {})) {
+      const qty = asNumber(amount);
+      if (qty != null && qty > 0) materials.push({ commodity, tons: qty });
+    }
+    materials.sort((a, b) => a.commodity.localeCompare(b.commodity));
+    recipes.push({
+      id,
+      kind,
+      days: asNumber(row.days) ?? 0,
+      credits: asNumber(row.credits) ?? 0,
+      materials,
+      requiresDeposit: asString(row.requiresDeposit),
+      requiresShipyard: row.requiresShipyard === true,
+    });
+  }
+  return recipes;
+}
+
+export function parseDeposits(value: unknown): Record<string, Record<string, number>> {
+  const map: Record<string, Record<string, number>> = {};
+  for (const raw of asArray(value)) {
+    const row = asRecord(raw);
+    const id = row ? asString(row.id) : null;
+    if (!row || !id) continue;
+    const bag: Record<string, number> = {};
+    for (const [commodity, amount] of Object.entries(asRecord(row.deposits) ?? {})) {
+      const richness = asNumber(amount);
+      if (richness != null) bag[commodity] = richness;
+    }
+    map[id] = bag;
+  }
+  return map;
+}
+
+export function materialLines(recipe: RecipeView, site: SiteView | null, place: string): string[] {
+  if (recipe.materials.length === 0) return [`No materials. The recipe lists none at ${place}.`];
+  return recipe.materials.map((line) => {
+    const stock = site?.stock.find((row) => row.commodity === line.commodity) ?? null;
+    const onSite = stock?.tons ?? 0;
+    const reserved = stock?.reservedTons ?? 0;
+    const unreserved = Math.max(0, round6(onSite - reserved));
+    const where = site ? "On site" : "Not in the briefing";
+    return `${commodityLabel(line.commodity)}: needs ${formatAmount(line.tons)} t. ${where} at ${place}: ${formatAmount(onSite)} t, ${formatAmount(reserved)} t reserved, ${formatAmount(unreserved)} t unreserved.`;
+  });
+}
+
+export function constructionGate(input: { recipe: RecipeView; place: string; deposits: Record<string, number> | null; shipyards: readonly YardFact[] }): string {
+  const recipe = input.recipe;
+  if (recipe.requiresDeposit) {
+    const label = commodityLabel(recipe.requiresDeposit);
+    if (input.deposits == null) return `${recipe.id} needs a ${label} deposit on ${input.place}. The bodies list has not loaded.`;
+    const richness = input.deposits[recipe.requiresDeposit] ?? 0;
+    if (richness > 0) {
+      return `${recipe.id} needs a ${label} deposit on ${input.place}. The bodies list richness ${formatAmount(richness)}. Deposits do not deplete.`;
+    }
+    const present = Object.entries(input.deposits)
+      .filter(([, value]) => value > 0)
+      .map(([name]) => commodityLabel(name))
+      .sort((a, b) => a.localeCompare(b));
+    return `${recipe.id} needs a ${label} deposit on ${input.place}. The bodies list no ${label} deposit. Deposits here: ${present.join(", ") || "none"}.`;
+  }
+  if (recipe.requiresShipyard) {
+    const active = input.shipyards.filter((yard) => yard.active);
+    if (active.length === 0) return `Ships are built at a shipyard. ${input.place} has none in the snapshot.`;
+    const names = active.map((yard) => `${yard.name} (${yard.ownerName})`).join(", ");
+    return `Ships are built at a shipyard. ${input.place} has ${names}. Recipe credits are paid to the yard's owner, unless you own the yard, in which case you are not charged.`;
+  }
+  return `Materials must be unreserved on site at ${input.place}. This recipe does not require a deposit or a shipyard.`;
+}
+
+export function recipeCostLine(recipe: RecipeView): string {
+  return `Recipe credits ${formatCredits(recipe.credits)} cr. Build time ${formatAmount(recipe.days)} days.`;
+}
+
+export function parseConstructResult(value: unknown): ConstructResult | null {
+  const row = asRecord(value);
+  if (!row) return null;
+  const id = asString(row.id);
+  const completesAt = asNumber(row.completesAt);
+  const creditsPaid = asNumber(row.creditsPaid);
+  if (!id || completesAt == null || creditsPaid == null) return null;
+  return { id, completesAt, creditsPaid, name: asString(row.name) };
+}
+
+export function constructResultNote(result: ConstructResult, completesIso: string): string {
+  const named = result.name ? ` Name ${result.name}.` : "";
+  return `Started ${result.id}.${named} Credits charged ${formatCredits(result.creditsPaid)} cr. Completes ${completesIso}.`;
+}
+
+export function parseCancelConstruct(value: unknown): CancelConstructResult | null {
+  const row = asRecord(value);
+  if (!row) return null;
+  const id = asString(row.id);
+  const refundedCredits = asNumber(row.refundedCredits);
+  const bag = asRecord(row.materials);
+  if (!id || refundedCredits == null || !bag) return null;
+  const materials: Record<string, number> = {};
+  for (const [key, value] of Object.entries(bag)) {
+    const qty = asNumber(value);
+    if (qty != null) materials[key] = qty;
+  }
+  return { id, refundedCredits, materials };
+}
+
+export function cancelConstructNote(result: CancelConstructResult): string {
+  return `Cancelled ${result.id}. Refunded ${formatCredits(result.refundedCredits)} cr and ${tonnesPhrase(result.materials)}.`;
+}
+
+export function endLeaseNote(): string {
+  return "The server ended the lease. The response was ok and did not describe cargo.";
+}
+
+export function seizeLeaseNote(seizedTons: number): string {
+  return `The server seized ${formatAmount(seizedTons)} t.`;
+}
+
+export function parseSpaceBook(value: unknown): { asks: SpaceAskView[]; bids: SpaceBidView[] } {
+  const root = asRecord(value);
+  const asks: SpaceAskView[] = [];
+  const bids: SpaceBidView[] = [];
+  for (const raw of asArray(root?.asks)) {
+    const row = asRecord(raw);
+    if (!row) continue;
+    const warehouseId = asString(row.warehouseId);
+    const name = asString(row.name);
+    const qty = asNumber(row.tons);
+    const rate = asNumber(row.rate);
+    const ownerCorpId = asString(row.ownerCorpId);
+    if (!warehouseId || !name || qty == null || rate == null || !ownerCorpId) continue;
+    asks.push({ warehouseId, name, tons: qty, rate, ownerCorpId, capacity: asNumber(row.capacity) });
+  }
+  for (const raw of asArray(root?.bids)) {
+    const row = asRecord(raw);
+    if (!row) continue;
+    const id = asString(row.id);
+    const corpId = asString(row.corpId);
+    const qty = asNumber(row.tons);
+    const maxRate = asNumber(row.maxRate);
+    if (!id || !corpId || qty == null || maxRate == null) continue;
+    bids.push({ id, corpId, tons: qty, maxRate });
+  }
+  return { asks, bids };
+}
+
+export function parseNonNegative(raw: string, label: string): { ok: true; value: number } | { ok: false; error: string } {
+  const value = Number(raw.trim());
+  if (!Number.isFinite(value) || value < 0) return { ok: false, error: `${label} must be 0 or more.` };
+  return { ok: true, value };
+}
+
+export function parseSpaceListing(tonsRaw: string, rateRaw: string): { ok: true; tons: number; rate: number } | { ok: false; error: string } {
+  const tons = parseNonNegative(tonsRaw, "Tonnes");
+  if (!tons.ok) return tons;
+  if (tons.value === 0) return { ok: true, tons: 0, rate: 0 };
+  const rate = positiveField(rateRaw, "Rate");
+  if (!rate.ok) return rate;
+  return { ok: true, tons: tons.value, rate: rate.value };
+}
+
+export async function buyAsset(token: string, assetType: SaleAssetType, assetId: string): Promise<BuyResult> {
+  const { res, body } = await sendJson(token, "/api/assets/buy", "POST", { assetType, assetId });
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const parsed = parseBuyResult(body);
+  if (!parsed) throw new Error("The server did not describe the sale.");
+  if (assetType === "ship" && parsed.conveyed == null) throw new Error("The sale did not describe what conveyed with the hull.");
+  return parsed;
+}
+
+export async function listOwnedAsset(token: string, assetType: "facility" | "warehouse", assetId: string, price: number): Promise<void> {
+  const { res, body } = await sendJson(token, "/api/assets/list", "POST", { assetType, assetId, price });
+  if (!res.ok) throw new Error(failureMessage(res, body));
+}
+
+export async function unlistOwnedAsset(token: string, assetType: "facility" | "warehouse", assetId: string): Promise<void> {
+  const { res, body } = await sendJson(token, "/api/assets/unlist", "POST", { assetType, assetId });
+  if (!res.ok) throw new Error(failureMessage(res, body));
+}
+
+export async function startConstruction(token: string, bodyId: string, recipe: string, name: string): Promise<ConstructResult> {
+  const payload: Record<string, string> = { bodyId, recipe };
+  const trimmed = name.trim();
+  if (trimmed) payload.name = trimmed;
+  const { res, body } = await sendJson(token, "/api/construction", "POST", payload);
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const parsed = parseConstructResult(body);
+  if (!parsed) throw new Error("The server did not describe the construction.");
+  return parsed;
+}
+
+export async function cancelConstruction(token: string, jobId: string): Promise<CancelConstructResult> {
+  const { res, body } = await sendJson(token, `/api/construction/${encodeURIComponent(jobId)}`, "DELETE");
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const parsed = parseCancelConstruct(body);
+  if (!parsed) throw new Error("The server did not describe the refund.");
+  return parsed;
+}
+
+export async function listWarehouseSpace(token: string, warehouseId: string, spaceTons: number, rate: number): Promise<void> {
+  const { res, body } = await sendJson(token, `/api/warehouses/${encodeURIComponent(warehouseId)}/list`, "POST", { tons: spaceTons, rate });
+  if (!res.ok) throw new Error(failureMessage(res, body));
+}
+
+export async function placeSpaceBid(token: string, bodyId: string, spaceTons: number, maxRate: number): Promise<{ id: string }> {
+  const { res, body } = await sendJson(token, "/api/space-bids", "POST", { bodyId, tons: spaceTons, maxRate });
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const id = body ? asString(body.id) : null;
+  if (!id) throw new Error("The server did not return a space bid id.");
+  return { id };
+}
+
+export async function takeLease(token: string, warehouseId: string, spaceTons: number): Promise<{ leaseId: string }> {
+  const { res, body } = await sendJson(token, "/api/leases", "POST", { warehouseId, tons: spaceTons });
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const leaseId = body ? asString(body.leaseId) : null;
+  if (!leaseId) throw new Error("The server did not return a lease id.");
+  return { leaseId };
+}
+
+export async function endLease(token: string, leaseId: string): Promise<void> {
+  const { res, body } = await sendJson(token, `/api/leases/${encodeURIComponent(leaseId)}/end`, "POST", {});
+  if (!res.ok) throw new Error(failureMessage(res, body));
+}
+
+export async function seizeLease(token: string, leaseId: string): Promise<{ seizedTons: number }> {
+  const { res, body } = await sendJson(token, `/api/leases/${encodeURIComponent(leaseId)}/seize`, "POST", {});
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const seizedTons = body ? asNumber(body.seizedTons) : null;
+  if (seizedTons == null) throw new Error("The server did not return seizedTons.");
+  return { seizedTons };
+}
+
+export async function loadRecipes(): Promise<RecipeView[]> {
+  const res = await fetch("/api/world/recipes");
+  const body = asRecord(await res.json().catch(() => null));
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  return parseRecipes(body);
+}
+
+export async function loadDeposits(): Promise<Record<string, Record<string, number>>> {
+  const res = await fetch("/api/world/bodies");
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(failureMessage(res, asRecord(body)));
+  return parseDeposits(body);
 }

@@ -127,6 +127,18 @@ describe("acs world", () => {
     const site = briefing.json().sites.find((row: { bodyId: string }) => row.bodyId === "earth");
     expect(site.freeStorageTons).toBeGreaterThanOrEqual(50);
     expect(site.leases[0].tons).toBe(50);
+    expect(site.leases[0].warehouseName).toBe(ask.name);
+    expect(site.leases[0].storedTons).toBe(0);
+    const station = await ctx.app.inject({ method: "GET", url: `/api/warehouses/${ask.warehouseId}` });
+    const listedLease = station.json().leases.find((row: { id: string }) => row.id === lease.json().leaseId);
+    expect(listedLease).toMatchObject({ tenantName: "Bay and Bale", tons: 50, storedTons: 0, seizable: false });
+    const terra = (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json().find((row: { name: string }) => row.name === "Terra Directorate") as { id: string };
+    const terraToken = (await ctx.app.inject({ method: "GET", url: `/api/corporations/${terra.id}/token` })).json().token as string;
+    const ownerBrief = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(terraToken) });
+    const owned = ownerBrief.json().sites.find((row: { bodyId: string }) => row.bodyId === "earth").warehousesOwned.find((row: { id: string }) => row.id === ask.warehouseId);
+    expect(owned.leases[0].id).toBe(lease.json().leaseId);
+    expect(owned.storedTons).toBeGreaterThan(0);
+    expect(owned.leasedTons).toBeGreaterThanOrEqual(50);
     const expected = 50 * ask.rate;
     expect(before - briefing.json().corp.credits).toBeCloseTo(expected, 4);
   });
@@ -1148,6 +1160,8 @@ describe("acs world", () => {
       askPrice: null,
     });
     expect(bay.json().inventory.propellant).toBe(0);
+    expect(bay.json().storedTons).toBe(0);
+    expect(bay.json().seizable).toBe(false);
     expect(bay.json().events.some((event: { type: string; message: string }) => event.type === "lease" && event.message.includes("Quito Depot"))).toBe(true);
     const stationAfter = await ctx.app.inject({ method: "GET", url: `/api/warehouses/${ask.warehouseId}` });
     expect(stationAfter.json().events.some((event: { type: string }) => event.type === "lease")).toBe(true);

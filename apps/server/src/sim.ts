@@ -1209,6 +1209,57 @@ export class Simulation {
     return lease.accrued_unpaid > 1e-4 && lease.unpaid_since != null && this.simTime - lease.unpaid_since >= GRACE_S;
   }
 
+  /** Active bays in one station. storedTons is the bay's stock. Seize returns seizedTons, which is not this field. */
+  private warehouseLeases(warehouseId: string): Array<{
+    id: string;
+    tenantId: string;
+    tenantName: string;
+    tons: number;
+    rate: number;
+    unpaid: number;
+    seizable: boolean;
+    storedTons: number;
+  }> {
+    return all<Lease>(this.db, "SELECT * FROM leases WHERE warehouse_id = ? AND status = 'active' ORDER BY created_sim_time", warehouseId).map((lease) => {
+      const tenant = this.requireCorp(lease.tenant_corp_id);
+      const bay = get<Container>(this.db, "SELECT * FROM containers WHERE lease_id = ?", lease.id);
+      return {
+        id: lease.id,
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        tons: lease.tons,
+        rate: lease.rate_per_ton_day,
+        unpaid: lease.accrued_unpaid,
+        seizable: this.leaseSeizable(lease),
+        storedTons: bay ? tons(this.storedTons(bay.id)) : 0,
+      };
+    });
+  }
+
+  private tenantLeaseView(lease: Lease): {
+    id: string;
+    warehouseId: string;
+    warehouseName: string;
+    tons: number;
+    rate: number;
+    unpaid: number;
+    seizable: boolean;
+    storedTons: number;
+  } {
+    const wh = this.warehouse(lease.warehouse_id);
+    const bay = get<Container>(this.db, "SELECT * FROM containers WHERE lease_id = ?", lease.id);
+    return {
+      id: lease.id,
+      warehouseId: wh.id,
+      warehouseName: wh.name,
+      tons: lease.tons,
+      rate: lease.rate_per_ton_day,
+      unpaid: lease.accrued_unpaid,
+      seizable: this.leaseSeizable(lease),
+      storedTons: bay ? tons(this.storedTons(bay.id)) : 0,
+    };
+  }
+
   private leasedTons(warehouseId: string): number {
     const row = get<{ s: number }>(this.db, "SELECT COALESCE(SUM(tons), 0) AS s FROM leases WHERE warehouse_id = ? AND status = 'active'", warehouseId);
     return row?.s ?? 0;
@@ -2117,22 +2168,18 @@ export class Simulation {
       freeStorageTons: tons(this.freeStorage(corpId, bodyId)),
       leases: leases
         .filter((l) => this.warehouse(l.warehouse_id).body_id === bodyId)
-        .map((l) => ({
-          id: l.id,
-          warehouseId: l.warehouse_id,
-          tons: l.tons,
-          rate: l.rate_per_ton_day,
-          unpaid: l.accrued_unpaid,
-          seizable: this.leaseSeizable(l),
-        })),
+        .map((l) => this.tenantLeaseView(l)),
       warehousesOwned: warehouses.filter((w) => w.body_id === bodyId).map((w) => ({
         id: w.id,
         name: w.name,
         capacity: w.capacity_tons,
         listedTons: w.listed_tons,
         listedRate: w.listed_rate,
+        storedTons: tons(this.storedTons(this.ownerContainer(w.id).id)),
+        leasedTons: tons(this.leasedTons(w.id)),
         askPrice: w.ask_price,
         forSale: w.ask_price == null ? null : { askPrice: w.ask_price },
+        leases: this.warehouseLeases(w.id),
       })),
       facilities: facilities.filter((f) => f.body_id === bodyId).map((f) => this.facilityCard(f)),
       ships: ships.filter((s) => s.body_id === bodyId || this.plan(s)?.fromBodyId === bodyId).map((s) => this.shipView(s)),
@@ -2516,6 +2563,7 @@ export class Simulation {
       inventory: this.zeroFill(this.holdInventory(box.id)),
       askPrice: wh.ask_price,
       forSale: wh.ask_price == null ? null : { askPrice: wh.ask_price },
+      leases: this.warehouseLeases(wh.id),
       events: this.recentAssetEvents([wh.id], [wh.name]),
     };
   }
@@ -2543,6 +2591,8 @@ export class Simulation {
       capacity: lease.tons,
       rate: lease.rate_per_ton_day,
       unpaid: lease.accrued_unpaid,
+      storedTons: bay ? tons(this.storedTons(bay.id)) : 0,
+      seizable: this.leaseSeizable(lease),
       status: lease.status,
       condition: null,
       active: lease.status === "active",
