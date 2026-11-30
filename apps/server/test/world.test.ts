@@ -37,6 +37,36 @@ function auth(token: string) {
   return { authorization: `Bearer ${token}` };
 }
 
+function creditLedger(ctx: AppContext): { sum: number; rows: Array<{ id: string; credits: number; reserved_credits: number }> } {
+  const rows = ctx.sim.db.prepare("SELECT id, credits, reserved_credits FROM corporations").all() as Array<{
+    id: string;
+    credits: number;
+    reserved_credits: number;
+  }>;
+  return { sum: rows.reduce((total, row) => total + row.credits, 0), rows };
+}
+
+function stockHauler(ctx: AppContext, corpId: string): void {
+  const box = ctx.sim.db.prepare("SELECT id FROM containers WHERE owner_corp_id = ? AND body_id = 'earth' AND kind = 'bay'").get(corpId) as {
+    id: string;
+  };
+  for (const [commodity, qty] of [
+    ["refined_metals", 25],
+    ["machinery_parts", 10],
+    ["electronics", 2],
+  ] as const) {
+    const lot = ctx.sim.db
+      .prepare("SELECT id FROM lots WHERE container_id = ? AND commodity = ?")
+      .get(box.id, commodity) as { id: string } | undefined;
+    if (lot) ctx.sim.db.prepare("UPDATE lots SET tons = ?, reserved_tons = 0 WHERE id = ?").run(qty, lot.id);
+    else {
+      ctx.sim.db
+        .prepare("INSERT INTO lots (id, container_id, commodity, tons, reserved_tons) VALUES (?, ?, ?, ?, 0)")
+        .run(`lot_${corpId}_${commodity}`, box.id, commodity, qty);
+    }
+  }
+}
+
 describe("acs world", () => {
   it("serves the playbook and rejects a missing token", async () => {
     const ctx = await boot();
@@ -1480,6 +1510,137 @@ describe("acs world", () => {
     const snap = await ctx.app.inject({ method: "GET", url: "/api/world/snapshot" });
     expect(snap.statusCode).toBe(200);
     expect(snap.json().clock.paused).toBe(true);
+  });
+
+  it("refunds a ship cancel only from the yard's unreserved credits", async () => {
+    const ctx = await boot();
+    const builder = await register(ctx, "Hull Buyer");
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const ask = market.json().space.asks[0];
+    const lease = await ctx.app.inject({
+      method: "POST",
+      url: "/api/leases",
+      headers: auth(builder.token),
+      payload: { warehouseId: ask.warehouseId, tons: 40 },
+    });
+    expect(lease.statusCode, lease.body).toBe(200);
+    const board = await ctx.app.inject({ method: "GET", url: "/api/leaderboard" });
+    const terra = board.json().find((entry: { name: string }) => entry.name === "Terra Directorate") as { id: string };
+    const haulerMaterials = { refined_metals: 25, machinery_parts: 10, electronics: 2 };
+
+    const claw = async (credits: number, reserved: number) => {
+      stockHauler(ctx, builder.id);
+      const job = await ctx.app.inject({
+        method: "POST",
+        url: "/api/construction",
+        headers: auth(builder.token),
+        payload: { bodyId: "earth", recipe: "hauler" },
+      });
+      expect(job.statusCode, job.body).toBe(200);
+      expect(job.json().creditsPaid).toBe(20000);
+      const row = ctx.sim.db.prepare("SELECT credits_paid, payee_corp_id FROM constructions WHERE id = ?").get(job.json().id) as {
+        credits_paid: number;
+        payee_corp_id: string;
+      };
+      expect(row.credits_paid).toBe(20000);
+      expect(row.payee_corp_id).toBe(terra.id);
+      ctx.sim.db.prepare("UPDATE corporations SET credits = ?, reserved_credits = ? WHERE id = ?").run(credits, reserved, terra.id);
+      const before = creditLedger(ctx);
+      const builderBefore = before.rows.find((entry) => entry.id === builder.id);
+      const cancelled = await ctx.app.inject({
+        method: "DELETE",
+        url: `/api/construction/${job.json().id}`,
+        headers: auth(builder.token),
+      });
+      expect(cancelled.statusCode, cancelled.body).toBe(200);
+      const after = creditLedger(ctx);
+      expect(after.sum).toBeCloseTo(before.sum, 4);
+      for (const entry of after.rows) {
+        expect(entry.credits).toBeGreaterThanOrEqual(0);
+        expect(entry.reserved_credits).toBeLessThanOrEqual(entry.credits + 1e-6);
+      }
+      return {
+        refundedCredits: cancelled.json().refundedCredits as number,
+        materials: cancelled.json().materials as Record<string, number>,
+        builderBefore: builderBefore?.credits ?? 0,
+        builderAfter: after.rows.find((entry) => entry.id === builder.id)?.credits ?? 0,
+        terra: after.rows.find((entry) => entry.id === terra.id),
+        jobId: job.json().id as string,
+      };
+    };
+
+    // Measured case: 20,000 clawback, yard left at 7,677 with 7,676 still reserved.
+    // A full clawback would leave Terra at -12,323 and reserved above credits.
+    const measured = await claw(7677, 7676);
+    expect(measured.refundedCredits).toBe(1);
+    expect(measured.materials).toEqual(haulerMaterials);
+    expect(measured.terra?.credits).toBeCloseTo(7676, 4);
+    expect(measured.terra?.reserved_credits).toBeCloseTo(7676, 4);
+    expect(measured.builderAfter).toBeCloseTo(measured.builderBefore + 1, 4);
+    expect(measured.terra?.credits).toBeGreaterThanOrEqual(0);
+    const measuredEvent = (
+      await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(builder.token) })
+    ).json().events.find((event: { type: string; payload: { id?: string } }) => event.type === "construction_cancelled" && event.payload.id === measured.jobId);
+    expect(measuredEvent.message).toMatch(/Refunded 1 cr of 20000 cr charged/);
+    expect(measuredEvent.payload.refundedCredits).toBe(1);
+
+    // The remainder is free, and it is still less than the clawback.
+    const partial = await claw(7677, 0);
+    expect(partial.refundedCredits).toBe(7677);
+    expect(partial.terra?.credits).toBeCloseTo(0, 4);
+    expect(partial.terra?.reserved_credits).toBeCloseTo(0, 4);
+    expect(partial.builderAfter).toBeCloseTo(partial.builderBefore + 7677, 4);
+
+    // Nothing unreserved. Cancelling still returns the materials and does not mint the 20,000.
+    const none = await claw(7676, 7676);
+    expect(none.refundedCredits).toBe(0);
+    expect(none.materials).toEqual(haulerMaterials);
+    expect(none.terra?.credits).toBeCloseTo(7676, 4);
+    expect(none.terra?.reserved_credits).toBeCloseTo(7676, 4);
+    expect(none.builderAfter).toBeCloseTo(none.builderBefore, 4);
+    const open = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(builder.token) })).json();
+    expect(open.constructions).toEqual([]);
+
+    // Reserved credits stay reserved when the unreserved balance still covers the payment.
+    const reservedButCovered = await claw(40000, 15000);
+    expect(reservedButCovered.refundedCredits).toBe(20000);
+    expect(reservedButCovered.terra?.credits).toBeCloseTo(20000, 4);
+    expect(reservedButCovered.terra?.reserved_credits).toBeCloseTo(15000, 4);
+    expect(reservedButCovered.builderAfter).toBeCloseTo(reservedButCovered.builderBefore + 20000, 4);
+
+    // The yard can cover the payment, so the clawback and the refund are both the full 20,000.
+    ctx.sim.db.prepare("UPDATE corporations SET credits = ?, reserved_credits = ? WHERE id = ?").run(100000, 0, terra.id);
+    const coveredBefore = creditLedger(ctx);
+    stockHauler(ctx, builder.id);
+    const coveredJob = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(builder.token),
+      payload: { bodyId: "earth", recipe: "hauler" },
+    });
+    expect(coveredJob.statusCode, coveredJob.body).toBe(200);
+    const coveredMid = creditLedger(ctx);
+    expect(coveredMid.sum).toBeCloseTo(coveredBefore.sum, 4);
+    expect(coveredMid.rows.find((entry) => entry.id === terra.id)?.credits).toBeCloseTo(120000, 4);
+    const covered = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/construction/${coveredJob.json().id}`,
+      headers: auth(builder.token),
+    });
+    expect(covered.statusCode, covered.body).toBe(200);
+    expect(covered.json().refundedCredits).toBe(20000);
+    const coveredAfter = creditLedger(ctx);
+    expect(coveredAfter.sum).toBeCloseTo(coveredMid.sum, 4);
+    expect(coveredAfter.rows.find((entry) => entry.id === terra.id)?.credits).toBeCloseTo(100000, 4);
+    expect(coveredAfter.rows.find((entry) => entry.id === terra.id)?.reserved_credits).toBeCloseTo(0, 4);
+    expect(coveredAfter.rows.find((entry) => entry.id === builder.id)?.credits).toBeCloseTo(
+      coveredBefore.rows.find((entry) => entry.id === builder.id)?.credits ?? 0,
+      4,
+    );
+    for (const entry of coveredAfter.rows) {
+      expect(entry.credits).toBeGreaterThanOrEqual(0);
+      expect(entry.reserved_credits).toBeLessThanOrEqual(entry.credits + 1e-6);
+    }
   });
 
   it("accepts a two-year offer, warns both parties, and shows sent mail", async () => {

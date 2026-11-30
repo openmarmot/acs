@@ -367,7 +367,7 @@ const routes: ApiRoute[] = [
     method: "DELETE",
     path: "/api/construction/:id",
     authRequired: true,
-    summary: "Cancel a building job and refund materials and credits charged.",
+    summary: "Cancel a building job and return its materials. Credits are refunded in full unless a yard was paid, in which case refundedCredits is limited to that owner's unreserved balance.",
     exampleRequest: { path: { id: "job_x" }, headers: token },
     exampleResponse: { id: "job_x", refundedCredits: 8000, materials: { refined_metals: 8 } },
   },
