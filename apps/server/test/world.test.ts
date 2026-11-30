@@ -2993,6 +2993,32 @@ describe("facility sites and upkeep", () => {
     expect(siteId).not.toBe(scrapped.json().siteId);
   });
 
+  it("blocks spending at exactly zero credits and still allows a sell", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Zero Ledger");
+    stockAt(ctx, corp.id, "ceres", { water_ice: 5 });
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(corp.id);
+    const briefing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) });
+    expect(briefing.statusCode, briefing.body).toBe(200);
+    expect(briefing.json().corp.credits).toBe(0);
+    expect(briefing.json().corp.spendingBlocked).toBe(true);
+    const bid = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(corp.token),
+      payload: { bodyId: "ceres", commodity: "water_ice", side: "buy", quantity: 1, price: 1 },
+    });
+    expect(bid.statusCode).toBe(400);
+    expect(bid.json().error).toBe("credits_negative");
+    const sell = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(corp.token),
+      payload: { bodyId: "ceres", commodity: "water_ice", side: "sell", quantity: 1, price: 10 },
+    });
+    expect(sell.statusCode, sell.body).toBe(200);
+  });
+
   it("scraps a yard while a ship is still being built", async () => {
     const ctx = await boot();
     const terra = await legacyToken(ctx, "Terra Directorate");

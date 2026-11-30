@@ -2772,7 +2772,7 @@ export class Simulation {
         credits: corp.credits,
         reservedCredits: corp.reserved_credits,
         unpaidFees: tons(Math.max(0, corp.unpaid_fees ?? 0)),
-        spendingBlocked: corp.credits < -1e-9,
+        spendingBlocked: corp.credits <= 1e-9,
         creditReservations,
         goodsReservations,
         population: this.population(corp.id),

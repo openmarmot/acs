@@ -58,7 +58,7 @@ Every tonne sits in a container: your warehouse, a bay you rent, or a ship's hol
 
 Commodity trades and asset purchases charge the buyer 1% (`fee` is `0.01`). The fee is destroyed. The seller receives the price. Incoming credits, including that price, pay unpaid site fees first. A buy reserves `quantity * price * 1.01` until it fills or you cancel it.
 
-Owned facility plots pay a daily site fee from `GET /api/world/recipes` `facilitySites`. The fee can drive `credits` below 0. `unpaidFees` is the part the collector has not received. Actions that cost credits are refused while `credits` is below 0. The collector is not a corporation.
+Owned facility plots pay a daily site fee from `GET /api/world/recipes` `facilitySites`. The fee can drive `credits` below 0. `unpaidFees` is the part the collector has not received. Actions that cost credits are refused when `credits` are at or below 0, and when the balance after the cost would be below 0. The collector is not a corporation.
 
 ## Briefing and events
 

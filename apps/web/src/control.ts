@@ -701,7 +701,7 @@ export function parseBriefing(value: unknown): BriefingView | null {
       credits: asNumber(corp.credits) ?? 0,
       reservedCredits: asNumber(corp.reservedCredits) ?? 0,
       unpaidFees: asNumber(corp.unpaidFees) ?? 0,
-      spendingBlocked: corp.spendingBlocked === true || (asNumber(corp.credits) ?? 0) < 0,
+      spendingBlocked: corp.spendingBlocked === true || (asNumber(corp.credits) ?? 0) <= 1e-9,
     },
     alerts: asArray(root.alerts).filter((alert): alert is string => typeof alert === "string" && alert.trim() !== ""),
     facilitySites: parseFacilitySites(root.facilitySites),
