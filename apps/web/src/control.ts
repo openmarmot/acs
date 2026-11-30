@@ -241,6 +241,26 @@ export interface ConstructionView {
   completesIso: string;
 }
 
+export interface FacilityPlotView {
+  id: string;
+  bodyId: string;
+  empty: boolean;
+  facilityId: string | null;
+  facilityKind: string | null;
+  facilityName: string | null;
+  mineRight: string | null;
+  dailyFee: number;
+  askPrice: number | null;
+}
+
+export interface FacilityBodyView {
+  bodyId: string;
+  cap: number;
+  occupied: number;
+  unclaimed: number;
+  sites: FacilityPlotView[];
+}
+
 export interface BriefingView {
   corp: {
     id: string;
@@ -248,8 +268,11 @@ export interface BriefingView {
     color: string;
     credits: number;
     reservedCredits: number;
+    unpaidFees: number;
+    spendingBlocked: boolean;
   };
   alerts: string[];
+  facilitySites: FacilityBodyView[];
   sites: SiteView[];
   fleet: FleetView[];
   orders: OrderView[];
@@ -620,6 +643,44 @@ function parseConstruction(raw: unknown): ConstructionView | null {
   };
 }
 
+function parseFacilityPlot(raw: unknown, bodyId: string): FacilityPlotView | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const id = asString(row.id);
+  if (!id) return null;
+  return {
+    id,
+    bodyId: asString(row.bodyId) ?? bodyId,
+    empty: row.empty === true || asString(row.facilityId) == null,
+    facilityId: asString(row.facilityId),
+    facilityKind: asString(row.facilityKind),
+    facilityName: asString(row.facilityName),
+    mineRight: asString(row.mineRight),
+    dailyFee: asNumber(row.dailyFee) ?? 0,
+    askPrice: asNumber(row.askPrice),
+  };
+}
+
+function parseFacilitySites(value: unknown): FacilityBodyView[] {
+  const bodies: FacilityBodyView[] = [];
+  for (const raw of asArray(value)) {
+    const row = asRecord(raw);
+    if (!row) continue;
+    const bodyId = asString(row.bodyId);
+    if (!bodyId) continue;
+    bodies.push({
+      bodyId,
+      cap: asNumber(row.cap) ?? 0,
+      occupied: asNumber(row.occupied) ?? 0,
+      unclaimed: asNumber(row.unclaimed) ?? 0,
+      sites: asArray(row.sites)
+        .map((site) => parseFacilityPlot(site, bodyId))
+        .filter((site): site is FacilityPlotView => site !== null),
+    });
+  }
+  return bodies;
+}
+
 export function parseBriefing(value: unknown): BriefingView | null {
   const root = asRecord(value);
   const corp = asRecord(root?.corp);
@@ -639,8 +700,11 @@ export function parseBriefing(value: unknown): BriefingView | null {
       color: asString(corp.color) ?? "",
       credits: asNumber(corp.credits) ?? 0,
       reservedCredits: asNumber(corp.reservedCredits) ?? 0,
+      unpaidFees: asNumber(corp.unpaidFees) ?? 0,
+      spendingBlocked: corp.spendingBlocked === true || (asNumber(corp.credits) ?? 0) < 0,
     },
     alerts: asArray(root.alerts).filter((alert): alert is string => typeof alert === "string" && alert.trim() !== ""),
+    facilitySites: parseFacilitySites(root.facilitySites),
     sites: asArray(root.sites)
       .map((site) => {
         const record = asRecord(site);
@@ -1693,7 +1757,7 @@ export async function unlistShip(token: string, shipId: string): Promise<void> {
   if (!res.ok) throw new Error(failureMessage(res, body));
 }
 
-export type SaleAssetType = "ship" | "facility" | "warehouse";
+export type SaleAssetType = "ship" | "facility" | "warehouse" | "site";
 
 export interface ConveyedView {
   tankTons: number;
@@ -1791,7 +1855,9 @@ export interface SpaceStationFacts {
   leasedTons: number;
 }
 
-export const LIST_FACILITY_NOTE = "The ask is for this facility.";
+export const LIST_FACILITY_NOTE = "The ask is for this facility. The site and any mine right transfer with it.";
+
+export const LIST_SITE_NOTE = "The ask is for this empty site. The buyer pays 1% on top of the price. That fee is destroyed.";
 
 export const LIST_WAREHOUSE_NOTE =
   "The ask is for this station. The server refuses the listing while your own cargo is still in it. Leased bays can stay.";
@@ -1928,7 +1994,7 @@ export function parseAssetListings(value: unknown): AssetListing[] {
     const name = asString(row.name);
     const price = asNumber(row.price);
     const ownerCorpId = asString(row.ownerCorpId);
-    if ((assetType !== "ship" && assetType !== "facility" && assetType !== "warehouse") || !assetId || !name || price == null || !ownerCorpId) continue;
+    if ((assetType !== "ship" && assetType !== "facility" && assetType !== "warehouse" && assetType !== "site") || !assetId || !name || price == null || !ownerCorpId) continue;
     listings.push({
       assetType,
       assetId,
@@ -2123,25 +2189,37 @@ export async function buyAsset(token: string, assetType: SaleAssetType, assetId:
   return parsed;
 }
 
-export async function listOwnedAsset(token: string, assetType: "facility" | "warehouse", assetId: string, price: number): Promise<void> {
+export async function listOwnedAsset(token: string, assetType: "facility" | "warehouse" | "site", assetId: string, price: number): Promise<void> {
   const { res, body } = await sendJson(token, "/api/assets/list", "POST", { assetType, assetId, price });
   if (!res.ok) throw new Error(failureMessage(res, body));
 }
 
-export async function unlistOwnedAsset(token: string, assetType: "facility" | "warehouse", assetId: string): Promise<void> {
+export async function unlistOwnedAsset(token: string, assetType: "facility" | "warehouse" | "site", assetId: string): Promise<void> {
   const { res, body } = await sendJson(token, "/api/assets/unlist", "POST", { assetType, assetId });
   if (!res.ok) throw new Error(failureMessage(res, body));
 }
 
-export async function startConstruction(token: string, bodyId: string, recipe: string, name: string): Promise<ConstructResult> {
+export async function startConstruction(token: string, bodyId: string, recipe: string, name: string, siteId?: string): Promise<ConstructResult> {
   const payload: Record<string, string> = { bodyId, recipe };
   const trimmed = name.trim();
   if (trimmed) payload.name = trimmed;
+  const plot = siteId?.trim();
+  if (plot) payload.siteId = plot;
   const { res, body } = await sendJson(token, "/api/construction", "POST", payload);
   if (!res.ok) throw new Error(failureMessage(res, body));
   const parsed = parseConstructResult(body);
   if (!parsed) throw new Error("The server did not describe the construction.");
   return parsed;
+}
+
+export async function scrapFacility(token: string, facilityId: string): Promise<{ id: string; siteId: string; mineRight: string | null }> {
+  const { res, body } = await sendJson(token, `/api/facilities/${encodeURIComponent(facilityId)}/scrap`, "POST", {});
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const row = asRecord(body);
+  const id = row ? asString(row.id) : null;
+  const siteId = row ? asString(row.siteId) : null;
+  if (!id || !siteId) throw new Error("The server did not describe the scrap.");
+  return { id, siteId, mineRight: asString(row?.mineRight ?? null) };
 }
 
 export async function cancelConstruction(token: string, jobId: string): Promise<CancelConstructResult> {

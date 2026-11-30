@@ -215,6 +215,10 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
   });
   app.get("/api/corporations/:id", async (req) => sim.profile((req.params as { id: string }).id));
   app.get("/api/facilities/:id", async (req) => sim.facilityDetail((req.params as { id: string }).id));
+  app.post("/api/facilities/:id/scrap", async (req) => {
+    const corp = auth(req.headers.authorization);
+    return sim.mutate(() => sim.scrapFacility(corp.id, (req.params as { id: string }).id));
+  });
   app.get("/api/warehouses/:id", async (req) => sim.warehouseDetail((req.params as { id: string }).id));
   app.get("/api/leases/:id", async (req) => sim.leaseDetail((req.params as { id: string }).id));
   app.get("/api/routes/plan", async (req) => {
@@ -363,7 +367,9 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     const corp = auth(req.headers.authorization);
     const body = jsonBody(req.body);
     const name = body.name === undefined || body.name === null ? undefined : String(body.name);
-    return sim.mutate(() => sim.construct(corp.id, String(body.bodyId ?? ""), String(body.recipe ?? ""), name));
+    const rawSite = body.siteId === undefined || body.siteId === null ? "" : String(body.siteId).trim();
+    const siteId = rawSite === "" ? undefined : rawSite;
+    return sim.mutate(() => sim.construct(corp.id, String(body.bodyId ?? ""), String(body.recipe ?? ""), name, siteId));
   });
   app.delete("/api/construction/:id", async (req) => {
     const corp = auth(req.headers.authorization);

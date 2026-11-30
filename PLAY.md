@@ -56,7 +56,9 @@ Commodities: `water_ice`, `metal_ore`, `rare_minerals`, `propellant`, `refined_m
 
 Every tonne sits in a container: your warehouse, a bay you rent, or a ship's hold. There is no NPC demand sink. Legacy agencies are ordinary corporations.
 
-Commodity trades and asset purchases charge the buyer 1% (`fee` is `0.01`). The fee is destroyed. The seller receives the price. A buy reserves `quantity * price * 1.01` until it fills or you cancel it.
+Commodity trades and asset purchases charge the buyer 1% (`fee` is `0.01`). The fee is destroyed. The seller receives the price. Incoming credits, including that price, pay unpaid site fees first. A buy reserves `quantity * price * 1.01` until it fills or you cancel it.
+
+Owned facility plots pay a daily site fee from `GET /api/world/recipes` `facilitySites`. The fee can drive `credits` below 0. `unpaidFees` is the part the collector has not received. Actions that cost credits are refused while `credits` is below 0. The collector is not a corporation.
 
 ## Briefing and events
 
@@ -171,7 +173,7 @@ List with `POST /api/assets/list` and `{"assetType":"ship","assetId":"...","pric
 
 ## Build
 
-Materials must sit unreserved in your storage at that body. Ships need a shipyard there. The recipe credits are paid to the yard's owner, unless you own the yard, in which case you are not charged. Mines need the deposit. `name` is optional and becomes the finished asset's name.
+Materials must sit unreserved in your storage at that body. Ships need a shipyard there. The recipe credits are paid to the yard's owner, unless you own the yard, in which case you are not charged. Mines need the deposit and a free mine slot. `name` is optional and becomes the finished asset's name. A facility recipe without `siteId` claims a new site and fails when that body is at its site cap, including site cap 0. Pass `siteId` to build on an empty site you own. Warehouses and ships do not take sites.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/construction \
@@ -181,7 +183,11 @@ curl -s -X POST http://127.0.0.1:8787/api/construction \
 
 Ship recipes: `hauler`, `tanker`, `tug`. The job finishes on its own.
 
-`DELETE /api/construction/JOB_ID` cancels a job that is still `building` and refunds every material tonne. Credits that were not paid to another corporation are refunded in full. Credits paid to a yard owner are taken back only from that owner's unreserved balance, so `refundedCredits` can be less than the credits the job charged, and that balance does not go below zero. Reserved credits stay reserved. If you own the yard, the credit refund is `0`. If the materials will not fit, the cancel fails with `insufficient_storage` and nothing is refunded.
+`DELETE /api/construction/JOB_ID` cancels a job that is still `building` and refunds every material tonne. Credits that were not paid to another corporation are refunded in full. Credits paid to a yard owner are taken back only from that owner's unreserved balance, so `refundedCredits` can be less than the credits the job charged, and that balance does not go below zero. Reserved credits stay reserved. If you own the yard, the credit refund is `0`. A refund pays unpaid site fees first. Cancelling a job that claimed a new site releases that site. Cancelling a job on a site you already owned leaves the empty site. If the materials will not fit, the cancel fails with `insufficient_storage` and nothing is refunded.
+
+`POST /api/facilities/FACILITY_ID/scrap` removes a plant you own. The empty site and any mine right stay. There is no refund. It is refused while a construction job is pointed at that site.
+
+An empty site is listed with `assetType` `site`. A site with a plant is sold as the facility, and the site and mine right transfer with it.
 
 ## Load, routes, launch
 
