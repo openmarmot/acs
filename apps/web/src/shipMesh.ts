@@ -301,25 +301,18 @@ const accentMats = new Map<string, THREE.MeshStandardMaterial>();
 let glowMat: THREE.MeshBasicMaterial | null = null;
 let selectMat: THREE.LineBasicMaterial | null = null;
 
+/** Lit by the scene sun, like a planet. Emissive paint kept the night side bright. */
 function structureMaterial(): THREE.MeshStandardMaterial {
   if (structureMat) return structureMat;
   structureMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     metalness: 0.46,
     roughness: 0.48,
-    emissive: new THREE.Color("#ffffff"),
-    emissiveIntensity: 0.22,
   });
-  structureMat.customProgramCacheKey = () => "acs-hull-vertex-emissive";
-  structureMat.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      "#include <emissivemap_fragment>",
-      "#include <emissivemap_fragment>\n#ifdef USE_COLOR\n\ttotalEmissiveRadiance *= vColor.rgb;\n#endif",
-    );
-  };
   return structureMat;
 }
 
+/** Corporation stripe. A little emissive keeps the color readable on the night side. */
 function accentMaterial(hex: string): THREE.MeshStandardMaterial {
   const cached = accentMats.get(hex);
   if (cached) return cached;
