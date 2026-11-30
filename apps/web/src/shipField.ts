@@ -3,14 +3,17 @@ import * as THREE from "three";
 import { Line2 } from "three/addons/lines/Line2.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
+import { systemHullWorldLength } from "./screenScale";
 import { displayColor, parkSlot } from "./shipShape";
 import { createShipModel, disposeShipFactory } from "./shipMesh";
 import { COAST_DRAW_RANGE, arcViewHelio, isCoasting, shipDrawHelio, trailInView } from "./transit";
 
 /**
- * System view draws each ship's real hull at a fixed pixel size, with a
- * hairline owner-colored reticle. A planet or moon focus draws parked ships,
- * and nearby ships already under way, at the exaggerated display scale.
+ * System view draws each ship's real hull at one exaggerated world length,
+ * with a hairline owner-colored reticle. That length does not grow when the
+ * camera zooms out, so the hull shrinks on screen at the same rate as a planet.
+ * A planet or moon focus draws parked ships, and nearby ships already under
+ * way, at a fixed fraction of the focused body.
  */
 
 export interface FieldShip {
@@ -23,13 +26,12 @@ export interface FieldShip {
   flight: (FlightArc & { fromBodyId: string; toBodyId: string }) | null;
 }
 
-/** Hull length on screen in the system view. It does not change with zoom. */
-const SYSTEM_HULL_PX = 38;
 const HIGHLIGHT = "#7ee0ff";
 /**
- * Hit radius in hull lengths. The system-view hull is a fixed 38px, and the
- * reticle corners sit near 0.9, so a sphere of 1.45 catches the reticle and
- * a margin around it instead of the thin hull triangles.
+ * Hit radius in hull lengths. The reticle corners sit inside the hull's
+ * length, so this sphere catches the bracket and a margin around it instead
+ * of only the thin hull triangles. It scales with the hull, and the hull
+ * scales with the camera the same way a planet does.
  */
 const HIT_RADIUS = 1.05;
 
@@ -262,14 +264,14 @@ export class ShipField {
     return mat;
   }
 
-  /** World-unit scale that keeps a unit-length hull at `cssPixels` on screen. */
-  private pixelsToWorld(at: THREE.Vector3, cssPixels: number): number {
+  /**
+   * World length of a system-view hull. Measured at the default camera, not
+   * at the ship, so dollying the camera does not resize the mesh.
+   */
+  private systemHullLength(): number {
     const camera = this.camera;
-    if (!camera) return cssPixels * 0.01;
-    const distance = Math.max(camera.position.distanceTo(at), 0.05);
-    const vFov = (camera.fov * Math.PI) / 180;
-    const visible = 2 * Math.tan(vFov / 2) * distance;
-    return (visible * cssPixels) / this.cssHeight;
+    if (!camera) return 1;
+    return systemHullWorldLength(camera.fov, this.cssHeight);
   }
 
   private rebuildModels(ships: FieldShip[]): void {
@@ -419,6 +421,7 @@ export class ShipField {
     const focus = opts.focus;
     const local = focus.level !== "system";
     const focusRadius = focus.level === "system" ? 0 : opts.hostRadius(focus.id);
+    const systemHull = local ? 0 : this.systemHullLength();
 
     for (const ship of opts.ships) {
       const model = this.models.get(ship.id);
@@ -436,12 +439,12 @@ export class ShipField {
         this.ahead.copy(opts.project(arcViewHelio(arc, aheadAt, opts.t), opts.t)).sub(this.scratch);
         if (!local || this.scratch.length() <= COAST_DRAW_RANGE) showModel = true;
         // A planet-frame coast collapses onto that planet in the system map.
-        // Park the fixed-size hull just outside the disk so the planet stays clickable.
+        // Park the hull just outside the disk so the planet stays clickable.
+        // The clearance is a fixed world length, so a zoom does not push the ship outward.
         if (showModel && !local && arc.frameId !== "sun") {
           const anchorShip = { state: "orbiting", bodyId: arc.frameId, flight: null };
           this.right.copy(opts.project(shipDrawHelio(anchorShip, opts.t, opts.t), opts.t));
-          const glyph = this.pixelsToWorld(this.right, SYSTEM_HULL_PX);
-          const clearance = opts.hostRadius(arc.frameId) + glyph * 1.75;
+          const clearance = opts.hostRadius(arc.frameId) + systemHull * 1.75;
           this.nose.copy(this.scratch).sub(this.right);
           if (this.nose.length() < clearance) {
             const slot = parkSlot(ship.id, [ship.id]);
@@ -463,8 +466,7 @@ export class ShipField {
           model.group.scale.setScalar(length);
           showModel = true;
         } else if (!local) {
-          const glyph = this.pixelsToWorld(this.scratch, SYSTEM_HULL_PX);
-          const gap = radius + glyph * (0.85 + slot.lane * 0.5);
+          const gap = radius + systemHull * (0.85 + slot.lane * 0.5);
           this.scratch.x += Math.cos(slot.angle) * gap;
           this.scratch.z += Math.sin(slot.angle) * gap;
           showModel = true;
@@ -483,7 +485,7 @@ export class ShipField {
       model.reticle.visible = systemGlyph;
       model.reticle.material = selected ? this.reticleCyan : this.reticleMaterial(displayColor(ship.ownerColor));
       if (showModel) {
-        if (systemGlyph) model.group.scale.setScalar(this.pixelsToWorld(this.scratch, SYSTEM_HULL_PX));
+        if (systemGlyph) model.group.scale.setScalar(systemHull);
         else if (coasting) model.group.scale.setScalar(shipDisplayLength(Math.max(focusRadius, 1.25)) * 1.4);
         model.group.position.copy(this.scratch);
         if (systemGlyph && this.camera) this.orientBroadside(model.group, this.ahead);

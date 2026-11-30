@@ -13,6 +13,7 @@ import {
 } from "@acs/astro";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { shownBodyRadius, SYSTEM_VIEW_CAMERA, SYSTEM_VIEW_FOV_DEG } from "./screenScale";
 import { ShipField } from "./shipField";
 import { CAMERA_MAX_DISTANCE, createStarfield, disposeStarfield } from "./stars";
 import { createBodies, disposeBodies, setRingRadii, spinBody, type BodyNode } from "./surfaces";
@@ -59,16 +60,6 @@ export function scenePosition(helio: Vec3, t: number, focus: Focus): THREE.Vecto
   return toThree(viewOffset(helio, t, focus));
 }
 
-/** Keep dwarf planets and asteroids from disappearing in the system overview, still smaller than Mercury. */
-function shownRadius(body: BodyDef, focus: Focus, distance: number, height: number): number {
-  const real = viewBodyRadius(body.id, focus);
-  if (focus.level !== "system" || (body.kind !== "dwarf" && body.kind !== "asteroid")) return real;
-  const cap = viewBodyRadius("mercury", focus) * 0.75;
-  const fov = (50 * Math.PI) / 180;
-  const diameter = (3.2 / Math.max(height, 1)) * Math.max(distance, 1) * 2 * Math.tan(fov / 2);
-  return Math.max(real, Math.min(cap, diameter / 2));
-}
-
 function line(points: THREE.Vector3[], color: string, opacity: number): THREE.Line {
   const geometry = new THREE.BufferGeometry().setFromPoints(points);
   const material = new THREE.LineBasicMaterial({ color, transparent: true, opacity });
@@ -89,8 +80,8 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(50, 1, 0.08, 80_000);
-  camera.position.set(0, 48, 110);
+  const camera = new THREE.PerspectiveCamera(SYSTEM_VIEW_FOV_DEG, 1, 0.08, 80_000);
+  camera.position.set(SYSTEM_VIEW_CAMERA.x, SYSTEM_VIEW_CAMERA.y, SYSTEM_VIEW_CAMERA.z);
 
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
@@ -178,7 +169,7 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
 
   let focusKey = "";
   let cameraFrame = "";
-  let follow = new THREE.Vector3(0, 48, 110);
+  let follow = new THREE.Vector3(SYSTEM_VIEW_CAMERA.x, SYSTEM_VIEW_CAMERA.y, SYSTEM_VIEW_CAMERA.z);
   let userDrag = false;
   let trackCoast = false;
   let coastReleased = false;
@@ -287,8 +278,7 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       node.pivot.visible = visible;
       if (!visible) continue;
       node.pivot.position.copy(scenePosition(position(body.id, t), t, focus));
-      const distance = Math.max(camera.position.distanceTo(node.pivot.position), 0.5);
-      const shown = shownRadius(body, focus, distance, height);
+      const shown = shownBodyRadius(body, focus);
       node.shown = shown;
       node.mesh.scale.setScalar(Math.max(shown, 1e-4));
       node.pickRadius = focus.level === "system" ? 0.72 : focus.level === "planet" ? 0.42 : 0.5;
@@ -368,7 +358,7 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       } else if (focus.level === "system") {
         trackCoast = false;
         controls.target.set(0, 0, 0);
-        follow.set(0, 48, 110);
+        follow.set(SYSTEM_VIEW_CAMERA.x, SYSTEM_VIEW_CAMERA.y, SYSTEM_VIEW_CAMERA.z);
         camera.position.copy(controls.target).add(follow);
       } else if (focus.level === "moon") {
         trackCoast = false;
