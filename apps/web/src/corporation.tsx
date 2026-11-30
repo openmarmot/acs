@@ -1,7 +1,9 @@
 import { activityBand, activityPhrase } from "./activity";
 import type { AssetRef } from "./asset";
+import { DealDesk } from "./deals";
 import { bodyLabel, flightBlurb, formatGoods, formatTons, formatWhen, statusLabel } from "./format";
 import { displayColor } from "./shipShape";
+import type { SiteView } from "./control";
 
 export interface CorpShip {
   id: string;
@@ -218,6 +220,16 @@ export function CorpPanel(props: {
   onRelease: () => void;
   onSelectShip: (ship: CorpShip) => void;
   onSelectAsset: (asset: AssetRef) => void;
+  deal: {
+    selfId: string;
+    names: Record<string, string>;
+    simTime: number | null;
+    focusBodyId: string;
+    sites: readonly SiteView[];
+    getToken: () => string | null;
+    onChanged: () => void;
+    onRejected: () => void;
+  } | null;
 }) {
   const corp = props.corp;
   const phrase = activityPhrase(corp.lastActiveMs, props.now);
@@ -268,6 +280,23 @@ export function CorpPanel(props: {
           <p className="muted">You are {props.otherControlName}. Controlling this corporation switches.</p>
         )}
         {props.controlError && <p className="warn">{props.controlError}</p>}
+        {props.deal && (
+          <DealDesk
+            selfId={props.deal.selfId}
+            names={props.deal.names}
+            simTime={props.deal.simTime}
+            focusBodyId={props.deal.focusBodyId}
+            sites={props.deal.sites}
+            incoming={[]}
+            outgoing={[]}
+            expiring={[]}
+            fixedToId={corp.id}
+            showOffers={false}
+            getToken={props.deal.getToken}
+            onChanged={props.deal.onChanged}
+            onRejected={props.deal.onRejected}
+          />
+        )}
         <p className="stats">
           <b>{Math.round(credits).toLocaleString()}</b> credits · population {population.toLocaleString()} · {counted(shipCount, "ship", "ships")} · {counted(facilityCount, "facility", "facilities")}
           {corp.legacy ? " · legacy agency" : ""}

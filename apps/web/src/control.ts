@@ -4,6 +4,20 @@
  * not a query parameter, and not written to the console.
  */
 
+import { DAY_S, getBody, simTimeToIso } from "@acs/astro";
+
+function bodyName(id: string): string {
+  try {
+    return getBody(id).name;
+  } catch {
+    return id;
+  }
+}
+
+function whenLabel(iso: string): string {
+  return iso.replace("T", " ").replace(/\.\d+Z$/, " UTC");
+}
+
 export const TOKEN_KEY = "acs.control.token";
 export const CORP_KEY = "acs.control.corpId";
 
@@ -242,8 +256,36 @@ export interface BriefingView {
   standingOrders: StandingOrderView[];
   standingOrderCount: number;
   constructions: ConstructionView[];
+  offers: { incoming: OfferView[]; outgoing: OfferView[] };
   offerCounts: { incoming: number; outgoing: number };
 }
+
+export interface GoodLineView {
+  commodity: string;
+  tons: number;
+}
+
+/** Open offer as GET /api/me/briefing returns it. */
+export interface OfferView {
+  id: string;
+  fromCorpId: string;
+  toCorpId: string;
+  bodyId: string;
+  creditsOffered: number;
+  creditsRequested: number;
+  goodsOffered: GoodLineView[];
+  goodsRequested: GoodLineView[];
+  reservedCredits: number;
+  reservedGoods: GoodLineView[];
+  note: string | null;
+  status: string;
+  expiresAt: number | null;
+  expiresIso: string | null;
+}
+
+/** Server default and cap for expiresAt. Matches the offer route. */
+export const DEFAULT_OFFER_DAYS = 5;
+export const MAX_OFFER_DAYS = 730.5;
 
 export interface MailView {
   id: string;
@@ -259,11 +301,19 @@ export interface EventView {
   type: string;
   message: string;
   iso: string;
+  offerId: string | null;
+}
+
+export interface ExpiringOffer {
+  offerId: string;
+  message: string;
+  iso: string;
 }
 
 export interface CommandSnapshot {
   briefing: BriefingView;
   events: EventView[];
+  expiringOffers: ExpiringOffer[];
   inbox: MailView[];
   sent: MailView[];
   eventsError: string | null;
@@ -520,6 +570,42 @@ function parseOwnedWarehouse(raw: unknown): OwnedWarehouseView | null {
   };
 }
 
+function parseGoodLine(raw: unknown): GoodLineView | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const commodity = asString(row.commodity);
+  const amount = asNumber(row.tons);
+  if (!commodity || amount == null || amount <= 0) return null;
+  return { commodity, tons: amount };
+}
+
+function parseOffer(raw: unknown): OfferView | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const id = asString(row.id);
+  const fromCorpId = asString(row.fromCorpId);
+  const toCorpId = asString(row.toCorpId);
+  const bodyId = asString(row.bodyId);
+  if (!id || !fromCorpId || !toCorpId || !bodyId) return null;
+  const note = typeof row.note === "string" && row.note !== "" ? row.note : null;
+  return {
+    id,
+    fromCorpId,
+    toCorpId,
+    bodyId,
+    creditsOffered: asNumber(row.creditsOffered) ?? 0,
+    creditsRequested: asNumber(row.creditsRequested) ?? 0,
+    goodsOffered: asArray(row.goodsOffered).map(parseGoodLine).filter((line): line is GoodLineView => line !== null),
+    goodsRequested: asArray(row.goodsRequested).map(parseGoodLine).filter((line): line is GoodLineView => line !== null),
+    reservedCredits: asNumber(row.reservedCredits) ?? 0,
+    reservedGoods: asArray(row.reservedGoods).map(parseGoodLine).filter((line): line is GoodLineView => line !== null),
+    note,
+    status: asString(row.status) ?? "open",
+    expiresAt: asNumber(row.expiresAt),
+    expiresIso: asString(row.expiresIso),
+  };
+}
+
 function parseConstruction(raw: unknown): ConstructionView | null {
   const row = asRecord(raw);
   if (!row) return null;
@@ -543,7 +629,9 @@ export function parseBriefing(value: unknown): BriefingView | null {
   if (!id || !name) return null;
   const orders = asArray(root.orders).map(parseOrder).filter((order): order is OrderView => order !== null);
   const standingOrders = asArray(root.standingOrders).map(parseStanding).filter((row): row is StandingOrderView => row !== null);
-  const offers = asRecord(root.offers);
+  const offerBook = asRecord(root.offers);
+  const incoming = asArray(offerBook?.incoming).map(parseOffer).filter((offer): offer is OfferView => offer !== null);
+  const outgoing = asArray(offerBook?.outgoing).map(parseOffer).filter((offer): offer is OfferView => offer !== null);
   return {
     corp: {
       id,
@@ -573,10 +661,8 @@ export function parseBriefing(value: unknown): BriefingView | null {
     standingOrders,
     standingOrderCount: standingOrders.length,
     constructions: asArray(root.constructions).map(parseConstruction).filter((job): job is ConstructionView => job !== null),
-    offerCounts: {
-      incoming: asArray(offers?.incoming).length,
-      outgoing: asArray(offers?.outgoing).length,
-    },
+    offers: { incoming, outgoing },
+    offerCounts: { incoming: incoming.length, outgoing: outgoing.length },
   };
 }
 
@@ -602,14 +688,31 @@ function parseEvent(raw: unknown): EventView | null {
   if (!row || typeof row.message !== "string") return null;
   const id = asNumber(row.id);
   if (id == null) return null;
-  return { id, type: asString(row.type) ?? "event", message: row.message, iso: asString(row.iso) ?? "" };
+  const payload = asRecord(row.payload);
+  return {
+    id,
+    type: asString(row.type) ?? "event",
+    message: row.message,
+    iso: asString(row.iso) ?? "",
+    offerId: asString(payload?.offerId),
+  };
+}
+
+/** Latest offer_expiring notice for each offer in the feed. */
+export function expiringOffersFrom(events: readonly EventView[]): ExpiringOffer[] {
+  const byId = new Map<string, ExpiringOffer>();
+  for (const event of events) {
+    if (event.type !== "offer_expiring" || !event.offerId) continue;
+    byId.set(event.offerId, { offerId: event.offerId, message: event.message, iso: event.iso });
+  }
+  return [...byId.values()];
 }
 
 const EVENT_PAGE = 200;
 const EVENT_PAGES = 20;
 const RECENT_EVENTS = 16;
 
-async function fetchRecentEvents(token: string): Promise<EventView[]> {
+async function fetchRecentEvents(token: string): Promise<{ events: EventView[]; expiringOffers: ExpiringOffer[] }> {
   const collected: EventView[] = [];
   let since = 0;
   for (let page = 0; page < EVENT_PAGES; page += 1) {
@@ -623,7 +726,7 @@ async function fetchRecentEvents(token: string): Promise<EventView[]> {
     if (events.length < EVENT_PAGE || !last) break;
     since = last.id;
   }
-  return collected.slice(-RECENT_EVENTS).reverse();
+  return { events: collected.slice(-RECENT_EVENTS).reverse(), expiringOffers: expiringOffersFrom(collected) };
 }
 
 async function fetchMail(token: string, box: "inbox" | "sent"): Promise<MailView[]> {
@@ -648,10 +751,14 @@ export async function loadCommand(token: string): Promise<CommandSnapshot> {
 
   const [eventsResult, inboxResult, sentResult] = await Promise.all([
     fetchRecentEvents(token).then(
-      (events) => ({ events, error: null as string | null }),
+      (result) => ({ events: result.events, expiringOffers: result.expiringOffers, error: null as string | null }),
       (err: unknown) => {
         if (err instanceof TokenRejected) throw err;
-        return { events: [] as EventView[], error: err instanceof Error ? publicMessage(err.message, token) : "Could not load events." };
+        return {
+          events: [] as EventView[],
+          expiringOffers: [] as ExpiringOffer[],
+          error: err instanceof Error ? publicMessage(err.message, token) : "Could not load events.",
+        };
       },
     ),
     settleMail(token, "inbox"),
@@ -661,6 +768,7 @@ export async function loadCommand(token: string): Promise<CommandSnapshot> {
   return {
     briefing,
     events: eventsResult.events,
+    expiringOffers: eventsResult.expiringOffers,
     inbox: inboxResult.mail,
     sent: sentResult.mail,
     eventsError: eventsResult.error,
@@ -992,6 +1100,245 @@ export async function placeStanding(token: string, draft: StandingDraft): Promis
 export async function cancelStanding(token: string, id: string): Promise<void> {
   const { res, body } = await sendJson(token, `/api/standing-orders/${encodeURIComponent(id)}`, "DELETE");
   if (!res.ok) throw new Error(failureMessage(res, body));
+}
+
+export interface MessageDraft {
+  toCorpId: string;
+  bodyId: string | null;
+  text: string;
+}
+
+export interface OfferDraft {
+  toCorpId: string;
+  bodyId: string;
+  creditsOffered: number;
+  creditsRequested: number;
+  goodsOffered: GoodLineView[];
+  goodsRequested: GoodLineView[];
+  note: string | null;
+  expiresAt: number | null;
+}
+
+export interface PostedOffer {
+  id: string;
+  status: string | null;
+  expiresAt: number | null;
+  expiresIso: string | null;
+  reservedCredits: number | null;
+  reservedGoods: GoodLineView[];
+}
+
+export function goodsPhrase(lines: readonly GoodLineView[]): string {
+  if (lines.length === 0) return "no goods";
+  return lines.map((line) => `${formatAmount(line.tons)} t ${commodityLabel(line.commodity)}`).join(", ");
+}
+
+function optionalCredit(raw: string, label: string): { ok: true; value: number } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: 0 };
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value <= 0) return { ok: false, error: `${label} must be greater than 0.` };
+  return { ok: true, value };
+}
+
+function goodsDraft(lines: readonly { commodity: string; tons: string }[], label: string): { ok: true; goods: GoodLineView[] } | { ok: false; error: string } {
+  const goods: GoodLineView[] = [];
+  for (const line of lines) {
+    const tonsRaw = line.tons.trim();
+    if (!tonsRaw) continue;
+    const commodity = line.commodity.trim();
+    if (!commodity) return { ok: false, error: `${label} needs a commodity.` };
+    const amount = Number(tonsRaw);
+    if (!Number.isFinite(amount) || amount <= 0) return { ok: false, error: `${label} tonnes must be greater than 0.` };
+    goods.push({ commodity, tons: amount });
+  }
+  return { ok: true, goods };
+}
+
+export function parseMessageDraft(input: { toCorpId: string; bodyId: string; text: string }): { ok: true; draft: MessageDraft } | { ok: false; error: string } {
+  const toCorpId = input.toCorpId.trim();
+  if (!toCorpId) return { ok: false, error: "Choose a corporation." };
+  const text = input.text.trim();
+  if (!text) return { ok: false, error: "text must be a non-empty string." };
+  const bodyId = input.bodyId.trim();
+  return { ok: true, draft: { toCorpId, bodyId: bodyId || null, text } };
+}
+
+export function messagePayload(draft: MessageDraft): { toCorpId: string; text: string; bodyId?: string } {
+  const payload: { toCorpId: string; text: string; bodyId?: string } = { toCorpId: draft.toCorpId, text: draft.text };
+  if (draft.bodyId) payload.bodyId = draft.bodyId;
+  return payload;
+}
+
+export function messagePreview(draft: MessageDraft, toName: string): string {
+  const where = draft.bodyId ? bodyName(draft.bodyId) : "no body";
+  const bodyField = draft.bodyId ? draft.bodyId : "omitted";
+  return `Message to ${toName}. bodyId ${bodyField} (${where}). ${draft.text}`;
+}
+
+export function parseOfferDraft(input: {
+  toCorpId: string;
+  bodyId: string;
+  creditsOffered: string;
+  creditsRequested: string;
+  goodsOffered: readonly { commodity: string; tons: string }[];
+  goodsRequested: readonly { commodity: string; tons: string }[];
+  note: string;
+  expiryDays: string | null;
+  simTime: number | null;
+}): { ok: true; draft: OfferDraft } | { ok: false; error: string } {
+  const toCorpId = input.toCorpId.trim();
+  const bodyId = input.bodyId.trim();
+  if (!toCorpId) return { ok: false, error: "Choose a corporation." };
+  if (!bodyId) return { ok: false, error: "Choose a body." };
+  const creditsOffered = optionalCredit(input.creditsOffered, "creditsOffered");
+  if (!creditsOffered.ok) return creditsOffered;
+  const creditsRequested = optionalCredit(input.creditsRequested, "creditsRequested");
+  if (!creditsRequested.ok) return creditsRequested;
+  const offered = goodsDraft(input.goodsOffered, "goodsOffered");
+  if (!offered.ok) return offered;
+  const requested = goodsDraft(input.goodsRequested, "goodsRequested");
+  if (!requested.ok) return requested;
+  if (creditsOffered.value === 0 && creditsRequested.value === 0 && offered.goods.length === 0 && requested.goods.length === 0) {
+    return { ok: false, error: "An offer needs credits, goods, or both." };
+  }
+  let expiresAt: number | null = null;
+  if (input.expiryDays !== null) {
+    if (input.simTime == null || !Number.isFinite(input.simTime)) {
+      return { ok: false, error: "The clock is not loaded, so expiresAt cannot be set. Use the server default." };
+    }
+    const days = Number(input.expiryDays.trim());
+    if (!Number.isFinite(days) || days <= 0) return { ok: false, error: "Expiry must be greater than 0 game-days." };
+    if (days > MAX_OFFER_DAYS) return { ok: false, error: `expiresAt cannot be more than ${MAX_OFFER_DAYS} game-days out.` };
+    expiresAt = input.simTime + days * DAY_S;
+  }
+  const note = input.note.trim();
+  return {
+    ok: true,
+    draft: {
+      toCorpId,
+      bodyId,
+      creditsOffered: creditsOffered.value,
+      creditsRequested: creditsRequested.value,
+      goodsOffered: offered.goods,
+      goodsRequested: requested.goods,
+      note: note || null,
+      expiresAt,
+    },
+  };
+}
+
+export function offerPayload(draft: OfferDraft): Record<string, unknown> {
+  const payload: Record<string, unknown> = { toCorpId: draft.toCorpId, bodyId: draft.bodyId };
+  if (draft.creditsOffered > 0) payload.creditsOffered = draft.creditsOffered;
+  if (draft.creditsRequested > 0) payload.creditsRequested = draft.creditsRequested;
+  if (draft.goodsOffered.length > 0) payload.goodsOffered = draft.goodsOffered;
+  if (draft.goodsRequested.length > 0) payload.goodsRequested = draft.goodsRequested;
+  if (draft.note) payload.note = draft.note;
+  if (draft.expiresAt != null) payload.expiresAt = draft.expiresAt;
+  return payload;
+}
+
+export function offerReservePreview(draft: OfferDraft, toName: string): string {
+  const where = bodyName(draft.bodyId);
+  const credit = (label: string, value: number) => (value > 0 ? `${label} ${formatAmount(value)} cr` : `${label} omitted`);
+  const goods = (label: string, lines: readonly GoodLineView[]) => (lines.length > 0 ? `${label} ${goodsPhrase(lines)}` : `${label} omitted`);
+  const expiry =
+    draft.expiresAt == null
+      ? "expiresAt omitted; the server default is 5 game-days."
+      : `expiresAt ${formatAmount(draft.expiresAt)} (${whenLabel(simTimeToIso(draft.expiresAt))}).`;
+  const note = draft.note ? ` Note: ${draft.note}` : " Note omitted.";
+  return [
+    `Offer to ${toName} at ${where}.`,
+    `${credit("creditsOffered", draft.creditsOffered)}. ${goods("goodsOffered", draft.goodsOffered)}.`,
+    `${credit("creditsRequested", draft.creditsRequested)}. ${goods("goodsRequested", draft.goodsRequested)}.`,
+    `This reserves ${formatAmount(draft.creditsOffered)} cr and ${goodsPhrase(draft.goodsOffered)} at ${where}.`,
+    expiry + note,
+  ].join(" ");
+}
+
+export function offerSettleLines(offer: OfferView, names: Record<string, string>): string[] {
+  const from = names[offer.fromCorpId] ?? offer.fromCorpId;
+  const to = names[offer.toCorpId] ?? offer.toCorpId;
+  const where = bodyName(offer.bodyId);
+  const expires = offer.expiresIso
+    ? `Expires ${whenLabel(offer.expiresIso)}.`
+    : offer.expiresAt != null
+      ? `Expires at sim time ${formatAmount(offer.expiresAt)}.`
+      : "The offer has no expiry.";
+  return [
+    `Accept ${offer.id} at ${where}.`,
+    `creditsOffered ${formatAmount(offer.creditsOffered)} cr and goodsOffered (${goodsPhrase(offer.goodsOffered)}) settle from ${from} to ${to}.`,
+    `creditsRequested ${formatAmount(offer.creditsRequested)} cr and goodsRequested (${goodsPhrase(offer.goodsRequested)}) settle from ${to} to ${from}.`,
+    `Escrow on the offer: ${formatAmount(offer.reservedCredits)} cr and ${goodsPhrase(offer.reservedGoods)}.`,
+    expires,
+  ];
+}
+
+export function offerReleaseLines(offer: OfferView, action: "reject" | "cancel"): string[] {
+  const verb = action === "reject" ? "Reject" : "Cancel";
+  return [
+    `${verb} ${offer.id} at ${bodyName(offer.bodyId)}.`,
+    `This releases the escrow: ${formatAmount(offer.reservedCredits)} cr and ${goodsPhrase(offer.reservedGoods)}.`,
+  ];
+}
+
+export function postedOfferNote(posted: PostedOffer): string {
+  const bits = [posted.status ? `Offer ${posted.id} is ${posted.status}.` : `Offer ${posted.id}.`];
+  if (posted.reservedCredits != null) {
+    bits.push(`Reserved ${formatAmount(posted.reservedCredits)} cr and ${goodsPhrase(posted.reservedGoods)}.`);
+  } else if (posted.reservedGoods.length > 0) {
+    bits.push(`Reserved goods ${goodsPhrase(posted.reservedGoods)}.`);
+  }
+  if (posted.expiresIso) bits.push(`Expires ${whenLabel(posted.expiresIso)}.`);
+  else if (posted.expiresAt != null) bits.push(`Expires at sim time ${formatAmount(posted.expiresAt)}.`);
+  return bits.join(" ");
+}
+
+function parsePostedOffer(body: Record<string, unknown> | null): PostedOffer | null {
+  const id = body ? asString(body.id) : null;
+  if (!id || !body) return null;
+  return {
+    id,
+    status: asString(body.status),
+    expiresAt: asNumber(body.expiresAt),
+    expiresIso: asString(body.expiresIso),
+    reservedCredits: asNumber(body.reservedCredits),
+    reservedGoods: asArray(body.reservedGoods).map(parseGoodLine).filter((line): line is GoodLineView => line !== null),
+  };
+}
+
+export async function sendMessage(token: string, draft: MessageDraft): Promise<{ id: string }> {
+  const { res, body } = await sendJson(token, "/api/messages", "POST", messagePayload(draft));
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const id = body ? asString(body.id) : null;
+  if (!id) throw new Error("The server did not return a message id.");
+  return { id };
+}
+
+export async function createOffer(token: string, draft: OfferDraft): Promise<PostedOffer> {
+  const { res, body } = await sendJson(token, "/api/offers", "POST", offerPayload(draft));
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const posted = parsePostedOffer(body);
+  if (!posted) throw new Error("The server did not return an offer id.");
+  return posted;
+}
+
+async function postOfferAction(token: string, id: string, action: "accept" | "reject" | "cancel"): Promise<void> {
+  const { res, body } = await sendJson(token, `/api/offers/${encodeURIComponent(id)}/${action}`, "POST", {});
+  if (!res.ok) throw new Error(failureMessage(res, body));
+}
+
+export function acceptOffer(token: string, id: string): Promise<void> {
+  return postOfferAction(token, id, "accept");
+}
+
+export function rejectOffer(token: string, id: string): Promise<void> {
+  return postOfferAction(token, id, "reject");
+}
+
+export function cancelOffer(token: string, id: string): Promise<void> {
+  return postOfferAction(token, id, "cancel");
 }
 
 /**
