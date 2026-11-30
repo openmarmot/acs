@@ -7,41 +7,29 @@ import { viewBodyRadius, type BodyDef, type ViewFocus } from "@acs/astro";
  * stays 50°. There is no level-of-detail step. A body's mesh keeps one world
  * radius, so it covers half as many pixels when the camera is twice as far.
  *
- * The old hull scale did the opposite of that. Each frame it asked how long
- * a 38px segment is at the ship's current distance, and set the mesh to that
- * length. The length grew in proportion to distance, so the hull stayed 38px
- * while planets shrank. Against those planets the ship looked bigger.
- *
- * The length below is that same 38px hull, measured once at the default
- * system camera. It still depends on the viewport and the field of view, so
- * the default framing keeps a readable ship on a short or a tall window. It
- * does not depend on the live camera distance, so a zoom shrinks the hull at
- * the same rate as a planet. The hull stays far larger than a real ship.
+ * A system-view hull is Earth's diameter in that same view. The length does
+ * not read the live camera distance, so a zoom shrinks the hull at the same
+ * rate as a planet. The owner reticle scales with that hull. Its longer
+ * on-screen axis has a floor, and only that floor uses camera distance.
  */
-
-/** CSS pixels a system-view hull covers at the default camera. */
-export const SYSTEM_HULL_PX = 38;
 
 /** Field of view of the observer camera, in degrees. Zoom does not change it. */
 export const SYSTEM_VIEW_FOV_DEG = 50;
 
-/**
- * Where the system view places the camera: `(0, 48, 110)`, looking at the Sun.
- * `scene.ts` frames the system with this offset. Its length is the distance
- * at which a hull is `SYSTEM_HULL_PX` tall.
- */
+/** Where the system view places the camera: `(0, 48, 110)`, looking at the Sun. */
 export const SYSTEM_VIEW_CAMERA = { x: 0, y: 48, z: 110 } as const;
 
-export const SYSTEM_VIEW_REFERENCE_DISTANCE = Math.hypot(
-  SYSTEM_VIEW_CAMERA.x,
-  SYSTEM_VIEW_CAMERA.y,
-  SYSTEM_VIEW_CAMERA.z,
-);
+/**
+ * Longer on-screen axis of a system-view reticle, in CSS pixels.
+ * The hull itself is not raised to meet this.
+ */
+export const MIN_RETICLE_PX = 11;
+
+const SYSTEM_FOCUS: ViewFocus = { level: "system" };
 
 /**
  * World-unit height of the perspective view at `distance`.
- * This is the old ship scale's only use of the camera: it grows with distance,
- * and it also grows if the field of view widens. It does not read a zoom
+ * It grows with distance and with the field of view. It does not read a zoom
  * property. OrbitControls leaves that at 1 and moves the camera instead.
  */
 export function visibleHeight(distance: number, fovDeg: number): number {
@@ -51,26 +39,51 @@ export function visibleHeight(distance: number, fovDeg: number): number {
 
 /**
  * World length that covers `cssPixels` at `distance`.
- * This is the old system-view hull scale. Pass the live camera distance and
- * the hull grows as you zoom out, which holds its pixel size still.
+ * Passing the live camera distance holds a pixel size still as the camera
+ * dollies. The hull does not use this. The reticle floor does.
  */
 export function worldLengthForPixels(distance: number, fovDeg: number, cssHeight: number, cssPixels: number): number {
   return (visibleHeight(distance, fovDeg) * cssPixels) / Math.max(cssHeight, 1);
 }
 
-/** CSS pixels a world length covers at `distance`. */
+/** CSS pixels a world length covers at `distance`, when the segment is broadside. */
 export function pixelsForWorldLength(worldLength: number, distance: number, fovDeg: number, cssHeight: number): number {
   const height = Math.max(cssHeight, 1);
   return (worldLength / visibleHeight(distance, fovDeg)) * height;
 }
 
 /**
- * World length of a system-view hull.
- * Equal to the old 38px scale at the default camera, and independent of
- * wherever the camera has dollied since.
+ * World length of every system-view hull.
+ * Earth's diameter in the system view. Independent of the camera.
  */
-export function systemHullWorldLength(fovDeg: number, cssHeight: number): number {
-  return worldLengthForPixels(SYSTEM_VIEW_REFERENCE_DISTANCE, fovDeg, cssHeight, SYSTEM_HULL_PX);
+export function systemHullWorldLength(): number {
+  return 2 * viewBodyRadius("earth", SYSTEM_FOCUS);
+}
+
+/**
+ * Local scale applied on top of the hull so the reticle's longer on-screen
+ * axis is at least `MIN_RETICLE_PX`.
+ *
+ * `spanX` is the unit reticle's corner-to-corner length, `spanY` its height.
+ * `sine` is the sine of the angle between the hull axis and the view ray:
+ * 1 when the length is fully broadside. The height axis faces the camera.
+ * The result is at least 1, so a close view lets the bracket grow with the hull.
+ */
+export function reticleFloorScale(opts: {
+  hull: number;
+  distance: number;
+  fovDeg: number;
+  cssHeight: number;
+  spanX: number;
+  spanY: number;
+  sine: number;
+}): number {
+  if (!(opts.hull > 0)) return 1;
+  const sine = Math.min(1, Math.max(0, opts.sine));
+  const xPx = pixelsForWorldLength(opts.hull * opts.spanX * sine, opts.distance, opts.fovDeg, opts.cssHeight);
+  const yPx = pixelsForWorldLength(opts.hull * opts.spanY, opts.distance, opts.fovDeg, opts.cssHeight);
+  const visible = Math.max(xPx, yPx, 0.01);
+  return Math.max(1, MIN_RETICLE_PX / visible);
 }
 
 /**
