@@ -135,6 +135,37 @@ function eventLimit(raw: string | undefined): number {
   return limit;
 }
 
+function queryText(value: unknown, label: string): string | null {
+  if (value === undefined || value === "") return null;
+  if (typeof value !== "string") throw new ApiError(400, "bad_string", `Query \`${label}\` must be a string.`);
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+function queryLimit(value: unknown, fallback: number, max: number): number {
+  if (value === undefined || value === "") return fallback;
+  if (typeof value !== "string") {
+    throw new ApiError(400, "bad_number", `Query \`limit\` must be an integer from 1 to ${max}. Omit it for ${fallback}.`);
+  }
+  const limit = Number(value);
+  if (!Number.isInteger(limit) || limit < 1 || limit > max) {
+    throw new ApiError(400, "bad_number", `Query \`limit\` must be an integer from 1 to ${max}. Omit it for ${fallback}.`);
+  }
+  return limit;
+}
+
+function querySince(value: unknown): number | null {
+  if (value === undefined || value === "") return null;
+  if (typeof value !== "string") {
+    throw new ApiError(400, "bad_number", "Query `since` must be a sim time in seconds, zero or greater.");
+  }
+  const since = Number(value);
+  if (!Number.isFinite(since) || since < 0) {
+    throw new ApiError(400, "bad_number", "Query `since` must be a sim time in seconds, zero or greater.");
+  }
+  return since;
+}
+
 export async function createApp(opts: AppOptions): Promise<AppContext> {
   const sim = new Simulation(opts.dbPath, opts.now);
   const app = Fastify({ logger: false });
@@ -204,7 +235,35 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
   app.get("/api/world/snapshot", async () => sim.snapshot());
   app.get("/api/world/recipes", async () => worldRules());
   app.get("/api/leaderboard", async () => sim.leaderboard());
+  app.get("/api/markets", async () => sim.marketsOverview());
   app.get("/api/markets/:bodyId", async (req) => sim.market((req.params as { bodyId: string }).bodyId));
+  app.get("/api/trades", async (req) => {
+    const query = req.query as { bodyId?: unknown; commodity?: unknown; corpId?: unknown; since?: unknown; limit?: unknown };
+    return sim.publicTrades({
+      bodyId: queryText(query.bodyId, "bodyId"),
+      commodity: queryText(query.commodity, "commodity"),
+      corpId: queryText(query.corpId, "corpId"),
+      since: querySince(query.since),
+      limit: queryLimit(query.limit, 100, 500),
+    });
+  });
+  app.get("/api/history/markets", async (req) => {
+    const query = req.query as { bodyId?: unknown; commodity?: unknown; since?: unknown; limit?: unknown };
+    return sim.marketHistory({
+      bodyId: queryText(query.bodyId, "bodyId"),
+      commodity: queryText(query.commodity, "commodity"),
+      since: querySince(query.since),
+      limit: queryLimit(query.limit, 500, 5000),
+    });
+  });
+  app.get("/api/history/corporations", async (req) => {
+    const query = req.query as { corpId?: unknown; since?: unknown; limit?: unknown };
+    return sim.corpHistory({
+      corpId: queryText(query.corpId, "corpId"),
+      since: querySince(query.since),
+      limit: queryLimit(query.limit, 500, 5000),
+    });
+  });
   app.get("/api/ships", async () => sim.shipList());
   app.get("/api/ships/:id", async (req) => sim.shipDetail((req.params as { id: string }).id));
   app.get("/api/corporations/:id/token", async (req) => sim.corpToken((req.params as { id: string }).id));

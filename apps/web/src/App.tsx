@@ -23,6 +23,8 @@ import {
 } from "./control";
 import { BodyHoldings, type YardOnBody } from "./holdings";
 import { BodyMarket, type MarketView } from "./orders";
+import { CorporationsOverview, MarketsOverview, SystemOverview } from "./overview";
+import { closedPanels, openPanel, toggleCorp, toggleTopPanel, type PanelFlags } from "./panels";
 import { CorpPanel, type CorpDetail, type CorpEvent, type CorpShip } from "./corporation";
 import { PromptModal } from "./PromptModal";
 import { connectPrompt, createCorpPrompt } from "./prompts";
@@ -110,7 +112,6 @@ export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [focus, setFocus] = useState<Focus>({ level: "system" });
   const [selected, setSelected] = useState("earth");
-  const [corpId, setCorpId] = useState<string | null>(null);
   const [market, setMarket] = useState<MarketView | null>(null);
   const [tradeEpoch, setTradeEpoch] = useState(0);
   const [ownedBriefing, setOwnedBriefing] = useState<BriefingView | null>(null);
@@ -120,12 +121,11 @@ export function App() {
   const clockToken = useRef<string | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [now, setNow] = useState(() => Date.now());
-  const [shipsOpen, setShipsOpen] = useState(false);
+  const [panels, setPanels] = useState<PanelFlags>(() => closedPanels());
   const [shipRows, setShipRows] = useState<ShipListRow[]>([]);
   const [shipsLoading, setShipsLoading] = useState(false);
   const [shipsError, setShipsError] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
-  const [shipId, setShipId] = useState<string | null>(null);
   const showShipRef = useRef<(id: string) => void>(() => {});
   const [corpDetail, setCorpDetail] = useState<CorpDetail | null>(null);
   const [corpEvents, setCorpEvents] = useState<CorpEvent[]>([]);
@@ -138,7 +138,6 @@ export function App() {
   const [control, setControl] = useState<ControlIdentity | null>(null);
   const [controlNotice, setControlNotice] = useState<string | null>(null);
   const [persistWarning, setPersistWarning] = useState<string | null>(null);
-  const [commandOpen, setCommandOpen] = useState(false);
   const [pendingRestore, setPendingRestore] = useState(() => {
     const store = browserStore();
     return store !== null && readControl(store) !== null;
@@ -156,21 +155,25 @@ export function App() {
     return () => clearInterval(id);
   }, []);
 
+  const present = (next: PanelFlags) => {
+    setPanels(next);
+    if (!next.asset) setAsset(null);
+    if (!next.shipId) {
+      setHighlightId(null);
+      live.current.highlight = null;
+      live.current.frameRequest += 1;
+    }
+  };
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (modal) {
+        event.stopImmediatePropagation();
         setModal(null);
         return;
       }
-      setShipsOpen(false);
-      setCorpId(null);
-      setCommandOpen(false);
-      setAsset(null);
-      setShipId(null);
-      setHighlightId(null);
-      live.current.highlight = null;
-      live.current.frameRequest += 1;
+      present(closedPanels());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -195,7 +198,7 @@ export function App() {
           clockToken.current = null;
           if (store) clearControl(store);
           setControl(null);
-          setCommandOpen(false);
+          setPanels((current) => (current.command ? closedPanels() : current));
           setPersistWarning(null);
           setControlNotice(TOKEN_REJECTED);
           setPendingRestore(false);
@@ -246,7 +249,7 @@ export function App() {
       getCallout: () => live.current.callout,
       onPick: (id) => {
         setHighlightId(null);
-        setShipId(null);
+        setPanels((current) => (current.shipId ? { ...current, shipId: null } : current));
         live.current.highlight = null;
         live.current.frameRequest += 1;
         if (id === "sun") {
@@ -361,7 +364,7 @@ export function App() {
     .join("|");
 
   useEffect(() => {
-    if (!shipsOpen) return;
+    if (!panels.ships) return;
     let cancel = false;
     const load = async () => {
       try {
@@ -387,9 +390,10 @@ export function App() {
     return () => {
       cancel = true;
     };
-  }, [shipsOpen, shipSig]);
+  }, [panels.ships, shipSig]);
 
   useEffect(() => {
+    const corpId = panels.corpId;
     if (!corpId) return;
     let cancel = false;
     const load = async () => {
@@ -426,7 +430,7 @@ export function App() {
       cancel = true;
       clearInterval(timer);
     };
-  }, [corpId]);
+  }, [panels.corpId]);
 
   const forgetControl = (notice: string | null) => {
     controlEpoch.current += 1;
@@ -435,7 +439,7 @@ export function App() {
     const store = browserStore();
     if (store) clearControl(store);
     setControl(null);
-    setCommandOpen(false);
+    setPanels((current) => (current.command ? closedPanels() : current));
     setPersistWarning(null);
     setPendingRestore(false);
     setControlError(null);
@@ -468,14 +472,7 @@ export function App() {
       setControl({ id: fetched.id, name: fetched.name, color: displayColor(color) });
       setControlNotice(null);
       setPendingRestore(false);
-      setCommandOpen(true);
-      setCorpId(null);
-      setShipsOpen(false);
-      setShipId(null);
-      setHighlightId(null);
-      live.current.highlight = null;
-      live.current.frameRequest += 1;
-      setAsset(null);
+      present(openPanel("command"));
       setModal(null);
     } catch (err) {
       if (controlEpoch.current !== epoch) return;
@@ -490,14 +487,7 @@ export function App() {
     setControlNotice(null);
     setControlError(null);
     setPendingRestore(false);
-    setCommandOpen(true);
-    setCorpId(null);
-    setShipsOpen(false);
-    setShipId(null);
-    setHighlightId(null);
-    live.current.highlight = null;
-    live.current.frameRequest += 1;
-    setAsset(null);
+    present(openPanel("command"));
     setModal(null);
   };
   const clockHeaders = async (): Promise<{ headers: Record<string, string>; controlled: string | null } | null> => {
@@ -591,11 +581,7 @@ export function App() {
     live.current.frameRequest += 1;
     live.current.callout = null;
     setHighlightId(ship.id);
-    setShipId(ship.id);
-    setShipsOpen(false);
-    setCorpId(null);
-    setCommandOpen(false);
-    setAsset(null);
+    present(openPanel("ship", ship.id));
     setFocus(placement.focus);
     setSelected(placement.selectedId);
   };
@@ -604,31 +590,49 @@ export function App() {
     if (drawn) showShip(drawn);
   };
 
-  const showAsset = (next: AssetRef) => {
-    setHighlightId(null);
-    setShipId(null);
-    live.current.highlight = null;
-    live.current.frameRequest += 1;
-    setShipsOpen(false);
-    setCorpId(null);
-    setAsset(next);
+  const showAsset = (nextAsset: AssetRef) => {
+    present(openPanel("asset"));
+    setAsset(nextAsset);
     let body;
     try {
-      body = getBody(next.bodyId);
+      body = getBody(nextAsset.bodyId);
     } catch {
       return;
     }
-    const nextFocus: Focus = body.kind === "moon" ? { level: "moon", id: next.bodyId } : body.kind === "star" ? { level: "system" } : { level: "planet", id: next.bodyId };
+    const nextFocus: Focus = body.kind === "moon" ? { level: "moon", id: nextAsset.bodyId } : body.kind === "star" ? { level: "system" } : { level: "planet", id: nextAsset.bodyId };
     live.current.focus = nextFocus;
-    live.current.callout = { bodyId: next.bodyId, name: next.name };
+    live.current.callout = { bodyId: nextAsset.bodyId, name: nextAsset.name };
+    live.current.frameRequest += 1;
     setFocus(nextFocus);
-    setSelected(next.bodyId);
+    setSelected(nextAsset.bodyId);
+  };
+
+  const focusBody = (id: string) => {
+    setHighlightId(null);
+    live.current.highlight = null;
+    live.current.frameRequest += 1;
+    if (id === "sun") {
+      live.current.focus = { level: "system" };
+      setFocus({ level: "system" });
+      setSelected("sun");
+      return;
+    }
+    let body;
+    try {
+      body = getBody(id);
+    } catch {
+      return;
+    }
+    const nextFocus: Focus = body.kind === "moon" ? { level: "moon", id } : body.kind === "star" ? { level: "system" } : { level: "planet", id };
+    live.current.focus = nextFocus;
+    setFocus(nextFocus);
+    setSelected(id);
   };
 
   const corpColors = Object.fromEntries((snapshot?.leaderboard ?? []).map((row) => [row.id, row.color]));
 
   const planetId = focus.level === "planet" ? focus.id : focus.level === "moon" ? parentOf(focus.id) : null;
-  const corp = snapshot?.leaderboard.find((row) => row.id === corpId) ?? null;
+  const corp = snapshot?.leaderboard.find((row) => row.id === panels.corpId) ?? null;
   const bodyFacilities = snapshot?.facilities.filter((row) => row.bodyId === selected) ?? [];
   const bodyShips = snapshot?.ships.filter((row) => row.state === "orbiting" && row.bodyId === selected) ?? [];
   const bodyWarehouses = snapshot?.warehouses.filter((row) => row.bodyId === selected) ?? [];
@@ -659,11 +663,7 @@ export function App() {
               type="button"
               className="textbtn"
               data-action="open-command"
-              onClick={() => {
-                setCorpId(null);
-                setShipsOpen(false);
-                setCommandOpen(true);
-              }}
+              onClick={() => present(openPanel("command"))}
             >
               Command
             </button>
@@ -680,21 +680,16 @@ export function App() {
           </span>
         ) : null}
         <div className="speeds">
-          <button
-            type="button"
-            className={shipsOpen ? "on" : ""}
-            onClick={() => {
-              setShipsOpen((open) => {
-                const next = !open;
-                if (next) {
-                  setCorpId(null);
-                  setCommandOpen(false);
-                  setAsset(null);
-                }
-                return next;
-              });
-            }}
-          >
+          <button type="button" className={panels.corporations ? "on" : ""} data-panel-toggle="corporations" onClick={() => present(toggleTopPanel(panels, "corporations"))}>
+            Corporations
+          </button>
+          <button type="button" className={panels.markets ? "on" : ""} data-panel-toggle="markets" onClick={() => present(toggleTopPanel(panels, "markets"))}>
+            Markets
+          </button>
+          <button type="button" className={panels.system ? "on" : ""} data-panel-toggle="system" onClick={() => present(toggleTopPanel(panels, "system"))}>
+            Solar System
+          </button>
+          <button type="button" className={panels.ships ? "on" : ""} data-panel-toggle="ships" onClick={() => present(toggleTopPanel(panels, "ships"))}>
             Ships
           </button>
           <button className={snapshot?.clock.paused ? "on" : ""} onClick={() => void setPaused(!snapshot?.clock.paused)}>
@@ -718,7 +713,7 @@ export function App() {
               live.current.highlight = null;
               live.current.frameRequest += 1;
               setHighlightId(null);
-              setShipId(null);
+              setPanels((current) => (current.shipId ? { ...current, shipId: null } : current));
               setFocus({ level: "system" });
               setSelected("sun");
             }}
@@ -735,7 +730,7 @@ export function App() {
                   live.current.highlight = null;
                   live.current.frameRequest += 1;
                   setHighlightId(null);
-                  setShipId(null);
+                  setPanels((current) => (current.shipId ? { ...current, shipId: null } : current));
                   setFocus({ level: "planet", id: planetId });
                   setSelected(planetId);
                 }}
@@ -764,14 +759,9 @@ export function App() {
               <button
                 key={row.id}
                 type="button"
-                className={["rowbtn", row.id === corpId ? "on" : "", control?.id === row.id ? "you" : ""].filter(Boolean).join(" ")}
+                className={["rowbtn", row.id === panels.corpId ? "on" : "", control?.id === row.id ? "you" : ""].filter(Boolean).join(" ")}
                 data-corp-id={row.id}
-                onClick={() => {
-                  setShipsOpen(false);
-                  setCommandOpen(false);
-                  setAsset(null);
-                  setCorpId((current) => (current === row.id ? null : row.id));
-                }}
+                onClick={() => present(toggleCorp(panels, row.id))}
               >
                 <span className="corpname">
                   <span className="swatch" data-corp-color={row.color ?? ""} style={{ background: displayColor(row.color) }} />
@@ -838,7 +828,7 @@ export function App() {
             </p>
           ))}
         </aside>
-        {asset && (
+        {panels.asset && asset && (
           <AssetPanel
             asset={asset}
             revision={tradeEpoch}
@@ -846,38 +836,34 @@ export function App() {
             getToken={() => controlToken.current}
             onRejected={() => forgetControl(TOKEN_REJECTED)}
             onChanged={afterTrade}
-            onClose={() => setAsset(null)}
+            onClose={() => present(closedPanels())}
           />
         )}
-        {shipId && (
+        {panels.shipId && (
           <ShipCard
-            shipId={shipId}
+            shipId={panels.shipId}
             controlId={control?.id ?? null}
             sites={ownedBriefing?.sites ?? []}
             getToken={() => controlToken.current}
-            onClose={() => setShipId(null)}
-            onOpenOwner={(ownerId) => {
-              setShipsOpen(false);
-              setAsset(null);
-              setCorpId(ownerId);
-            }}
+            onClose={() => present(closedPanels())}
+            onOpenOwner={(ownerId) => present(openPanel("corp", ownerId))}
             onRejected={() => forgetControl(TOKEN_REJECTED)}
             onChanged={afterTrade}
           />
         )}
       </div>
-      {shipsOpen && (
+      {panels.ships && (
         <ShipsPanel
           ships={shipRows}
           colors={corpColors}
           loading={shipsLoading}
           error={shipsError}
           highlightId={highlightId}
-          onClose={() => setShipsOpen(false)}
+          onClose={() => present(closedPanels())}
           onSelect={showShip}
         />
       )}
-      {corp && !shipsOpen && (
+      {corp && panels.corpId && (
         <CorpPanel
           corp={corp}
           detail={corpDetail}
@@ -888,13 +874,10 @@ export function App() {
           controlling={control?.id === corp.id}
           otherControlName={control && control.id !== corp.id ? control.name : null}
           controlError={controlError?.corpId === corp.id ? controlError.message : null}
-          onClose={() => setCorpId(null)}
+          onClose={() => present(closedPanels())}
           onConnect={() => void openConnect(corp.id, corp.name)}
           onTakeControl={() => void takeControl(corp.id, corp.color)}
-          onOpenCommand={() => {
-            setCorpId(null);
-            setCommandOpen(true);
-          }}
+          onOpenCommand={() => present(openPanel("command"))}
           onRelease={() => forgetControl(null)}
           onSelectShip={(ship: CorpShip) => showShip(ship)}
           onSelectAsset={showAsset}
@@ -914,7 +897,7 @@ export function App() {
           }
         />
       )}
-      {commandOpen && control && (
+      {panels.command && control && (
         <CommandCenter
           key={control.id}
           corpId={control.id}
@@ -926,7 +909,7 @@ export function App() {
           feeRate={readFeeRate(market?.fee)}
           simTime={snapshot?.clock.simTime ?? null}
           getToken={() => controlToken.current}
-          onClose={() => setCommandOpen(false)}
+          onClose={() => present(closedPanels())}
           onRelease={() => forgetControl(null)}
           onRejected={() => forgetControl(TOKEN_REJECTED)}
           onChanged={afterTrade}
@@ -938,6 +921,26 @@ export function App() {
             });
           }}
           onSelectShip={(ship) => showShip(ship)}
+        />
+      )}
+      {panels.corporations && (
+        <CorporationsOverview
+          rows={snapshot?.leaderboard ?? []}
+          now={now}
+          esc={modal == null}
+          onClose={() => present(closedPanels())}
+          onOpen={(id) => present(openPanel("corp", id))}
+        />
+      )}
+      {panels.markets && <MarketsOverview esc={modal == null} onClose={() => present(closedPanels())} />}
+      {panels.system && (
+        <SystemOverview
+          esc={modal == null}
+          onClose={() => present(closedPanels())}
+          onFocus={(id) => {
+            focusBody(id);
+            present(closedPanels());
+          }}
         />
       )}
       {modal?.kind === "create" && (
