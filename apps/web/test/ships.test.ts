@@ -48,7 +48,8 @@ test("propellant load names the tank, and any other commodity names the hold", (
   assert.equal(fuel.commodity, "propellant");
   assert.equal(fuel.quantity, "10 t");
   assert.match(fuel.source, /unreserved propellant at Earth/);
-  assert.match(fuel.source, /warehouses and rented bays/);
+  assert.match(fuel.source, /warehouses, rented bays, and the hold on Directorate Runner/);
+  assert.match(fuel.source, /Not from another ship's tank/);
   assert.match(fuel.source, /does not take a container id/);
   assert.match(fuel.destination, /propellant tank on Directorate Runner/);
   assert.match(fuel.destination, /does not go into the cargo hold/);
@@ -62,8 +63,9 @@ test("propellant load names the tank, and any other commodity names the hold", (
 test("unload names the tank or the hold as the source and site storage as the destination", () => {
   const fuel = cargoRoute({ direction: "unload", commodity: "propellant", tons: 4, shipName: "Directorate Runner", placeLabel: "Earth" });
   assert.match(fuel.source, /propellant tank on Directorate Runner/);
-  assert.match(fuel.source, /not taken from the cargo hold/);
-  assert.match(fuel.destination, /warehouses and rented bays at Earth/);
+  assert.match(fuel.source, /then any propellant in its cargo hold/);
+  assert.match(fuel.destination, /another parked ship's tank at Earth/);
+  assert.match(fuel.destination, /Not a dry hold/);
   assert.match(fuel.destination, /does not take a container id/);
 
   const ore = cargoRoute({ direction: "unload", commodity: "metal_ore", tons: 2, shipName: "Directorate Runner", placeLabel: "Earth" });
@@ -112,12 +114,14 @@ test("a quote without a selected burn is refused", () => {
   assert.equal(parseFlightQuote({ fromBodyId: "earth", toBodyId: "moon", selected: { kind: "min_delta_v" }, options: [] }), null);
 });
 
-test("unload offers the tank for propellant and skips propellant sitting in the hold", () => {
+test("unload offers propellant in the tank and the hold together", () => {
   const choices = unloadChoices({ tankTons: 80, cargo: { propellant: 5, water_ice: 2, metal_ore: 0 } });
   assert.deepEqual(choices, [
-    { commodity: "propellant", place: "tank", aboard: 80 },
+    { commodity: "propellant", place: "tank_and_hold", aboard: 85 },
     { commodity: "water_ice", place: "hold", aboard: 2 },
   ]);
+  const holdOnly = unloadChoices({ tankTons: 0, cargo: { propellant: 5 } });
+  assert.deepEqual(holdOnly, [{ commodity: "propellant", place: "hold", aboard: 5 }]);
   assert.equal(shipActionMode({ status: "orbiting", flight: null }), "docked");
   assert.equal(shipActionMode({ status: "orbiting", flight: { toBodyId: "moon" } }), "departing");
   assert.equal(shipActionMode({ status: "departing", flight: null }), "departing");

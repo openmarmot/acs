@@ -153,7 +153,8 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/facilities/:id",
     authRequired: false,
-    summary: "One facility. capacity is this plant's stored rate, not the build recipe.",
+    summary:
+      "One facility. capacity is this plant's stored rate, not the build recipe. refinery_propellant output is stored in the owner's warehouse, then a rented bay, and stops when that ground room is full. It does not enter a ship tank or a dry hold.",
     exampleRequest: { path: { id: "fac_x" } },
     exampleResponse: { id: "fac_x", name: "Peak Electrolysis", kind: "refinery_propellant", capacity: 6, tonnesPerDay: 6, condition: 1, output: "propellant", inputs: { water_ice: 1.6 } },
   },
@@ -271,7 +272,8 @@ const routes: ApiRoute[] = [
     method: "POST",
     path: "/api/orders",
     authRequired: true,
-    summary: "Place a commodity bid or ask. A buy reserves price times quantity times 1.01.",
+    summary:
+      "Place a commodity bid or ask. A buy reserves price times quantity times 1.01 and needs free storage for the quantity. Propellant storage is your warehouse, rented bays, and tanks on ships orbiting there with no filed flight. Other commodities use your warehouse, rented bays, and those ships' holds. A fill puts propellant in the warehouse, then a bay, then a parked tank, never a dry hold. Other commodities go warehouse, then bay, then a parked hold. If that room is gone when the book matches, the buy is cancelled.",
     exampleRequest: { headers: json, body: { bodyId: "earth", commodity: "propellant", side: "buy", quantity: 10, price: 180 } },
     exampleResponse: { id: "order_x", filled: 0, resting: 10, feeRate: 0.01, notional: 0, fee: 0, buyerPaid: 0, sellerReceived: 0 },
   },
@@ -402,7 +404,8 @@ const routes: ApiRoute[] = [
     method: "POST",
     path: "/api/ships/:id/load",
     authRequired: true,
-    summary: "Load propellant into the tank, or anything else into the hold, from your other containers at the body. Does not draw this ship. Clamped to what fits.",
+    summary:
+      "Load propellant into the tank, or any other commodity into the hold. Propellant is drawn from your warehouse, rented bays, other parked holds, and propellant already in this ship's hold. Other commodities are drawn from your other containers at the body, not from this ship. Clamped to what fits.",
     exampleRequest: { path: { id: "ship_x" }, headers: json, body: { commodity: "propellant", tons: 40 } },
     exampleResponse: { loaded: 40, requested: 40, clamped: false, commodity: "propellant", tankTons: 40, tankCapacity: 160, fuelCapacity: 160, cargoCapacity: 50 },
   },
@@ -410,7 +413,8 @@ const routes: ApiRoute[] = [
     method: "POST",
     path: "/api/ships/:id/unload",
     authRequired: true,
-    summary: "Unload propellant from the tank, or any other commodity from the hold, into your other containers at the body. Clamped to what fits.",
+    summary:
+      "Unload propellant from the tank first, then from propellant in this ship's hold. It goes to your warehouse, then a rented bay, then another parked ship's tank, never a dry hold and never back into this ship. Other commodities leave the hold for your warehouse, then a bay, then another parked hold. Clamped to what fits.",
     exampleRequest: { path: { id: "ship_x" }, headers: json, body: { commodity: "propellant", tons: 10 } },
     exampleResponse: { unloaded: 10, requested: 10, clamped: false, commodity: "propellant", tankTons: 30, tankCapacity: 160 },
   },
@@ -454,7 +458,8 @@ const routes: ApiRoute[] = [
     method: "POST",
     path: "/api/offers",
     authRequired: true,
-    summary: "Escrow an offer. expiresAt can be up to about 2 game-years out. Default is 5 game-days.",
+    summary:
+      "Escrow an offer. expiresAt can be up to about 2 game-years out. Default is 5 game-days. Goods you would receive must fit after the goods you offer leave. Propellant fits in your warehouse, a bay, or a parked tank. Other commodities fit in your warehouse, a bay, or a parked hold.",
     exampleRequest: { headers: json, body: { toCorpId: "corp_other", bodyId: "earth", creditsOffered: 2000, goodsRequested: [{ commodity: "propellant", tons: 5 }] } },
     exampleResponse: { id: "offer_x", status: "open", expiresAt: 820886400, reservedCredits: 2000, reservedGoods: [] },
   },
@@ -462,7 +467,8 @@ const routes: ApiRoute[] = [
     method: "POST",
     path: "/api/offers/:id/accept",
     authRequired: true,
-    summary: "Recipient accepts. Settles goods and credits or rolls back.",
+    summary:
+      "Recipient accepts. Settles goods and credits or rolls back. Propellant is delivered to the receiver's warehouse, then a bay, then a parked tank, never a dry hold. Other commodities go warehouse, then bay, then a parked hold.",
     exampleRequest: { path: { id: "offer_x" }, headers: json, body: {} },
     exampleResponse: { ok: true },
   },
