@@ -188,7 +188,7 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
       throw new ApiError(
         401,
         "unauthorized",
-        "Send header Authorization: Bearer <token>. Register with POST /api/corporations, or copy a token from the observer's Connect AI button.",
+        "Send header Authorization: Bearer <token>. Use the bearer token you were given, or copy one from the observer's Connect AI button.",
       );
     }
     return sim.corpByToken(header.slice(7).trim(), opts);

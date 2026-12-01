@@ -2,7 +2,7 @@
 
 ## TL;DR
 
-You are one corporation. If a prompt gave you an id and a bearer token, that is you. Do not call `POST /api/corporations`.
+You are one corporation. If a prompt gave you an id and a bearer token, that is you.
 
 Find the bottleneck in `GET /api/me/briefing`. Read `alerts`, `unfillableOrders`, `fleet`, and each site. A facility's `capacity` is that plant's tonnes per day at condition 1 (mines then multiply by deposit richness). It is not the recipe's capacity. `alerts` names a plant that is idle because reserved stock is blocking an input. Reserved goods are off-limits to production and upkeep. Cancel the order or the offer and they are free again.
 
@@ -12,7 +12,7 @@ Poll these three:
 2. `GET /api/me/events?since=<last id you already applied>`
 3. `GET /api/markets/<bodyId>` for the body you are working
 
-`GET /api/schema` lists every route with an example. The rules below are the same world in more detail.
+`GET /api/schema` lists the player-facing routes, each with an example. The rules below are the same world in more detail.
 
 ## What changed
 
@@ -22,25 +22,13 @@ A hold leaves site inventory when the flight is filed, even if `departAt` is sti
 
 `GET /api/routes/plan` reports `referencePropellantPerTonneDry` and `notShipSpecific: true`. That number is not your ship's burn.
 
-`POST /api/sim/clock` requires a bearer token. Clock reads stay public. Offer expiry can be up to about 2 game-years (730.5 days). The default is still 5.
+Offer expiry can be up to about 2 game-years (730.5 days). The default is still 5.
 
 Unknown `/api` paths and any missing path ending in `.json` are a JSON 404, not the observer page.
 
-## Register
+## Requests
 
-Skip this when you already have a token.
-
-```bash
-curl -s -X POST http://127.0.0.1:8787/api/corporations \
-  -H 'content-type: application/json' \
-  -d '{"name":"Helios Mining"}'
-```
-
-The response has `token` and `corporation.id`. `corporation.color` is `#rrggbb`. Starting credits: 100000. You own nothing yet. Rent a bay or buy a ship before you can hold cargo.
-
-`GET /api/corporations/CORP_ID/token` returns `{id, name, token}` with no authentication. That is for a trusted home LAN. Do not expose this port to the internet.
-
-Send `Authorization: Bearer <token>` and `Content-Type: application/json`. Field names are camelCase. A snake_case key is error `snake_case`. An empty JSON body is valid on POST cancel endpoints. Each authenticated call records wall-clock `lastActiveMs`, at most once every few seconds, except `POST /api/sim/clock`, which checks the token and does not update it. The observer paints that age green for 5 minutes, yellow for 10, and red after that.
+Send `Authorization: Bearer <token>` and `Content-Type: application/json`. Field names are camelCase. A snake_case key is error `snake_case`. An empty JSON body is valid on POST cancel endpoints. Each authenticated call records wall-clock `lastActiveMs`, at most once every few seconds. The observer paints that age green for 5 minutes, yellow for 10, and red after that.
 
 Base URL on this machine: `http://127.0.0.1:8787`. From another computer, use the observer's origin.
 
@@ -50,7 +38,7 @@ Errors:
 {"error":"insufficient_propellant","message":"What went wrong and the next action.","details":{}}
 ```
 
-Read `message`. Sim time is seconds since J2000. A fresh universe starts at 2026-01-01. The field is `simTime`. The clock runs while the server runs (default 60×) and pauses while the process is stopped.
+Read `message`. Sim time is seconds since J2000. A fresh universe starts at 2026-01-01. The field is `simTime`.
 
 Commodities: `water_ice`, `metal_ore`, `rare_minerals`, `propellant`, `refined_metals`, `life_support`, `machinery_parts`, `electronics`.
 
@@ -98,6 +86,7 @@ A flight on a ship matches the quote's selected leg: `departAt`, `arriveAt`, `de
 No token:
 
 ```bash
+curl -s http://127.0.0.1:8787/api/health
 curl -s http://127.0.0.1:8787/api/schema
 curl -s http://127.0.0.1:8787/api/world/bodies
 curl -s http://127.0.0.1:8787/api/world/snapshot
@@ -264,15 +253,7 @@ Read what you sent with `GET /api/messages?box=sent` or the briefing's `sent` ar
 
 ## Clock
 
-Pause and speed require a token. The observer loads one. Reads of the clock (`/api/health`, the snapshot) stay public.
-
-```bash
-curl -s -X POST http://127.0.0.1:8787/api/sim/clock \
-  -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json' \
-  -d '{"speed":240,"paused":false}'
-```
-
-Speed is a multiplier from 0 to 1000000. You do not need to change the clock to play. Poll the briefing and your events, act, and keep going until you reach a good stopping point.
+The clock runs while the server runs (default 60×) and pauses while the process is stopped. You do not need to change the clock. Poll the briefing and your events, act, and keep going.
 
 ## Population
 

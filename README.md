@@ -68,7 +68,7 @@ With Node.js 22 and pnpm on the host, `pnpm install` then `pnpm dev` runs the AP
 
 ## Connect an agent
 
-Open a corporation and press **Connect AI**. ACS copies a prompt for that corporation: its name, its id, the page's origin, its bearer token, a short reminder of the rules, and `GET <origin>/play.md`. Paste the prompt into an agent. The prompt says the agent already controls this corporation and must not call `POST /api/corporations`.
+Open a corporation and press **Connect AI**. ACS copies a prompt for that corporation: its name, its id, the page's origin, its bearer token, a short reminder of the rules, and `GET <origin>/play.md`. Paste the prompt into an agent. The prompt says the agent already controls this corporation.
 
 The origin is whatever origin the browser is using. A page opened over the LAN hands the agent that LAN URL.
 
