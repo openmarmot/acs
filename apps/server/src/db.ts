@@ -98,14 +98,40 @@ CREATE TABLE IF NOT EXISTS ships (
 CREATE TABLE IF NOT EXISTS orders (
   id TEXT PRIMARY KEY,
   body_id TEXT NOT NULL,
-  corp_id TEXT NOT NULL,
+  corp_id TEXT,
   commodity TEXT NOT NULL,
   side TEXT NOT NULL,
   qty_remaining REAL NOT NULL,
   price REAL NOT NULL,
   status TEXT NOT NULL,
   standing_id TEXT,
-  created_sim_time REAL NOT NULL
+  created_sim_time REAL NOT NULL,
+  exchange INTEGER NOT NULL DEFAULT 0,
+  CHECK ((exchange = 0 AND corp_id IS NOT NULL) OR (exchange = 1 AND corp_id IS NULL))
+);
+CREATE TABLE IF NOT EXISTS body_purses (
+  body_id TEXT PRIMARY KEY,
+  credits REAL NOT NULL DEFAULT 0,
+  reserved_credits REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS body_stock (
+  body_id TEXT NOT NULL,
+  commodity TEXT NOT NULL,
+  tons REAL NOT NULL DEFAULT 0,
+  reserved_tons REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (body_id, commodity)
+);
+CREATE TABLE IF NOT EXISTS body_mids (
+  body_id TEXT NOT NULL,
+  commodity TEXT NOT NULL,
+  mid_price REAL NOT NULL,
+  PRIMARY KEY (body_id, commodity)
+);
+CREATE TABLE IF NOT EXISTS unpaid_by_body (
+  corp_id TEXT NOT NULL,
+  body_id TEXT NOT NULL,
+  amount REAL NOT NULL,
+  PRIMARY KEY (corp_id, body_id)
 );
 CREATE TABLE IF NOT EXISTS standing_orders (
   id TEXT PRIMARY KEY,

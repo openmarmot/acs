@@ -292,6 +292,8 @@ th { color: var(--dim); font-weight: 500; }
 .stock-head { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
 .inline-actions { display: inline-flex; gap: 4px; flex: none; }
 .inline-actions .textbtn { padding: 1px 8px; font-size: 12px; }
+.market-book td { padding: 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.market-book tr:last-child td { border-bottom: 0; }
 .market-sub {
   margin: 10px 0 4px;
   font-size: 11px;

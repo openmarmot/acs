@@ -13,6 +13,106 @@ export type Commodity = (typeof COMMODITIES)[number];
 
 export const FEE = 0.01;
 export const STARTING_CREDITS = 100_000;
+
+/** Credits per tonne the local exchange uses as the starting mid on every body. */
+export const REFERENCE_PRICES: Record<Commodity, number> = {
+  water_ice: 80,
+  metal_ore: 60,
+  rare_minerals: 200,
+  propellant: 170,
+  refined_metals: 200,
+  life_support: 300,
+  machinery_parts: 450,
+  electronics: 700,
+};
+
+/** Display name for market-maker orders. Not a corporation. */
+export const LOCAL_EXCHANGE_NAME = "Local Exchange";
+/** Bid is this fraction of the local mid. Ask is 1 + this fraction. */
+export const EXCHANGE_SPREAD = 0.1;
+export const EXCHANGE_BID_FACTOR = 1 - EXCHANGE_SPREAD;
+export const EXCHANGE_ASK_FACTOR = 1 + EXCHANGE_SPREAD;
+/** targetMid stays inside this multiple of the reference price. */
+export const EXCHANGE_CLAMP_MIN = 0.25;
+export const EXCHANGE_CLAMP_MAX = 4;
+/** Fraction of the gap between mid and targetMid closed once per sim day. */
+export const EXCHANGE_DAILY_DRIFT = 0.15;
+/** targetStock never falls below this, so a small site cap does not collapse the target. */
+export const EXCHANGE_TARGET_FLOOR = 5;
+/** Tonnes of target stock at site cap 10. Other caps scale by siteCap / 10. */
+export const EXCHANGE_BASE_TARGET: Record<Commodity, number> = {
+  water_ice: 100,
+  metal_ore: 100,
+  propellant: 100,
+  refined_metals: 50,
+  life_support: 50,
+  machinery_parts: 50,
+  rare_minerals: 20,
+  electronics: 20,
+};
+
+/** Opening exchange stock. Every other body starts at 0. */
+export const OPENING_EXCHANGE_STOCK: Record<string, Partial<Record<Commodity, number>>> = {
+  earth: {
+    water_ice: 40,
+    metal_ore: 50,
+    rare_minerals: 10,
+    propellant: 40,
+    refined_metals: 40,
+    life_support: 30,
+    machinery_parts: 25,
+    electronics: 10,
+  },
+  moon: {
+    water_ice: 50,
+    metal_ore: 30,
+    rare_minerals: 15,
+    propellant: 40,
+    refined_metals: 25,
+    life_support: 20,
+    machinery_parts: 15,
+    electronics: 0,
+  },
+  mars: {
+    water_ice: 50,
+    metal_ore: 40,
+    rare_minerals: 0,
+    propellant: 40,
+    refined_metals: 25,
+    life_support: 25,
+    machinery_parts: 15,
+    electronics: 0,
+  },
+};
+
+export function exchangeBodyIds(): string[] {
+  return Object.keys(SITE_CAPS)
+    .filter((id) => (SITE_CAPS[id]?.sites ?? 0) > 0)
+    .sort();
+}
+
+export function exchangeTargetStock(siteCap: number, commodity: Commodity): number {
+  return Math.max(EXCHANGE_TARGET_FLOOR, EXCHANGE_BASE_TARGET[commodity] * (siteCap / 10));
+}
+
+/** Smooth scarcity curve. localStock below 1 is treated as 1 so an empty body does not divide by zero. */
+export function exchangeTargetMid(reference: number, targetStock: number, localStock: number): number {
+  const ratio = Math.sqrt(targetStock / Math.max(localStock, 1));
+  const clamped = Math.min(EXCHANGE_CLAMP_MAX, Math.max(EXCHANGE_CLAMP_MIN, ratio));
+  return clamped * reference;
+}
+
+export function exchangeBidPrice(mid: number): number {
+  return mid * EXCHANGE_BID_FACTOR;
+}
+
+export function exchangeAskPrice(mid: number): number {
+  return mid * EXCHANGE_ASK_FACTOR;
+}
+
+export function driftExchangeMid(mid: number, target: number): number {
+  return mid + EXCHANGE_DAILY_DRIFT * (target - mid);
+}
 export const GRACE_S = 5 * 86400;
 export const DEFAULT_SPEED = 60;
 /** Open offers expire this many sim-seconds after they are sent, unless the sender sets expiresAt. */
@@ -291,6 +391,19 @@ export function worldRules(): Record<string, unknown> {
     exchangeFee: FEE,
     exchangeFeeNote:
       "On a commodity trade the buyer pays the notional plus this fraction of the notional. The fee is destroyed. The resting order sets the price. Buying a listed ship, facility, warehouse, or empty site uses the same fraction on the ask price, paid by the buyer on top of the price. The fee is destroyed. It is not a site fee.",
+    referencePrices: { ...REFERENCE_PRICES },
+    localExchange: {
+      name: LOCAL_EXCHANGE_NAME,
+      spread: EXCHANGE_SPREAD,
+      bidFactor: EXCHANGE_BID_FACTOR,
+      askFactor: EXCHANGE_ASK_FACTOR,
+      clampMin: EXCHANGE_CLAMP_MIN,
+      clampMax: EXCHANGE_CLAMP_MAX,
+      dailyDrift: EXCHANGE_DAILY_DRIFT,
+      targetFloorTons: EXCHANGE_TARGET_FLOOR,
+      baseTargetTonsAtSiteCap10: { ...EXCHANGE_BASE_TARGET },
+      note: "Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Once per sim day, after site fees, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10). localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Site fees paid on a body, and later repayments of unpaid fees from sites on that body, enter that purse. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed.",
+    },
     population: {
       lifeSupportTonnesPerPersonPerDay: LIFE_PER_PERSON_DAY,
       electronicsTonnesPerPersonPerDay: ELEC_PER_PERSON_DAY,
@@ -324,7 +437,7 @@ export function worldRules(): Record<string, unknown> {
         metalMines: caps.metal,
         rareMines: caps.rare,
       })),
-      note: "An owned facility plot pays baseCreditsPerDay, plus addOnCreditsPerDay for the plant standing on it. An empty plot, and a facility job that has not finished, pay the base only. The fee does not scale with condition. It accrues with the sim tick the same way rent does, against the credit balance, and can drive credits below 0. unpaidFees is the part of those fees the collector has not received. Actions that cost credits are refused when credits are at or below 0, and when the balance after the cost would be below 0. Incoming credits pay unpaidFees first. Warehouses and ships do not use plots. A body missing from caps has site cap 0. Null mine caps mean that deposit is not on the body. Occupied plots are owned sites. Unclaimed capacity is not owned and pays nothing. POST /api/construction of a facility without siteId claims a new plot. siteId builds on an empty plot that corporation already owns. Scrap removes the plant and keeps the plot and any mine right. assetType site lists an empty plot.",
+      note: "An owned facility plot pays baseCreditsPerDay, plus addOnCreditsPerDay for the plant standing on it. An empty plot, and a facility job that has not finished, pay the base only. The fee does not scale with condition. It accrues with the sim tick the same way rent does, against the credit balance, and can drive credits below 0. unpaidFees is the part of those fees the local exchange has not received. The credits that were paid enter the purse of the body the site stands on. A later payment of unpaidFees returns to those same body purses. The exchange is not a corporation. Actions that cost credits are refused when credits are at or below 0, and when the balance after the cost would be below 0. Incoming credits pay unpaidFees first. Warehouses and ships do not use plots. A body missing from caps has site cap 0. Null mine caps mean that deposit is not on the body. Occupied plots are owned sites. Unclaimed capacity is not owned and pays nothing. POST /api/construction of a facility without siteId claims a new plot. siteId builds on an empty plot that corporation already owns. Scrap removes the plant and keeps the plot and any mine right. assetType site lists an empty plot.",
     },
   };
 }

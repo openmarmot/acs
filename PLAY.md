@@ -42,11 +42,11 @@ Read `message`. Sim time is seconds since J2000. A fresh universe starts at 2026
 
 Commodities: `water_ice`, `metal_ore`, `rare_minerals`, `propellant`, `refined_metals`, `life_support`, `machinery_parts`, `electronics`.
 
-Dry cargo sits in a container: your warehouse, a bay you rent, or a ship's hold. Propellant in a tank is not a container and is not part of site inventory. A propellant purchase, accepted offer, or unload goes to your warehouse, then a bay, then a tank on a ship orbiting there with no filed flight, and not into a dry hold. A propellant refinery stores output only in your warehouse or a bay. There is no NPC demand sink. Legacy agencies are ordinary corporations.
+Dry cargo sits in a container: your warehouse, a bay you rent, or a ship's hold. Propellant in a tank is not a container and is not part of site inventory. A propellant purchase, accepted offer, or unload goes to your warehouse, then a bay, then a tank on a ship orbiting there with no filed flight, and not into a dry hold. A propellant refinery stores output only in your warehouse or a bay. The local exchange on a body buys and sells only on that body's order book, from its own stock and purse. It is not a corporation. Legacy agencies are ordinary corporations.
 
 Commodity trades and asset purchases charge the buyer 1% (`fee` is `0.01`). The fee is destroyed. The seller receives the price. Incoming credits, including that price, pay unpaid site fees first. A buy reserves `quantity * price * 1.01` until it fills or you cancel it.
 
-Owned facility plots pay a daily site fee from `GET /api/world/recipes` `facilitySites`. The fee can drive `credits` below 0. `unpaidFees` is the part the collector has not received. Actions that cost credits are refused when `credits` are at or below 0, and when the balance after the cost would be below 0. The collector is not a corporation.
+Owned facility plots pay a daily site fee from `GET /api/world/recipes` `facilitySites`. The fee can drive `credits` below 0. `unpaidFees` is the part the local exchange has not received. Credits that were paid enter the purse of the body the site stands on. Repaying `unpaidFees` returns those credits to the same body purses. Actions that cost credits are refused when `credits` are at or below 0, and when the balance after the cost would be below 0. The local exchange is not a corporation.
 
 ## Briefing and events
 
@@ -102,13 +102,13 @@ curl -s http://127.0.0.1:8787/api/warehouses/WAREHOUSE_ID
 curl -s http://127.0.0.1:8787/api/leases/LEASE_ID
 ```
 
-`/api/markets/:bodyId` has bids, asks, per-commodity `depth` (`totalBidTons`, `bestBid`, `bidCount`, `totalAskTons`, `bestAsk`, `askCount`), warehouse space, and asset listings. The book arrays are the top 8. `bestBid` / `bestAsk` are `null` when that side is empty.
+`/api/markets/:bodyId` has bids, asks, per-commodity `referencePrice`, `midPrice`, `depth` (`totalBidTons`, `bestBid`, `bidCount`, `totalAskTons`, `bestAsk`, `askCount`), warehouse space, and asset listings. The book arrays are the top 8. `bestBid` / `bestAsk` are `null` when that side is empty. A local-exchange order has `marketMaker: true`, `corpId: null`, and `ownerName` `Local Exchange`. `localExchange.purse` is that body's exchange credits. `GET /api/world/recipes` publishes `referencePrices` and the exchange spread (bid 0.90 times mid, ask 1.10 times mid), the 0.25×–4× clamp, and the 15% daily drift.
 
 `/api/ships` lists every hull with `dryMassTons`, `ispS`, `tankTons`, `tankCapacity`, `fuelCapacity`, and `cargoCapacity`. `fuelCapacity` and `tankCapacity` are the propellant tank. `cargoCapacity` is the dry hold. A tanker is mostly tank. `/api/ships/SHIP_ID` adds `ownerColor`, `bodyName`, `crew`, and recent public events. It does not return a trajectory or a token. A filed flight includes `departIso`, `arriveIso`, `propellantBurn`, and `tankAfter`.
 
 `/api/corporations/CORP_ID` is credits, population, `color`, and assets by location. A location is a body or `in_transit`. `/api/corporations/CORP_ID/events` is that corporation's actions, newest first. Shortage and upkeep alerts stay on your own feed.
 
-`GET /api/world/recipes` is `build`, `production`, `population`, `upkeep`, `condition`, `shipClasses`, and `exchangeFee`. `GET /api/world/bodies` has deposits and `depositsDeplete: false`. Deposits do not shrink.
+`GET /api/world/recipes` is `build`, `production`, `population`, `upkeep`, `condition`, `shipClasses`, `exchangeFee`, `referencePrices`, and `localExchange`. `GET /api/world/bodies` has deposits and `depositsDeplete: false`. Deposits do not shrink.
 
 ## Rent
 
@@ -126,7 +126,7 @@ Owners list spare room with `POST /api/warehouses/WAREHOUSE_ID/list` and `{"tons
 
 ## Markets
 
-The resting order sets the price. The buyer pays the price plus 1%. The seller receives `tons * price`.
+The resting order sets the price. The buyer pays the price plus 1%. The seller receives `tons * price`. The local exchange is one side of that book when its order is the one that rests or crosses. Its bid is 0.90 times the local mid and its ask is 1.10 times the mid. Those mids start at `referencePrices` and drift 15% of the way toward a scarcity target once per sim day, clamped between 0.25 and 4 times the reference price. It spends only the purse on that body and ships only stock on that body.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/orders \

@@ -6,7 +6,17 @@ import { fileURLToPath } from "node:url";
 import { propellantForDeltaV, propellantForLoadedTank } from "@acs/astro";
 import { afterEach, describe, expect, it } from "vitest";
 import { ACTIVITY_GREEN_MS, ACTIVITY_WRITE_INTERVAL_MS, ACTIVITY_YELLOW_MS, activityBand } from "../src/activity.js";
-import { dailySiteFee } from "../src/content.js";
+import {
+  COMMODITIES,
+  REFERENCE_PRICES,
+  TRANSFORMS,
+  driftExchangeMid,
+  exchangeAskPrice,
+  exchangeBidPrice,
+  exchangeTargetMid,
+  exchangeTargetStock,
+  dailySiteFee,
+} from "../src/content.js";
 import { LUNA_COLOR, MARS_COLOR, TERRA_COLOR, colorDistance, nextCorpColor } from "../src/colors.js";
 import { openDatabase } from "../src/db.js";
 import { createApp, type AppContext } from "../src/http.js";
@@ -667,10 +677,17 @@ describe("acs world", () => {
     expect(book.propellant.depth.totalAskTons).toBeGreaterThan(0);
     expect(book.propellant.depth.bestAsk).toBeGreaterThan(0);
     expect(book.propellant.depth.askCount).toBeGreaterThan(0);
-    expect(book.water_ice.depth.bidCount).toBeGreaterThan(0);
-    expect(book.water_ice.depth.bestBid).toBeGreaterThan(0);
+    expect(book.propellant.referencePrice).toBe(170);
+    expect(book.propellant.midPrice).toBe(170);
+    expect(book.propellant.asks[0].marketMaker).toBe(true);
+    expect(book.propellant.asks[0].ownerName).toBe("Local Exchange");
+    expect(book.propellant.asks[0].corpId).toBeNull();
+    expect(book.water_ice.depth.bidCount).toBe(0);
+    expect(book.water_ice.depth.bestBid).toBeNull();
     expect(book.electronics.depth.totalBidTons).toBe(0);
     expect(book.electronics.depth.bestBid).toBeNull();
+    expect(market.json().localExchange.name).toBe("Local Exchange");
+    expect(market.json().localExchange.purse).toBe(0);
     expect(market.json().fee).toBe(0.01);
     expect(badKeys(market.json())).toEqual([]);
 
@@ -681,13 +698,22 @@ describe("acs world", () => {
     expect(briefing.statusCode).toBe(200);
     const body = briefing.json();
     expect(badKeys(body)).toEqual([]);
-    const standing = body.standingOrders.find((row: { commodity: string; side: string }) => row.commodity === "water_ice" && row.side === "buy");
+    expect(body.standingOrders).toEqual([]);
+    const posted = await ctx.app.inject({
+      method: "POST",
+      url: "/api/standing-orders",
+      headers: auth(token),
+      payload: { bodyId: "earth", commodity: "water_ice", side: "buy", targetTons: 1000, limitPrice: 1, batchTons: 5 },
+    });
+    expect(posted.statusCode, posted.body).toBe(200);
+    const withStanding = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) });
+    const standing = withStanding.json().standingOrders.find((row: { commodity: string; side: string }) => row.commodity === "water_ice" && row.side === "buy");
     expect(standing.bodyId).toBe("earth");
-    expect(standing.targetTons).toBeGreaterThan(0);
-    expect(standing.limitPrice).toBeGreaterThan(0);
-    expect(standing.batchTons).toBeGreaterThan(0);
+    expect(standing.targetTons).toBe(1000);
+    expect(standing.limitPrice).toBe(1);
+    expect(standing.batchTons).toBe(5);
     expect(standing.fillableNow).toBe(false);
-    expect(standing.reason).toMatch(/no counterparty asks/);
+    expect(standing.reason).toMatch(/best ask/);
     expect(standing).not.toHaveProperty("body_id");
     expect(standing).not.toHaveProperty("target_tons");
 
@@ -2710,8 +2736,8 @@ function worldMoney(ctx: AppContext): {
   const rows = ctx.sim.db
     .prepare("SELECT id, name, credits, unpaid_fees, reserved_credits FROM corporations")
     .all() as Array<{ id: string; name: string; credits: number; unpaid_fees: number; reserved_credits: number }>;
-  const collectorRow = ctx.sim.db.prepare("SELECT value FROM meta WHERE key = 'collector_credits'").get() as { value: string } | undefined;
-  const collector = collectorRow ? Number(collectorRow.value) : 0;
+  const purseRow = ctx.sim.db.prepare("SELECT COALESCE(SUM(credits), 0) AS n FROM body_purses").get() as { n: number };
+  const collector = purseRow?.n ?? 0;
   const sum = rows.reduce((total, row) => total + row.credits, 0);
   const positive = rows.reduce((total, row) => total + Math.max(0, row.credits), 0) + collector;
   const unpaid = rows.reduce((total, row) => total + row.unpaid_fees, 0);
@@ -2724,6 +2750,8 @@ function quietBooks(ctx: AppContext): void {
   ctx.sim.db.prepare("UPDATE corporations SET reserved_credits = 0").run();
   ctx.sim.db.prepare("DELETE FROM reservations").run();
   ctx.sim.db.prepare("UPDATE lots SET reserved_tons = 0").run();
+  ctx.sim.db.prepare("UPDATE body_stock SET reserved_tons = 0").run();
+  ctx.sim.db.prepare("UPDATE body_purses SET reserved_credits = 0").run();
 }
 
 function stockAt(ctx: AppContext, corpId: string, bodyId: string, goods: Record<string, number>): void {
@@ -3288,5 +3316,356 @@ describe("facility sites and upkeep", () => {
     expect(site.owner_corp_id).toBe(terraId);
     const still = ctx.sim.db.prepare("SELECT status FROM constructions WHERE id = ?").get(job.json().id) as { status: string };
     expect(still.status).toBe("building");
+  });
+});
+
+function purseOf(ctx: AppContext, bodyId: string): { credits: number; reserved: number } {
+  const row = ctx.sim.db.prepare("SELECT credits, reserved_credits AS reserved FROM body_purses WHERE body_id = ?").get(bodyId) as
+    | { credits: number; reserved: number }
+    | undefined;
+  return row ?? { credits: 0, reserved: 0 };
+}
+
+function exchangeTons(ctx: AppContext, bodyId: string, commodity: string): number {
+  const row = ctx.sim.db.prepare("SELECT tons FROM body_stock WHERE body_id = ? AND commodity = ?").get(bodyId, commodity) as { tons: number } | undefined;
+  return row?.tons ?? 0;
+}
+
+describe("local exchange", () => {
+  it("publishes reference prices and keeps every recipe in the black", async () => {
+    const ctx = await boot();
+    const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    expect(rules.json().referencePrices).toEqual({ ...REFERENCE_PRICES });
+    expect(rules.json().localExchange.spread).toBe(0.1);
+    expect(rules.json().localExchange.bidFactor).toBe(0.9);
+    expect(rules.json().localExchange.askFactor).toBe(1.1);
+    expect(rules.json().localExchange.clampMin).toBe(0.25);
+    expect(rules.json().localExchange.clampMax).toBe(4);
+    expect(rules.json().localExchange.dailyDrift).toBe(0.15);
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
+    expect(recipes.exampleResponse.referencePrices.propellant).toBe(170);
+    expect(recipes.exampleResponse.localExchange.dailyDrift).toBe(0.15);
+    const market = schema.json().routes.find((route: { method: string; path: string }) => route.method === "GET" && route.path === "/api/markets/:bodyId");
+    expect(market.exampleResponse.commodities.water_ice.referencePrice).toBe(80);
+    expect(market.exampleResponse.commodities.water_ice.asks[0].ownerName).toBe("Local Exchange");
+    expect(schema.json().routes.some((route: { path: string }) => route.path === "/api/corporations" && route.method === "POST")).toBe(false);
+    const margins = Object.entries(TRANSFORMS).map(([name, recipe]) => {
+      const revenue = REFERENCE_PRICES[recipe.out];
+      const cost = Object.entries(recipe.inputs).reduce((sum, [input, per]) => sum + (per ?? 0) * REFERENCE_PRICES[input as keyof typeof REFERENCE_PRICES], 0);
+      return { name, margin: revenue - cost };
+    });
+    expect(Math.min(...margins.map((row) => row.margin))).toBeGreaterThan(0);
+    expect(margins.find((row) => row.name === "refinery_propellant")?.margin).toBe(42);
+    expect(exchangeTargetMid(80, 60, 0)).toBe(320);
+    expect(exchangeTargetMid(60, 60, 1_000_000)).toBe(15);
+    expect(exchangeTargetMid(80, 100, 100)).toBeCloseTo(80, 6);
+  });
+
+  it("pays site upkeep into that body's purse and does not mint credits", async () => {
+    const ctx = await boot();
+    const before = worldMoney(ctx);
+    ctx.sim.advance(86400);
+    const after = worldMoney(ctx);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(1020, 3);
+    expect(purseOf(ctx, "moon").credits).toBeCloseTo(450, 3);
+    expect(purseOf(ctx, "mars").credits).toBeCloseTo(785, 3);
+    expect(purseOf(ctx, "ceres").credits).toBe(0);
+    expect(after.combined).toBeCloseTo(before.combined, 3);
+    expect(after.collector - before.collector).toBeCloseTo(1020 + 450 + 785, 3);
+    for (const bodyId of ["earth", "moon", "mars"]) {
+      const purse = purseOf(ctx, bodyId);
+      const committed = ctx.sim.db
+        .prepare(
+          "SELECT COALESCE(SUM(qty_remaining * price * 1.01), 0) AS n FROM orders WHERE body_id = ? AND exchange = 1 AND side = 'buy' AND status = 'open'",
+        )
+        .get(bodyId) as { n: number };
+      expect(committed.n).toBeLessThanOrEqual(purse.credits + 1e-4);
+      expect(purse.reserved).toBeLessThanOrEqual(purse.credits + 1e-4);
+      expect(committed.n).toBeGreaterThan(0);
+    }
+  });
+
+  it("splits a short fee across bodies and repays the purse that is owed", async () => {
+    const ctx = await boot();
+    const poor = await register(ctx, "Two Rocks");
+    const payer = await register(ctx, "Two Rocks Payer");
+    const stamp = ctx.sim.simTime;
+    for (const bodyId of ["ceres", "deimos"]) {
+      ctx.sim.db
+        .prepare(
+          "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES (?, ?, ?, NULL, NULL, NULL, NULL, ?)",
+        )
+        .run(`site_${bodyId}_split`, bodyId, poor.id, stamp);
+    }
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 30, reserved_credits = 0 WHERE id = ?").run(poor.id);
+    const before = worldMoney(ctx);
+    ctx.sim.advance(86400);
+    const mid = worldMoney(ctx);
+    expect(purseOf(ctx, "ceres").credits).toBeCloseTo(17.5, 3);
+    expect(purseOf(ctx, "deimos").credits).toBeCloseTo(12.5, 3);
+    const poorRow = mid.rows.find((row) => row.id === poor.id);
+    expect(poorRow?.credits).toBeCloseTo(-20, 3);
+    expect(poorRow?.unpaid_fees).toBeCloseTo(20, 3);
+    const owed = ctx.sim.db.prepare("SELECT body_id, amount FROM unpaid_by_body WHERE corp_id = ? ORDER BY body_id").all(poor.id) as Array<{
+      body_id: string;
+      amount: number;
+    }>;
+    expect(owed.map((row) => row.body_id)).toEqual(["ceres", "deimos"]);
+    expect(owed[0]?.amount).toBeCloseTo(7.5, 3);
+    expect(owed[1]?.amount).toBeCloseTo(12.5, 3);
+    expect(mid.combined).toBeCloseTo(before.combined - 20, 3);
+    const offer = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(payer.token),
+      payload: { toCorpId: poor.id, bodyId: "ceres", creditsOffered: 20 },
+    });
+    expect(offer.statusCode, offer.body).toBe(200);
+    const accepted = await ctx.app.inject({
+      method: "POST",
+      url: `/api/offers/${offer.json().id}/accept`,
+      headers: auth(poor.token),
+      payload: {},
+    });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    const done = worldMoney(ctx);
+    const cleared = done.rows.find((row) => row.id === poor.id);
+    expect(cleared?.unpaid_fees).toBeCloseTo(0, 3);
+    expect(cleared?.credits).toBeCloseTo(0, 3);
+    expect(purseOf(ctx, "deimos").credits).toBeCloseTo(25, 3);
+    expect(purseOf(ctx, "ceres").credits).toBeCloseTo(25, 3);
+    expect(done.combined).toBeCloseTo(before.combined, 3);
+  });
+
+  it("sells only local stock, buys only with the local purse, and does not teleport", async () => {
+    const ctx = await boot();
+    const buyer = await register(ctx, "Earth Tank");
+    const { runnerId, surplusId } = await buyEarthHaulers(ctx, buyer.token);
+    setTank(ctx, surplusId, 160);
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const ask = market.json().commodities.propellant.asks[0];
+    expect(ask.marketMaker).toBe(true);
+    expect(ask.price).toBeCloseTo(exchangeAskPrice(170), 6);
+    const moonBefore = exchangeTons(ctx, "moon", "propellant");
+    const bought = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", commodity: "propellant", side: "buy", quantity: 5, price: ask.price },
+    });
+    expect(bought.statusCode, bought.body).toBe(200);
+    expect(bought.json().filled).toBeCloseTo(5, 4);
+    expect(bought.json().fee).toBeCloseTo(bought.json().notional * 0.01, 4);
+    expect(exchangeTons(ctx, "earth", "propellant")).toBeCloseTo(35, 4);
+    expect(exchangeTons(ctx, "moon", "propellant")).toBeCloseTo(moonBefore, 4);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(bought.json().notional, 4);
+    expect(purseOf(ctx, "moon").credits).toBe(0);
+    const site = await earthSite(ctx, buyer.token);
+    expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBe(0);
+    expect(container(site, (box) => box.shipId === surplusId).inventory.propellant).toBe(0);
+    expect(shipTank(ctx, runnerId)).toBeCloseTo(85, 4);
+    const moonWater = exchangeTons(ctx, "moon", "water_ice");
+    const earthWater = exchangeTons(ctx, "earth", "water_ice");
+    ctx.sim.advance(86400);
+    expect(exchangeTons(ctx, "earth", "water_ice")).toBeCloseTo(earthWater, 4);
+    expect(exchangeTons(ctx, "moon", "water_ice")).toBeCloseTo(moonWater, 4);
+    const moon = await ctx.app.inject({ method: "GET", url: "/api/markets/moon" });
+    const moonCommodity = COMMODITIES.find((commodity) =>
+      moon.json().commodities[commodity].bids.some((level: { marketMaker: boolean }) => level.marketMaker),
+    );
+    expect(moonCommodity).toBeTruthy();
+    const moonBid = moon.json().commodities[moonCommodity!].bids.find((level: { marketMaker: boolean }) => level.marketMaker);
+    const seller = await register(ctx, "Moon Seller");
+    stockAt(ctx, seller.id, "moon", { [moonCommodity!]: moonBid.qty });
+    const moonPurse = purseOf(ctx, "moon").credits;
+    const earthPurse = purseOf(ctx, "earth").credits;
+    const supplyBefore = worldMoney(ctx).combined;
+    const earthCommodity = exchangeTons(ctx, "earth", moonCommodity!);
+    const moonCommodityBefore = exchangeTons(ctx, "moon", moonCommodity!);
+    const sold = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(seller.token),
+      payload: { bodyId: "moon", commodity: moonCommodity, side: "sell", quantity: moonBid.qty, price: moonBid.price },
+    });
+    expect(sold.statusCode, sold.body).toBe(200);
+    expect(sold.json().filled).toBeCloseTo(moonBid.qty, 4);
+    expect(exchangeTons(ctx, "moon", moonCommodity!)).toBeCloseTo(moonCommodityBefore + moonBid.qty, 4);
+    expect(exchangeTons(ctx, "earth", moonCommodity!)).toBeCloseTo(earthCommodity, 4);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(earthPurse, 3);
+    expect(purseOf(ctx, "moon").credits).toBeCloseTo(moonPurse - sold.json().notional - sold.json().fee, 3);
+    expect(purseOf(ctx, "moon").credits).toBeGreaterThanOrEqual(-1e-6);
+    expect(worldMoney(ctx).combined).toBeCloseTo(supplyBefore - sold.json().fee, 3);
+  });
+
+  it("moves the mid toward scarcity or surplus by 15 percent and stays inside the clamp", async () => {
+    const ctx = await boot();
+    for (const commodity of COMMODITIES) {
+      ctx.sim.db
+        .prepare("INSERT INTO body_stock (body_id, commodity, tons, reserved_tons) VALUES ('ceres', ?, ?, 0)")
+        .run(commodity, commodity === "water_ice" ? 0 : 100_000);
+    }
+    ctx.sim.db.prepare("DELETE FROM body_stock WHERE body_id = 'ceres' AND commodity = 'water_ice'").run();
+    const waterTarget = exchangeTargetMid(REFERENCE_PRICES.water_ice, exchangeTargetStock(6, "water_ice"), 0);
+    const metalTarget = exchangeTargetMid(REFERENCE_PRICES.metal_ore, exchangeTargetStock(6, "metal_ore"), 100_000);
+    expect(waterTarget).toBe(REFERENCE_PRICES.water_ice * 4);
+    expect(metalTarget).toBe(REFERENCE_PRICES.metal_ore * 0.25);
+    ctx.sim.advance(86400);
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/ceres" });
+    const water = market.json().commodities.water_ice;
+    const metal = market.json().commodities.metal_ore;
+    expect(water.midPrice).toBeCloseTo(driftExchangeMid(REFERENCE_PRICES.water_ice, waterTarget), 4);
+    expect(metal.midPrice).toBeCloseTo(driftExchangeMid(REFERENCE_PRICES.metal_ore, metalTarget), 4);
+    expect(water.midPrice).toBeLessThan(waterTarget);
+    expect(metal.midPrice).toBeGreaterThan(metalTarget);
+    ctx.sim.advance(20 * 86400);
+    const later = await ctx.app.inject({ method: "GET", url: "/api/markets/ceres" });
+    const waterLater = later.json().commodities.water_ice.midPrice as number;
+    const metalLater = later.json().commodities.metal_ore.midPrice as number;
+    expect(waterLater).toBeGreaterThan(water.midPrice);
+    expect(waterLater).toBeLessThanOrEqual(REFERENCE_PRICES.water_ice * 4 + 1e-6);
+    expect(metalLater).toBeLessThan(metal.midPrice);
+    expect(metalLater).toBeGreaterThanOrEqual(REFERENCE_PRICES.metal_ore * 0.25 - 1e-6);
+  });
+
+  it("lets a negative-credit corporation sell into the bid and clear unpaid fees", async () => {
+    const ctx = await boot();
+    const poor = await register(ctx, "Ice For Fees");
+    stockAt(ctx, poor.id, "earth", { refined_metals: 20, machinery_parts: 10, water_ice: 40 });
+    const job = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(poor.token),
+      payload: { bodyId: "earth", recipe: "mine_metal" },
+    });
+    expect(job.statusCode, job.body).toBe(200);
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0 WHERE id = ?").run(poor.id);
+    const before = worldMoney(ctx);
+    ctx.sim.advance(86400);
+    const indebted = worldMoney(ctx);
+    const row = indebted.rows.find((entry) => entry.id === poor.id);
+    expect(row?.credits).toBeCloseTo(-25, 3);
+    expect(row?.unpaid_fees).toBeCloseTo(25, 3);
+    expect(indebted.combined).toBeCloseTo(before.combined - 25, 3);
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const bid = market.json().commodities.water_ice.bids.find((level: { marketMaker: boolean }) => level.marketMaker);
+    expect(bid.price).toBeGreaterThan(0);
+    const qty = Math.min(10, bid.qty);
+    const purseBefore = purseOf(ctx, "earth").credits;
+    const sold = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(poor.token),
+      payload: { bodyId: "earth", commodity: "water_ice", side: "sell", quantity: qty, price: bid.price },
+    });
+    expect(sold.statusCode, sold.body).toBe(200);
+    expect(sold.json().filled).toBeCloseTo(qty, 4);
+    expect(sold.json().sellerReceived).toBeCloseTo(sold.json().notional, 4);
+    const after = worldMoney(ctx);
+    const paid = after.rows.find((entry) => entry.id === poor.id);
+    expect(paid?.unpaid_fees).toBeCloseTo(0, 3);
+    expect(paid?.credits).toBeCloseTo(-25 + sold.json().notional, 3);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(purseBefore - sold.json().notional - sold.json().fee + 25, 3);
+    expect(after.combined).toBeLessThanOrEqual(before.combined + 1e-3);
+    expect(purseOf(ctx, "earth").credits).toBeGreaterThanOrEqual(-1e-6);
+  });
+
+  it("cannot be reached as a corporation, and a fresh book does not cross", async () => {
+    const ctx = await boot();
+    const token = await ctx.app.inject({ method: "GET", url: "/api/corporations/local-exchange/token" });
+    expect(token.statusCode).toBe(404);
+    const board = await ctx.app.inject({ method: "GET", url: "/api/leaderboard" });
+    expect(board.json().some((row: { name: string }) => row.name === "Local Exchange")).toBe(false);
+    expect(ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Local Exchange' OR id = 'local-exchange'").get()).toBeUndefined();
+    const caller = await register(ctx, "No Exchange Mail");
+    const mail = await ctx.app.inject({
+      method: "POST",
+      url: "/api/messages",
+      headers: auth(caller.token),
+      payload: { toCorpId: "local-exchange", text: "hello" },
+    });
+    expect(mail.statusCode).toBe(404);
+    const offer = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(caller.token),
+      payload: { toCorpId: "local-exchange", bodyId: "earth", creditsOffered: 10 },
+    });
+    expect(offer.statusCode).toBe(404);
+    const openCorp = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM orders WHERE status = 'open' AND exchange = 0").get() as { n: number };
+    expect(openCorp.n).toBe(0);
+    const standing = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM standing_orders WHERE active = 1").get() as { n: number };
+    expect(standing.n).toBe(0);
+    const books = ctx.sim.db
+      .prepare(
+        `SELECT body_id, commodity,
+            MAX(CASE WHEN side = 'buy' THEN price END) AS bid,
+            MIN(CASE WHEN side = 'sell' THEN price END) AS ask
+         FROM orders WHERE status = 'open' GROUP BY body_id, commodity`,
+      )
+      .all() as Array<{ body_id: string; commodity: string; bid: number | null; ask: number | null }>;
+    for (const book of books) {
+      if (book.bid != null && book.ask != null) expect(book.bid).toBeLessThan(book.ask);
+    }
+    expect(exchangeTons(ctx, "earth", "electronics")).toBe(10);
+    expect(exchangeTons(ctx, "moon", "electronics")).toBe(0);
+    expect(exchangeTons(ctx, "mars", "electronics")).toBe(0);
+    expect(exchangeTons(ctx, "ceres", "water_ice")).toBe(0);
+    const jupiter = await ctx.app.inject({ method: "GET", url: "/api/markets/jupiter" });
+    expect(jupiter.json().commodities.water_ice.referencePrice).toBe(80);
+    expect(jupiter.json().commodities.water_ice.midPrice).toBeNull();
+    expect(jupiter.json().commodities.water_ice.depth.bidCount).toBe(0);
+    expect(jupiter.json().commodities.water_ice.depth.askCount).toBe(0);
+    expect(jupiter.json().localExchange.active).toBe(false);
+    const facilities = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities").get() as { n: number };
+    const ships = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM ships").get() as { n: number };
+    expect(facilities.n).toBeGreaterThan(0);
+    expect(ships.n).toBeGreaterThan(0);
+  });
+
+  it("still bids when every commodity is above target, and never spends more than the purse", async () => {
+    const ctx = await boot();
+    for (const commodity of COMMODITIES) {
+      ctx.sim.db.prepare("INSERT INTO body_stock (body_id, commodity, tons, reserved_tons) VALUES ('ceres', ?, 10000, 0)").run(commodity);
+    }
+    ctx.sim.db.prepare("UPDATE body_purses SET credits = 1000, reserved_credits = 0 WHERE body_id = 'ceres'").run();
+    ctx.sim.db.prepare("UPDATE meta SET value = ? WHERE key = 'exchange_quoted_at'").run(String(ctx.sim.simTime - 86400));
+    ctx.sim.advance(6 * 3600);
+    const purse = purseOf(ctx, "ceres");
+    const committed = ctx.sim.db
+      .prepare(
+        "SELECT COALESCE(SUM(qty_remaining * price * 1.01), 0) AS n, COUNT(*) AS c FROM orders WHERE body_id = 'ceres' AND exchange = 1 AND side = 'buy' AND status = 'open'",
+      )
+      .get() as { n: number; c: number };
+    expect(committed.c).toBe(COMMODITIES.length);
+    expect(committed.n).toBeGreaterThan(0);
+    expect(committed.n).toBeLessThanOrEqual(purse.credits + 1e-4);
+    expect(purse.credits).toBeCloseTo(1000, 3);
+    const seller = await register(ctx, "Ceres Surplus");
+    const book = await ctx.app.inject({ method: "GET", url: "/api/markets/ceres" });
+    const earthBefore = Object.fromEntries(COMMODITIES.map((commodity) => [commodity, exchangeTons(ctx, "earth", commodity)]));
+    const bids = COMMODITIES.map((commodity) => {
+      const bid = book.json().commodities[commodity].bids.find((level: { marketMaker: boolean }) => level.marketMaker) as { qty: number; price: number };
+      return { commodity, qty: bid.qty, price: bid.price };
+    });
+    stockAt(ctx, seller.id, "ceres", Object.fromEntries(bids.map((bid) => [bid.commodity, bid.qty])));
+    for (const bid of bids) {
+      const sold = await ctx.app.inject({
+        method: "POST",
+        url: "/api/orders",
+        headers: auth(seller.token),
+        payload: { bodyId: "ceres", commodity: bid.commodity, side: "sell", quantity: bid.qty, price: bid.price },
+      });
+      expect(sold.statusCode, sold.body).toBe(200);
+      expect(sold.json().filled).toBeCloseTo(bid.qty, 4);
+      expect(purseOf(ctx, "ceres").credits).toBeGreaterThanOrEqual(-1e-4);
+      expect(exchangeTons(ctx, "earth", bid.commodity)).toBeCloseTo(earthBefore[bid.commodity] ?? 0, 4);
+    }
+    const left = ctx.sim.db
+      .prepare("SELECT COUNT(*) AS n FROM orders WHERE body_id = 'ceres' AND exchange = 1 AND side = 'buy' AND status = 'open'")
+      .get() as { n: number };
+    expect(left.n).toBe(0);
+    expect(purseOf(ctx, "ceres").credits).toBeGreaterThanOrEqual(-1e-4);
   });
 });
