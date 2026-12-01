@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { BODIES, simTimeToIso } from "@acs/astro";
 import type { AssetRef } from "./asset";
 import { bodyLabel, formatGoods, formatTons, formatWhen } from "./format";
@@ -36,11 +36,16 @@ import {
   parseSpaceListing,
   placeSpaceBid,
   publicMessage,
+  parsePostedPrice,
   recipeCostLine,
   scrapFacility,
   seizeLease,
   seizeLeaseNote,
+  setShipyardPrices,
+  shipBuildCharge,
+  shipCostLine,
   startConstruction,
+  yardOptionLabel,
   takeLease,
   unlistOwnedAsset,
   type AssetListing,
@@ -50,6 +55,7 @@ import {
   type LandlordLeaseView,
   type RecipeView,
   type SaleAssetType,
+  type ShipPrices,
   type SiteView,
   type SpaceAskView,
   type SpaceStationFacts,
@@ -339,7 +345,63 @@ function UnlistAssetTicket(props: Auth & { assetType: "facility" | "warehouse" |
   );
 }
 
-export function ConstructForm(props: Auth & { sites: readonly SiteView[]; plots?: readonly FacilityPlotView[]; yards: readonly YardOnBody[]; fixedBodyId?: string; initialBodyId?: string; onDone: (note: string) => void; onDismiss?: () => void }) {
+function ShipyardPricesTicket(props: Auth & { yard: YardOnBody; onDone: (note: string) => void; onDismiss: () => void }) {
+  const uid = useId();
+  const [hauler, setHauler] = useState(props.yard.prices.hauler == null ? "" : String(props.yard.prices.hauler));
+  const [tanker, setTanker] = useState(props.yard.prices.tanker == null ? "" : String(props.yard.prices.tanker));
+  const [tug, setTug] = useState(props.yard.prices.tug == null ? "" : String(props.yard.prices.tug));
+  const { pending, error, setError, run } = useAuth(props);
+  const fields = [
+    ["hauler", hauler, setHauler],
+    ["tanker", tanker, setTanker],
+    ["tug", tug, setTug],
+  ] as const;
+  return (
+    <form
+      className="ticket"
+      data-ticket="shipyard-prices"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const next: ShipPrices = { hauler: null, tanker: null, tug: null };
+        for (const [key, raw] of fields) {
+          const parsed = parsePostedPrice(raw, key);
+          if (!parsed.ok) {
+            setError(parsed.error);
+            return;
+          }
+          next[key] = parsed.value;
+        }
+        void run(async (token) => {
+          const result = await setShipyardPrices(token, props.yard.id, next);
+          const text = (["hauler", "tanker", "tug"] as const)
+            .map((key) => (result.prices[key] == null ? `${key} closed` : `${key} ${formatCredits(result.prices[key] ?? 0)} cr`))
+            .join(", ");
+          props.onDone(`${props.yard.name}: ${text}.`);
+        });
+      }}
+    >
+      <h3>Customer prices</h3>
+      <p className="muted">A number opens that class at that price. Leave a class blank to close it. Your own builds still pay the fixed cost.</p>
+      {fields.map(([key, value, setValue]) => (
+        <label key={key} htmlFor={`${uid}-${key}`}>
+          {key}
+          <input id={`${uid}-${key}`} value={value} inputMode="decimal" autoComplete="off" disabled={pending} onChange={(event) => setValue(event.target.value)} />
+        </label>
+      ))}
+      <TicketError error={error} />
+      <div className="ticket-actions">
+        <button type="button" className="textbtn" onClick={props.onDismiss} disabled={pending}>
+          Back
+        </button>
+        <button type="submit" className="textbtn primary" data-action="confirm-shipyard-prices" disabled={pending}>
+          {pending ? "Sending…" : "Post prices"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function ConstructForm(props: Auth & { corpId: string | null; sites: readonly SiteView[]; plots?: readonly FacilityPlotView[]; yards: readonly YardOnBody[]; fixedBodyId?: string; initialBodyId?: string; onDone: (note: string) => void; onDismiss?: () => void }) {
   const uid = useId();
   const bodies = buildBodies(props.fixedBodyId);
   const preferred = props.fixedBodyId ?? props.initialBodyId ?? "";
@@ -347,6 +409,7 @@ export function ConstructForm(props: Auth & { sites: readonly SiteView[]; plots?
   const [recipeId, setRecipeId] = useState("");
   const [name, setName] = useState("");
   const [siteId, setSiteId] = useState("");
+  const [yardId, setYardId] = useState("");
   const [recipes, setRecipes] = useState<RecipeView[] | null>(null);
   const [deposits, setDeposits] = useState<Record<string, Record<string, number>> | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -374,11 +437,30 @@ export function ConstructForm(props: Auth & { sites: readonly SiteView[]; plots?
     };
   }, []);
 
+  const yardsRef = useRef(props.yards);
+  const corpRef = useRef(props.corpId);
+  yardsRef.current = props.yards;
+  corpRef.current = props.corpId;
+  useEffect(() => {
+    const recipeNow = recipes?.find((row) => row.id === recipeId);
+    if (!recipeNow?.requiresShipyard) {
+      setYardId("");
+      return;
+    }
+    const here = yardsRef.current.filter((yard) => yard.bodyId === bodyId && yard.active);
+    const own = here.find((yard) => yard.ownerId === corpRef.current && !yard.busy);
+    const open = here.find((yard) => !yard.busy && shipBuildCharge(recipeNow, yard, corpRef.current) != null);
+    setYardId((own ?? open ?? here[0])?.id ?? "");
+  }, [bodyId, recipeId, recipes]);
+
   const recipe = recipes?.find((row) => row.id === recipeId) ?? null;
   const place = bodyLabel(bodyId);
+  const localYards = props.yards.filter((yard) => yard.bodyId === bodyId);
   const emptyPlots = (props.plots ?? []).filter((plot) => plot.bodyId === bodyId && plot.empty);
   const chosenPlot = emptyPlots.find((plot) => plot.id === siteId) ?? null;
+  const chosenYard = localYards.find((yard) => yard.id === yardId) ?? null;
   const lines = recipe ? materialLines(recipe, siteAt(props.sites, bodyId), place) : [];
+  const charge = recipe?.requiresShipyard && chosenYard ? shipBuildCharge(recipe, chosenYard, props.corpId) : null;
   const gate = recipe
     ? constructionGate({
         recipe,
@@ -409,6 +491,23 @@ export function ConstructForm(props: Auth & { sites: readonly SiteView[]; plots?
           setPhase("edit");
           return;
         }
+        if (recipe.requiresShipyard) {
+          if (!chosenYard) {
+            setError("Choose a shipyard.");
+            setPhase("edit");
+            return;
+          }
+          if (!chosenYard.active || chosenYard.busy) {
+            setError(`${chosenYard.name} is ${chosenYard.active ? "busy" : "inactive"}.`);
+            setPhase("edit");
+            return;
+          }
+          if (shipBuildCharge(recipe, chosenYard, props.corpId) == null) {
+            setError(`${chosenYard.name} has not posted a ${recipe.id} price.`);
+            setPhase("edit");
+            return;
+          }
+        }
         if (phase !== "review") {
           setError(null);
           setPhase("review");
@@ -417,8 +516,9 @@ export function ConstructForm(props: Auth & { sites: readonly SiteView[]; plots?
         const chosen = recipe.id;
         const where = bodyId;
         const called = name;
+        const pickedYard = chosenYard?.id;
         void run(async (token) => {
-          const result = await startConstruction(token, where, chosen, called, recipe.kind === "facility" ? siteId : undefined);
+          const result = await startConstruction(token, where, chosen, called, recipe.kind === "facility" ? siteId : undefined, recipe.requiresShipyard ? pickedYard : undefined);
           props.onDone(constructResultNote(result, formatWhen(simTimeToIso(result.completesAt))));
           setPhase("edit");
           setName("");
@@ -453,6 +553,19 @@ export function ConstructForm(props: Auth & { sites: readonly SiteView[]; plots?
               ))}
             </select>
           </label>
+          {recipe?.requiresShipyard && (
+            <label htmlFor={`${uid}-yard`}>
+              Shipyard
+              <select id={`${uid}-yard`} value={localYards.some((yard) => yard.id === yardId) ? yardId : ""} disabled={pending} onChange={(event) => setYardId(event.target.value)}>
+                <option value="">Choose a shipyard</option>
+                {localYards.map((yard) => (
+                  <option key={yard.id} value={yard.id} disabled={!yard.active}>
+                    {yardOptionLabel(yard, recipe.id)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {recipe?.kind === "facility" && (
             <label htmlFor={`${uid}-site`}>
               Site
@@ -475,7 +588,7 @@ export function ConstructForm(props: Auth & { sites: readonly SiteView[]; plots?
       )}
       {recipe && (
         <>
-          <p className="muted">{recipeCostLine(recipe)}</p>
+          <p className="muted">{recipe.requiresShipyard ? shipCostLine(recipe, chosenYard, props.corpId) : recipeCostLine(recipe)}</p>
           {lines.map((line) => (
             <p key={line} className="muted">
               {line}
@@ -488,6 +601,7 @@ export function ConstructForm(props: Auth & { sites: readonly SiteView[]; plots?
         <p>
           Start {recipe.id.replaceAll("_", " ")} at {place}
           {recipe.kind === "facility" ? (chosenPlot ? ` on site ${chosenPlot.id}` : " as a new site claim") : ""}
+          {recipe.requiresShipyard && chosenYard ? ` at ${chosenYard.name} for ${formatCredits(charge ?? recipe.credits)} cr` : ""}
           {name.trim() ? `, named ${name.trim()}` : ", with no name"}.
         </p>
       )}
@@ -994,7 +1108,14 @@ function ScrapTicket(props: Auth & { facilityId: string; name: string; onDone: (
   );
 }
 
-export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyView[]; onChanged: () => void }) {
+function yardPricesFact(yard: YardFact): string {
+  const prices = (["hauler", "tanker", "tug"] as const)
+    .map((key) => (yard.prices[key] == null ? `${key} closed` : `${key} ${formatCredits(yard.prices[key] ?? 0)} cr`))
+    .join(", ");
+  return `${yard.busy ? "busy" : "free"} · ${prices}`;
+}
+
+export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyView[]; yards: readonly YardOnBody[]; onChanged: () => void }) {
   const [open, setOpen] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const auth = { getToken: props.getToken, onRejected: props.onRejected };
@@ -1016,6 +1137,7 @@ export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyV
       {plots.length === 0 && <p className="muted">You do not own a facility site.</p>}
       {plots.map(({ site }) => {
         const label = site.facilityName ?? (site.empty ? "Empty site" : "Site");
+        const yard = site.facilityKind === "shipyard" ? props.yards.find((row) => row.id === site.facilityId) ?? null : null;
         return (
           <div key={site.id} className="asset" data-site-id={site.id}>
             <b>{label}</b>
@@ -1024,8 +1146,14 @@ export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyV
               · {site.id} · {bodyLabel(site.bodyId)} · {site.empty ? "empty" : (site.facilityKind ?? "plant").replaceAll("_", " ")}
               {site.mineRight ? ` · mine right ${site.mineRight}` : ""} · {formatCredits(site.dailyFee)} cr/day
               {site.askPrice != null ? ` · listed ${formatCredits(site.askPrice)} cr` : ""}
+              {yard ? ` · ${yardPricesFact(yard)}` : ""}
             </span>
             <div className="order-actions">
+              {yard && (
+                <button type="button" className="textbtn" data-action="open-shipyard-prices" data-facility-id={yard.id} onClick={() => setOpen(open === `prices:${site.id}` ? null : `prices:${site.id}`)}>
+                  Customer prices
+                </button>
+              )}
               {site.facilityId && (
                 <button type="button" className="textbtn" data-action="open-scrap" data-facility-id={site.facilityId} onClick={() => setOpen(open === `scrap:${site.id}` ? null : `scrap:${site.id}`)}>
                   Scrap
@@ -1042,6 +1170,7 @@ export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyV
                 </button>
               )}
             </div>
+            {open === `prices:${site.id}` && yard && <ShipyardPricesTicket {...auth} yard={yard} onDone={done} onDismiss={() => setOpen(null)} />}
             {open === `scrap:${site.id}` && site.facilityId && <ScrapTicket {...auth} facilityId={site.facilityId} name={label} onDone={done} onDismiss={() => setOpen(null)} />}
             {open === `list:${site.id}` && (
               <ListAssetTicket {...auth} assetType="site" assetId={site.id} name={label} askPrice={site.askPrice} storedTons={null} onDone={done} onDismiss={() => setOpen(null)} />
@@ -1056,7 +1185,7 @@ export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyV
   );
 }
 
-export function ConstructionDesk(props: Auth & { jobs: readonly ConstructionView[]; sites: readonly SiteView[]; plots?: readonly FacilityPlotView[]; yards: readonly YardOnBody[]; focusBodyId: string; onChanged: () => void }) {
+export function ConstructionDesk(props: Auth & { corpId: string; jobs: readonly ConstructionView[]; sites: readonly SiteView[]; plots?: readonly FacilityPlotView[]; yards: readonly YardOnBody[]; focusBodyId: string; onChanged: () => void }) {
   const [building, setBuilding] = useState(false);
   const [cancelId, setCancelId] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -1077,7 +1206,7 @@ export function ConstructionDesk(props: Auth & { jobs: readonly ConstructionView
         </button>
       </div>
       {note && <p className="ok">{note}</p>}
-      {building && <ConstructForm {...auth} sites={props.sites} plots={props.plots} yards={props.yards} initialBodyId={props.focusBodyId} onDone={done} onDismiss={() => setBuilding(false)} />}
+      {building && <ConstructForm {...auth} corpId={props.corpId} sites={props.sites} plots={props.plots} yards={props.yards} initialBodyId={props.focusBodyId} onDone={done} onDismiss={() => setBuilding(false)} />}
       {props.jobs.length === 0 && <p className="muted">Nothing under construction.</p>}
       {props.jobs.map((job) => (
         <div key={job.id} className="asset" data-job-id={job.id}>
@@ -1086,6 +1215,8 @@ export function ConstructionDesk(props: Auth & { jobs: readonly ConstructionView
             {" "}
             · {job.recipe.replaceAll("_", " ")}
             {job.bodyId ? ` · ${bodyLabel(job.bodyId)}` : ""}
+            {job.yardId ? ` · ${props.yards.find((yard) => yard.id === job.yardId)?.name ?? job.yardId}` : ""}
+            {job.creditsPaid != null ? ` · charged ${formatCredits(job.creditsPaid)} cr` : ""}
             {job.completesIso ? ` · completes ${formatWhen(job.completesIso)}` : ""}
           </span>
           <span className="id">{job.id}</span>
@@ -1271,6 +1402,7 @@ export function BodyHoldings(props: {
       {props.facilities.length === 0 && <p className="muted">No facilities here.</p>}
       {props.facilities.map((row) => {
         const own = live && row.ownerId === props.controlId;
+        const yard = row.kind === "shipyard" ? props.yards.find((item) => item.id === row.id) ?? null : null;
         return (
           <div key={row.id} className="asset">
             <button
@@ -1285,16 +1417,23 @@ export function BodyHoldings(props: {
                 {" "}
                 · {row.kind.replaceAll("_", " ")} · {row.ownerName}
                 {row.askPrice != null ? ` · listed ${formatCredits(row.askPrice)} cr` : ""}
+                {yard ? ` · ${yardPricesFact(yard)}` : ""}
                 {row.active ? "" : " · idle"}
               </span>
             </button>
             {own && (
               <div className="inline-actions">
+                {yard && (
+                  <button type="button" className="textbtn" data-action="open-shipyard-prices" data-facility-id={row.id} onClick={() => setOpen(open === `prices:${row.id}` ? null : `prices:${row.id}`)}>
+                    Customer prices
+                  </button>
+                )}
                 <button type="button" className="textbtn" data-action="open-scrap" data-facility-id={row.id} onClick={() => setOpen(open === `scrap:${row.id}` ? null : `scrap:${row.id}`)}>
                   Scrap
                 </button>
               </div>
             )}
+            {open === `prices:${row.id}` && yard && <ShipyardPricesTicket {...auth} yard={yard} onDone={done} onDismiss={() => setOpen(null)} />}
             {open === `scrap:${row.id}` && <ScrapTicket {...auth} facilityId={row.id} name={row.name} onDone={done} onDismiss={() => setOpen(null)} />}
           </div>
         );
@@ -1304,7 +1443,7 @@ export function BodyHoldings(props: {
           Start construction
         </button>
       )}
-      {open === "build" && <ConstructForm {...auth} sites={props.sites} plots={props.facilityBody?.sites} yards={props.yards} fixedBodyId={props.bodyId} onDone={done} onDismiss={() => setOpen(null)} />}
+      {open === "build" && <ConstructForm {...auth} corpId={props.controlId} sites={props.sites} plots={props.facilityBody?.sites} yards={props.yards} fixedBodyId={props.bodyId} onDone={done} onDismiss={() => setOpen(null)} />}
       <h2>For sale</h2>
       {listings.length === 0 && <p className="muted">Nothing listed.</p>}
       {listings.map((listing) => {

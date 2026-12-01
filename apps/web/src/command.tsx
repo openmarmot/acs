@@ -372,6 +372,7 @@ export function CommandCenter(props: {
                 <Section id="facility-sites" title="Facility sites">
                   <FacilitySitesDesk
                     bodies={briefing.facilitySites}
+                    yards={props.yards}
                     getToken={props.getToken}
                     onRejected={props.onRejected}
                     onChanged={props.onChanged}
@@ -379,6 +380,7 @@ export function CommandCenter(props: {
                 </Section>
                 <Section id="construction" title="Construction">
                   <ConstructionDesk
+                    corpId={props.corpId}
                     jobs={briefing.constructions}
                     sites={briefing.sites}
                     plots={briefing.facilitySites.flatMap((body) => body.sites)}

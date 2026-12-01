@@ -62,15 +62,24 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/world/snapshot",
     authRequired: false,
-    summary: "Clock, ships, facilities, warehouses, public events, leaderboard.",
+    summary: "Clock, ships, facilities, shipyards (posted prices and busy), warehouses, public events, leaderboard.",
     exampleRequest: null,
-    exampleResponse: { clock: { simTime: 820454400, speed: 60, paused: false, iso: "2026-01-01T00:00:00.000Z" }, ships: [], facilities: [], warehouses: [], events: [], leaderboard: [] },
+    exampleResponse: {
+      clock: { simTime: 820454400, speed: 60, paused: false, iso: "2026-01-01T00:00:00.000Z" },
+      ships: [],
+      facilities: [],
+      shipyards: [{ id: "fac_yard", name: "Kourou Yard", bodyId: "earth", ownerId: "corp_terra", ownerName: "Terra Directorate", active: true, busy: false, activeJobId: null, prices: { hauler: 25000, tanker: 35000, tug: 17500 } }],
+      warehouses: [],
+      events: [],
+      leaderboard: [],
+    },
   },
   {
     method: "GET",
     path: "/api/world/recipes",
     authRequired: false,
-    summary: "Build recipes, production, upkeep, ship classes, exchange fee, reference prices, local exchange spread, clamp, and daily drift, and facilitySites caps and fees.",
+    summary:
+      "Build recipes, production, upkeep, ship classes, exchange fee, reference prices, local exchange spread, clamp, and daily drift, facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
     exampleRequest: null,
     exampleResponse: {
       exchangeFee: 0.01,
@@ -104,7 +113,7 @@ const routes: ApiRoute[] = [
     path: "/api/markets/:bodyId",
     authRequired: false,
     summary:
-      "Order book, reference price, local mid price, warehouse space, asset listings, and facilitySites (cap, occupied, unclaimed) at one body. Local exchange orders have marketMaker true, corpId null, and ownerName Local Exchange. localExchange.purse is that body's exchange credits.",
+      "Order book, reference price, local mid price, warehouse space, asset listings, shipyards (id, name, owner, posted prices, busy), and facilitySites (cap, occupied, unclaimed) at one body. Local exchange orders have marketMaker true, corpId null, and ownerName Local Exchange. localExchange.purse is that body's exchange credits.",
     exampleRequest: { path: { bodyId: "earth" } },
     exampleResponse: {
       bodyId: "earth",
@@ -122,6 +131,7 @@ const routes: ApiRoute[] = [
       },
       space: { asks: [], bids: [] },
       assets: [],
+      shipyards: [{ id: "fac_yard", name: "Kourou Yard", bodyId: "earth", ownerId: "corp_terra", ownerName: "Terra Directorate", active: true, busy: false, activeJobId: null, prices: { hauler: 25000, tanker: 35000, tug: 17500 } }],
       facilitySites: { cap: 16, occupied: 6, unclaimed: 10 },
     },
   },
@@ -219,7 +229,7 @@ const routes: ApiRoute[] = [
     path: "/api/me/briefing",
     authRequired: true,
     summary:
-      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, and alerts. corp has credits, unpaidFees, and spendingBlocked. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
+      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, and alerts. corp has credits, unpaidFees, and spendingBlocked. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
     exampleRequest: { headers: token },
     exampleResponse: {
       fleet: [{ id: "ship_x", name: "Runner", state: "orbiting", bodyId: "earth", from: null, to: null, tank: 80, cargo: 4, capacity: 50, dryMass: 40 }],
@@ -352,7 +362,8 @@ const routes: ApiRoute[] = [
     method: "POST",
     path: "/api/assets/list",
     authRequired: true,
-    summary: "List a ship, facility, warehouse, or empty site (assetType site). A site with a plant is listed as the facility. price null delists and emits a public asset_delisted event.",
+    summary:
+      "List a ship, facility, warehouse, or empty site (assetType site). A site with a plant is listed as the facility. price null delists and emits a public asset_delisted event. Listing a shipyard that is building a ship is refused.",
     exampleRequest: { headers: json, body: { assetType: "ship", assetId: "ship_x", price: 40000 } },
     exampleResponse: { ok: true },
   },
@@ -360,7 +371,8 @@ const routes: ApiRoute[] = [
     method: "POST",
     path: "/api/assets/buy",
     authRequired: true,
-    summary: "Buy a listing. Public asset_sale event. Buyer pays a 1% fee, which is destroyed. assetType site buys an empty plot. A facility sale transfers its site and mine right.",
+    summary:
+      "Buy a listing. Public asset_sale event. Buyer pays a 1% fee, which is destroyed. assetType site buys an empty plot. A facility sale transfers its site and mine right. Buying a shipyard that is building a ship is refused, and the posted ship prices clear when the yard changes owner.",
     exampleRequest: { headers: json, body: { assetType: "ship", assetId: "ship_x" } },
     exampleResponse: {
       price: 40000,
@@ -384,24 +396,34 @@ const routes: ApiRoute[] = [
     path: "/api/construction",
     authRequired: true,
     summary:
-      "Start a build. name is optional and becomes the finished asset's name. A facility recipe without siteId always claims a new site and fails at the body cap. Pass siteId to build on an empty site you own. Warehouse and ship recipes must omit siteId. Facility recipes cannot be built where the site cap is 0.",
-    exampleRequest: { headers: json, body: { bodyId: "ceres", recipe: "mine_water", name: "Ceres Ice", siteId: "site_x" } },
-    exampleResponse: { id: "job_x", completesAt: 821145600, creditsPaid: 8000, name: "Ceres Ice" },
+      "Start a build. name is optional and becomes the finished asset's name. A facility recipe without siteId always claims a new site and fails at the body cap. Pass siteId to build on an empty site you own. Warehouse and ship recipes must omit siteId. Facility recipes cannot be built where the site cap is 0. A ship recipe takes optional yardId. The fixed recipe credits go to that body's local market purse, including a build at your own yard. A customer pays the yard's posted price for that class. One ship builds at a yard at a time. Omit yardId only when one eligible yard is clear, or when you own one free yard there. A non-ship recipe must omit yardId.",
+    exampleRequest: { headers: json, body: { bodyId: "earth", recipe: "hauler", name: "Pad Two", yardId: "fac_yard" } },
+    exampleResponse: { id: "job_x", completesAt: 821145600, creditsPaid: 25000, name: "Pad Two", siteId: null, yardId: "fac_yard" },
   },
   {
     method: "DELETE",
     path: "/api/construction/:id",
     authRequired: true,
-    summary: "Cancel a building job and return its materials. Credits are refunded in full unless a yard was paid, in which case refundedCredits is limited to that owner's unreserved balance.",
+    summary:
+      "Cancel a building job and return its materials when storage can hold them. Facility and warehouse credits are refunded in full. Ship-build credits are not refunded: the fixed cost stays in the local market purse and a yard margin is not clawed back. refundedCredits is 0 for a ship.",
     exampleRequest: { path: { id: "job_x" }, headers: token },
     exampleResponse: { id: "job_x", refundedCredits: 8000, materials: { refined_metals: 8 } },
+  },
+  {
+    method: "PATCH",
+    path: "/api/facilities/:id/shipyard-prices",
+    authRequired: true,
+    summary:
+      "Owner sets or clears customer build prices on a shipyard. A number >= 0 opens that class at that price. null closes it. Omitted classes stay as they are. A customer can order only a class with a posted price.",
+    exampleRequest: { path: { id: "fac_yard" }, headers: json, body: { hauler: 25000, tanker: null, tug: 17500 } },
+    exampleResponse: { id: "fac_yard", prices: { hauler: 25000, tanker: null, tug: 17500 } },
   },
   {
     method: "POST",
     path: "/api/facilities/:id/scrap",
     authRequired: true,
     summary:
-      "Owner scraps a plant. The plant is deleted and unlisted. The empty site and its mine right stay. No refund. Refused while a construction job is pointed at that site. A ship under construction does not block scrapping the yard.",
+      "Owner scraps a plant. The plant is deleted and unlisted. The empty site and its mine right stay. No refund. Refused while a construction job is pointed at that site. Refused with yard_busy while that shipyard is building a ship.",
     exampleRequest: { path: { id: "fac_x" }, headers: json, body: {} },
     exampleResponse: { id: "fac_x", siteId: "site_x", mineRight: "metal_ore" },
   },

@@ -9,6 +9,8 @@ import {
   cancelConstruction,
   constructionGate,
   constructionNameError,
+  shipBuildCharge,
+  shipCostLine,
   endLease,
   endLeaseNote,
   listOwnedAsset,
@@ -140,9 +142,57 @@ test("gates follow the recipe: deposit, shipyard, or materials on site", () => {
   assert.match(constructionGate({ recipe: mine, place: "Ceres", deposits: { water_ice: 0.4 }, shipyards: [] }), /richness 0\.4/);
   assert.match(constructionGate({ recipe: mine, place: "Ceres", deposits: null, shipyards: [] }), /has not loaded/);
   assert.match(
-    constructionGate({ recipe: yard, place: "Earth", deposits: {}, shipyards: [{ name: "Kourou Yard", ownerName: "Terra Directorate", active: true }] }),
-    /Kourou Yard \(Terra Directorate\)/,
+    constructionGate({
+      recipe: yard,
+      place: "Earth",
+      deposits: {},
+      shipyards: [
+        {
+          id: "fac_kourou",
+          name: "Kourou Yard",
+          ownerId: "corp_terra",
+          ownerName: "Terra Directorate",
+          active: true,
+          busy: false,
+          prices: { hauler: 25000, tanker: 35000, tug: 17500 },
+        },
+      ],
+    }),
+    /Kourou Yard \(Terra Directorate, free\)/,
   );
+  assert.match(
+    constructionGate({
+      recipe: yard,
+      place: "Earth",
+      deposits: {},
+      shipyards: [
+        {
+          id: "fac_kourou",
+          name: "Kourou Yard",
+          ownerId: "corp_terra",
+          ownerName: "Terra Directorate",
+          active: true,
+          busy: false,
+          prices: { hauler: 25000, tanker: 35000, tug: 17500 },
+        },
+      ],
+    }),
+    /hauler 25,000 cr/,
+  );
+  const kourou = {
+    id: "fac_kourou",
+    name: "Kourou Yard",
+    ownerId: "corp_terra",
+    ownerName: "Terra Directorate",
+    active: true,
+    busy: false,
+    prices: { hauler: 25000, tanker: null, tug: 17500 },
+  };
+  assert.equal(shipBuildCharge(yard, kourou, "corp_terra"), 20000);
+  assert.equal(shipBuildCharge(yard, kourou, "corp_other"), 25000);
+  assert.equal(shipBuildCharge({ ...yard, id: "tanker" }, kourou, "corp_other"), null);
+  assert.match(shipCostLine(yard, kourou, "corp_terra"), /fixed build cost 20,000 cr/);
+  assert.match(shipCostLine(yard, kourou, "corp_other"), /posted price 25,000 cr/);
   assert.match(constructionGate({ recipe: yard, place: "Ceres", deposits: {}, shipyards: [] }), /has none in the snapshot/);
   assert.match(constructionGate({ recipe: shed, place: "Earth", deposits: {}, shipyards: [] }), /does not require a deposit or a shipyard/);
 });

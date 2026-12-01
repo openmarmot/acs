@@ -76,7 +76,10 @@ CREATE TABLE IF NOT EXISTS facilities (
   active INTEGER NOT NULL DEFAULT 1,
   ask_price REAL,
   condition REAL NOT NULL DEFAULT 1,
-  created_sim_time REAL NOT NULL
+  created_sim_time REAL NOT NULL,
+  price_hauler REAL,
+  price_tanker REAL,
+  price_tug REAL
 );
 CREATE TABLE IF NOT EXISTS ships (
   id TEXT PRIMARY KEY,
@@ -189,7 +192,8 @@ CREATE TABLE IF NOT EXISTS constructions (
   credits_paid REAL NOT NULL DEFAULT 0,
   payee_corp_id TEXT,
   name TEXT,
-  site_id TEXT
+  site_id TEXT,
+  yard_id TEXT
 );
 CREATE TABLE IF NOT EXISTS sites (
   id TEXT PRIMARY KEY,
@@ -256,6 +260,11 @@ export function openDatabase(dbPath: string): DatabaseSync {
   if (!hasColumn(db, "constructions", "payee_corp_id")) db.exec("ALTER TABLE constructions ADD COLUMN payee_corp_id TEXT");
   if (!hasColumn(db, "constructions", "name")) db.exec("ALTER TABLE constructions ADD COLUMN name TEXT");
   if (!hasColumn(db, "constructions", "site_id")) db.exec("ALTER TABLE constructions ADD COLUMN site_id TEXT");
+  if (!hasColumn(db, "constructions", "yard_id")) db.exec("ALTER TABLE constructions ADD COLUMN yard_id TEXT");
+  if (!hasColumn(db, "facilities", "price_hauler")) db.exec("ALTER TABLE facilities ADD COLUMN price_hauler REAL");
+  if (!hasColumn(db, "facilities", "price_tanker")) db.exec("ALTER TABLE facilities ADD COLUMN price_tanker REAL");
+  if (!hasColumn(db, "facilities", "price_tug")) db.exec("ALTER TABLE facilities ADD COLUMN price_tug REAL");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_constructions_yard ON constructions(yard_id, status)");
   if (!hasColumn(db, "corporations", "unpaid_fees")) {
     db.exec("ALTER TABLE corporations ADD COLUMN unpaid_fees REAL NOT NULL DEFAULT 0");
   }
