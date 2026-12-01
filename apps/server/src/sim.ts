@@ -555,8 +555,101 @@ export class Simulation {
     return Math.max(0, container.capacity_tons - this.storedTons(container.id));
   }
 
-  freeStorage(corpId: string, bodyId: string): number {
+  /**
+   * Propellant room is the warehouse, rented bays, and tanks on ships orbiting here with no filed flight.
+   * Every other commodity uses those containers' holds instead of the tanks.
+   * With no commodity, the total is warehouse + bay + parked holds (the briefing figure).
+   */
+  freeStorage(corpId: string, bodyId: string, commodity?: string): number {
+    if (commodity === "propellant") return this.groundFree(corpId, bodyId) + this.parkedTankFree(corpId, bodyId);
     return this.groundContainers(corpId, bodyId).reduce((sum, c) => sum + this.freeIn(c), 0);
+  }
+
+  private parkedShips(corpId: string, bodyId: string): Ship[] {
+    return all<Ship>(
+      this.db,
+      "SELECT * FROM ships WHERE owner_corp_id = ? AND body_id = ? AND state = 'orbiting' AND flight_json IS NULL",
+      corpId,
+      bodyId,
+    );
+  }
+
+  private groundFree(corpId: string, bodyId: string): number {
+    let sum = 0;
+    for (const container of this.groundContainers(corpId, bodyId)) {
+      if (container.kind === "hold") continue;
+      sum += this.freeIn(container);
+    }
+    return sum;
+  }
+
+  private parkedTankFree(corpId: string, bodyId: string, excludeShipId?: string): number {
+    let sum = 0;
+    for (const ship of this.parkedShips(corpId, bodyId)) {
+      if (excludeShipId && ship.id === excludeShipId) continue;
+      sum += Math.max(0, ship.tank_capacity - ship.tank_tons);
+    }
+    return sum;
+  }
+
+  private unreservedTons(containerId: string, commodity: string): number {
+    const lot = get<Lot>(this.db, "SELECT * FROM lots WHERE container_id = ? AND commodity = ?", containerId, commodity);
+    if (!lot) return 0;
+    return Math.max(0, lot.tons - lot.reserved_tons);
+  }
+
+  /**
+   * Whether incoming goods fit after outgoing goods leave.
+   * Propellant takes warehouse, then bay, then a parked tank. Other goods take warehouse, then bay, then a parked hold.
+   * Ground room is shared. Outgoing tonnes free the container they actually sit in.
+   */
+  private deliveryRoom(
+    corpId: string,
+    bodyId: string,
+    incoming: GoodLine[],
+    outgoing: GoodLine[],
+  ): { incoming: number; placed: number } {
+    const pools = { ground: this.groundFree(corpId, bodyId), hold: 0, tank: this.parkedTankFree(corpId, bodyId) };
+    const remaining = new Map<string, number>();
+    for (const container of this.groundContainers(corpId, bodyId)) {
+      if (container.kind === "hold") pools.hold += this.freeIn(container);
+      for (const lot of all<Lot>(this.db, "SELECT * FROM lots WHERE container_id = ?", container.id)) {
+        remaining.set(`${container.id}|${lot.commodity}`, Math.max(0, lot.tons - lot.reserved_tons));
+      }
+    }
+    for (const line of outgoing) {
+      let need = line.tons;
+      for (const container of this.groundContainers(corpId, bodyId)) {
+        if (need <= 1e-9) break;
+        const key = `${container.id}|${line.commodity}`;
+        const have = remaining.get(key) ?? 0;
+        const part = Math.min(have, need);
+        if (part <= 0) continue;
+        remaining.set(key, have - part);
+        if (container.kind === "hold") pools.hold += part;
+        else pools.ground += part;
+        need -= part;
+      }
+    }
+    let placed = 0;
+    for (const line of incoming) placed += this.placeInPools(pools, line.commodity, line.tons);
+    const incomingTons = incoming.reduce((sum, line) => sum + line.tons, 0);
+    return { incoming: tons(incomingTons), placed: tons(placed) };
+  }
+
+  private placeInPools(pools: { ground: number; hold: number; tank: number }, commodity: string, qty: number): number {
+    if (commodity === "propellant") {
+      const ground = Math.min(pools.ground, qty);
+      pools.ground -= ground;
+      const tank = Math.min(pools.tank, qty - ground);
+      pools.tank -= tank;
+      return ground + tank;
+    }
+    const ground = Math.min(pools.ground, qty);
+    pools.ground -= ground;
+    const hold = Math.min(pools.hold, qty - ground);
+    pools.hold -= hold;
+    return ground + hold;
   }
 
   private available(corpId: string, bodyId: string, commodity: string, excludeShipId?: string): number {
@@ -618,14 +711,50 @@ export class Simulation {
     return this.takeAvailable(hold.id, commodity, want);
   }
 
-  private storeOutput(corpId: string, bodyId: string, commodity: string, amount: number): number {
-    return this.storeInto(this.containersByStorageOrder(corpId, bodyId), commodity, amount);
+  /**
+   * Warehouse, then bay, then the commodity's ship space.
+   * Propellant uses parked tanks and never a dry hold. Other commodities use parked holds.
+   * groundOnly stops after the bay, which is how a propellant refinery is capped.
+   */
+  private storeOutput(
+    corpId: string,
+    bodyId: string,
+    commodity: string,
+    amount: number,
+    opts?: { excludeShipId?: string; groundOnly?: boolean },
+  ): number {
+    const containers = this.containersByStorageOrder(corpId, bodyId).filter((container) => {
+      if (opts?.excludeShipId && container.ship_id === opts.excludeShipId) return false;
+      if ((commodity === "propellant" || opts?.groundOnly) && container.kind === "hold") return false;
+      return true;
+    });
+    let left = amount;
+    left -= this.storeInto(containers, commodity, left);
+    if (commodity === "propellant" && !opts?.groundOnly && left > 1e-9) {
+      left -= this.storeInTanks(corpId, bodyId, left, opts?.excludeShipId);
+    }
+    return tons(Math.max(0, amount - left));
   }
 
-  /** Warehouse, then bay, then a parked hold. Same order as storeOutput, skipping the ship being unloaded. */
+  /** Same destinations as storeOutput, skipping the ship being unloaded. */
   private storeOutsideHold(corpId: string, ship: Ship, commodity: string, amount: number): number {
-    const containers = this.containersByStorageOrder(corpId, ship.body_id).filter((container) => container.ship_id !== ship.id);
-    return this.storeInto(containers, commodity, amount);
+    return this.storeOutput(corpId, ship.body_id, commodity, amount, { excludeShipId: ship.id });
+  }
+
+  private storeInTanks(corpId: string, bodyId: string, amount: number, excludeShipId?: string): number {
+    let left = amount;
+    const ships = this.parkedShips(corpId, bodyId)
+      .filter((ship) => ship.id !== excludeShipId)
+      .sort((a, b) => a.id.localeCompare(b.id));
+    for (const ship of ships) {
+      if (left <= 1e-9) break;
+      const room = Math.max(0, ship.tank_capacity - ship.tank_tons);
+      const put = Math.min(room, left);
+      if (put <= 1e-9) continue;
+      run(this.db, "UPDATE ships SET tank_tons = ? WHERE id = ?", tons(ship.tank_tons + put), ship.id);
+      left -= put;
+    }
+    return tons(amount - left);
   }
 
   private containersByStorageOrder(corpId: string, bodyId: string): Container[] {
@@ -740,12 +869,16 @@ export class Simulation {
     const price = pos(input.price, "price");
     const corp = this.requireCorp(corpId);
     if (side === "buy") {
-      const space = this.freeStorage(corpId, bodyId);
+      const space = this.freeStorage(corpId, bodyId, commodity);
       if (space + 1e-6 < quantity) {
+        const where =
+          commodity === "propellant"
+            ? "Propellant storage is your warehouse, a rented bay, or a tank on a ship orbiting there with no filed flight."
+            : "Rent a bay (POST /api/leases) or unload a ship before placing the buy.";
         throw new ApiError(
           400,
           "insufficient_storage",
-          `Buying ${quantity} t needs free storage at ${bodyId}, and you have ${tons(space)} t free. Rent a bay (POST /api/leases) or unload a ship before placing the buy.`,
+          `Buying ${quantity} t needs free storage at ${bodyId}, and you have ${tons(space)} t free. ${where}`,
           { freeTons: tons(space), quantity, bodyId },
         );
       }
@@ -850,7 +983,7 @@ export class Simulation {
         this.forceCancel(sell, "Cancelled a self-crossing sell so the book cannot trade with itself.");
         continue;
       }
-      const space = this.freeStorage(buy.corp_id, bodyId);
+      const space = this.freeStorage(buy.corp_id, bodyId, commodity);
       if (space <= 1e-6) {
         this.forceCancel(buy, `Buy cancelled: no free storage left at ${bodyId} to receive ${commodity}.`);
         continue;
@@ -1614,13 +1747,14 @@ export class Simulation {
       materials[commodity] = qty;
       materialTons += qty;
     }
-    const free = this.freeStorage(corpId, job.body_id);
-    if (free + 1e-6 < materialTons) {
+    const lines = Object.entries(materials).map(([commodity, qty]) => ({ commodity, tons: qty }));
+    const fit = this.deliveryRoom(corpId, job.body_id, lines, []);
+    if (fit.placed + 1e-6 < fit.incoming) {
       throw new ApiError(
         400,
         "insufficient_storage",
-        `Cancelling returns ${tons(materialTons)} t of materials at ${job.body_id}, and only ${tons(free)} t of storage is free. Free that much space, then DELETE the job again. Nothing was refunded.`,
-        { need: tons(materialTons), free: tons(free), bodyId: job.body_id },
+        `Cancelling returns ${tons(materialTons)} t of materials at ${job.body_id}, and only ${tons(fit.placed)} t of storage is free. Free that much space, then DELETE the job again. Nothing was refunded.`,
+        { need: tons(materialTons), free: tons(fit.placed), bodyId: job.body_id },
       );
     }
     for (const [commodity, qty] of Object.entries(materials)) {
@@ -1671,16 +1805,19 @@ export class Simulation {
     if (commodity === "propellant") {
       const room = ship.tank_capacity - ship.tank_tons;
       if (room <= 1e-6) throw new ApiError(400, "tank_full", `The tank is full at ${ship.tank_capacity} t.`);
-      const got = this.draw(corpId, ship.body_id, commodity, Math.min(qty, room), ship.id);
+      const want = Math.min(qty, room);
+      let got = this.draw(corpId, ship.body_id, commodity, want, ship.id);
+      const remain = want - got;
+      if (remain > 1e-9) got = tons(got + this.drawHold(ship.id, commodity, remain));
+      else got = tons(got);
       if (got <= 1e-8) {
-        const have = tons(this.available(corpId, ship.body_id, commodity, ship.id));
-        const aboard = tons(this.available(corpId, ship.body_id, commodity) - have);
-        const holdNote =
-          aboard > 1e-8 ? ` This ship's hold has ${aboard} t, and loading the tank does not draw that hold.` : "";
+        const outside = tons(this.available(corpId, ship.body_id, commodity, ship.id));
+        const aboard = tons(this.unreservedTons(this.hold(ship.id).id, commodity));
+        const have = tons(outside + aboard);
         throw new ApiError(
           400,
           "insufficient_goods",
-          `No unreserved propellant at ${ship.body_id} outside this ship (found ${have} t).${holdNote} Buy propellant on the local market into a bay or warehouse, then load it.`,
+          `No unreserved propellant at ${ship.body_id} to load into the tank (found ${have} t).`,
           { have, bodyId: ship.body_id },
         );
       }
@@ -1704,6 +1841,7 @@ export class Simulation {
     this.assertDocked(ship);
     const commodity = this.commodity(commodityRaw);
     const qty = pos(amount, "tons");
+    if (commodity === "propellant") return this.unloadPropellant(corpId, ship, qty);
     const otherFree = this.groundContainers(corpId, ship.body_id)
       .filter((c) => c.ship_id !== ship.id)
       .reduce((s, c) => s + this.freeIn(c), 0);
@@ -1715,15 +1853,6 @@ export class Simulation {
       );
     }
     const move = Math.min(qty, otherFree);
-    if (commodity === "propellant") {
-      const got = Math.min(move, ship.tank_tons);
-      if (got <= 1e-8) throw new ApiError(400, "empty_tank", "The tank is already empty.");
-      const stored = this.storeOutsideHold(corpId, ship, commodity, got);
-      if (stored + 1e-6 < got) throw new ApiError(400, "insufficient_storage", `Only ${tons(stored)} t of storage was free outside the ship.`);
-      const tankTons = tons(ship.tank_tons - stored);
-      run(this.db, "UPDATE ships SET tank_tons = ? WHERE id = ?", tankTons, ship.id);
-      return this.cargoMove("unloaded", stored, qty, commodity, ship, tankTons);
-    }
     const hold = this.hold(ship.id);
     const got = this.takeAvailable(hold.id, commodity, move);
     if (got <= 1e-8) throw new ApiError(400, "insufficient_goods", `The hold does not contain unreserved ${commodity}.`);
@@ -1733,6 +1862,34 @@ export class Simulation {
       throw new ApiError(400, "insufficient_storage", `Only ${tons(stored)} t of storage was free outside the ship.`);
     }
     return this.cargoMove("unloaded", got, qty, commodity, ship, ship.tank_tons);
+  }
+
+  /** Tank first, then propellant sitting in this ship's hold. Never into a dry hold or back into this tank. */
+  private unloadPropellant(corpId: string, ship: Ship, qty: number): CargoMove {
+    const holdFuel = this.unreservedTons(this.hold(ship.id).id, "propellant");
+    const aboard = ship.tank_tons + holdFuel;
+    if (aboard <= 1e-8) {
+      throw new ApiError(400, "empty_tank", "The tank is already empty, and this ship's hold has no unreserved propellant.");
+    }
+    const destFree = this.groundFree(corpId, ship.body_id) + this.parkedTankFree(corpId, ship.body_id, ship.id);
+    if (destFree <= 1e-6) {
+      throw new ApiError(
+        400,
+        "insufficient_storage",
+        `Nowhere at ${ship.body_id} to put propellant except this ship. A warehouse, a rented bay, or another parked ship's tank can take it.`,
+      );
+    }
+    const move = Math.min(qty, destFree, aboard);
+    const fromTank = Math.min(move, ship.tank_tons);
+    const fromHold = move - fromTank > 1e-9 ? this.drawHold(ship.id, "propellant", move - fromTank) : 0;
+    const taken = tons(fromTank + fromHold);
+    const tankTons = tons(ship.tank_tons - fromTank);
+    if (fromTank > 0) run(this.db, "UPDATE ships SET tank_tons = ? WHERE id = ?", tankTons, ship.id);
+    const stored = this.storeOutsideHold(corpId, ship, "propellant", taken);
+    if (stored + 1e-6 < taken) {
+      throw new ApiError(400, "insufficient_storage", `Only ${tons(stored)} t of storage was free outside the ship.`);
+    }
+    return this.cargoMove("unloaded", stored, qty, "propellant", ship, tankTons);
   }
 
   /** Propellant, tank, cargo, departure, and ETA for a flight. Does not burn or file a plan. */
@@ -1908,11 +2065,13 @@ export class Simulation {
         throw new ApiError(400, "insufficient_goods", `You cannot offer ${line.tons} t of ${line.commodity} at ${bodyId}; ${tons(have)} t is unreserved there.`);
       }
     }
-    const incoming = goodsRequested.reduce((s, g) => s + g.tons, 0);
-    const outgoing = goodsOffered.reduce((s, g) => s + g.tons, 0);
-    const free = this.freeStorage(corpId, bodyId);
-    if (free + outgoing + 1e-6 < incoming) {
-      throw new ApiError(400, "insufficient_storage", `The goods you would receive (${incoming} t) do not fit in your free storage at ${bodyId} (${tons(free)} t) even after your offered cargo leaves.`);
+    const fit = this.deliveryRoom(corpId, bodyId, goodsRequested, goodsOffered);
+    if (fit.placed + 1e-6 < fit.incoming) {
+      throw new ApiError(
+        400,
+        "insufficient_storage",
+        `The goods you would receive (${tons(fit.incoming)} t) do not fit in your free storage at ${bodyId} (${tons(fit.placed)} t fit) even after your offered cargo leaves.`,
+      );
     }
     const id = nid("offer");
     if (creditsOffered > 0) run(this.db, "UPDATE corporations SET reserved_credits = ? WHERE id = ?", tons(corp.reserved_credits + creditsOffered), corp.id);
@@ -1978,11 +2137,13 @@ export class Simulation {
         throw new ApiError(400, "insufficient_goods", `The offer asks for ${line.tons} t of ${line.commodity} at ${offer.body_id}. You have ${tons(have)} t unreserved there.`);
       }
     }
-    const incoming = offered.reduce((s, g) => s + g.tons, 0);
-    const outgoing = requested.reduce((s, g) => s + g.tons, 0);
-    const free = this.freeStorage(corpId, offer.body_id);
-    if (free + outgoing + 1e-6 < incoming) {
-      throw new ApiError(400, "insufficient_storage", `You need room for ${incoming} t at ${offer.body_id}. Free storage is ${tons(free)} t. Rent a larger bay before accepting.`);
+    const fit = this.deliveryRoom(corpId, offer.body_id, offered, requested);
+    if (fit.placed + 1e-6 < fit.incoming) {
+      throw new ApiError(
+        400,
+        "insufficient_storage",
+        `You need room for ${tons(fit.incoming)} t at ${offer.body_id}. ${tons(fit.placed)} t fit. Rent a larger bay before accepting.`,
+      );
     }
     const buffer = new Map<string, number>();
     const touched = new Set<string>();
@@ -2646,10 +2807,11 @@ export class Simulation {
         if (!per) continue;
         out = Math.min(out, this.available(corpId, fac.body_id, input) / per);
       }
-      out = Math.min(out, this.freeStorage(corpId, fac.body_id));
+      const propellant = recipe.out === "propellant";
+      out = Math.min(out, propellant ? this.groundFree(corpId, fac.body_id) : this.freeStorage(corpId, fac.body_id, recipe.out));
       if (out <= 1e-6) continue;
       for (const [input, per] of Object.entries(recipe.inputs)) this.draw(corpId, fac.body_id, input, out * (per ?? 0));
-      this.storeOutput(corpId, fac.body_id, recipe.out, out);
+      this.storeOutput(corpId, fac.body_id, recipe.out, out, propellant ? { groundOnly: true } : undefined);
     }
   }
 

@@ -1443,15 +1443,15 @@ export function cargoRoute(input: {
       return {
         commodity: goods,
         quantity: `${formatAmount(input.tons)} t`,
-        source: siteSource,
+        source: `unreserved ${goods} at ${place}, in your warehouses, rented bays, and the hold on ${ship}. Not from another ship's tank. The server does not take a container id.`,
         destination: `the propellant tank on ${ship}. Propellant does not go into the cargo hold.`,
       };
     }
     return {
       commodity: goods,
       quantity: `${formatAmount(input.tons)} t`,
-      source: `the propellant tank on ${ship}. Propellant is not taken from the cargo hold.`,
-      destination: siteDest,
+      source: `the propellant tank on ${ship}, then any propellant in its cargo hold.`,
+      destination: `your warehouse, then a rented bay, then another parked ship's tank at ${place}. Not a dry hold. The server does not take a container id.`,
     };
   }
   if (input.direction === "load") {
@@ -1624,14 +1624,19 @@ export function shipActionMode(ship: { status: string; flight: unknown }): "dock
 
 export interface UnloadChoice {
   commodity: string;
-  place: "tank" | "hold";
+  place: "tank" | "hold" | "tank_and_hold";
   aboard: number;
 }
 
-/** Propellant unloads from the tank only, even if the hold payload also lists it. */
+/** One propellant choice covers the tank and any propellant sitting in the hold. The server drains the tank first. */
 export function unloadChoices(ship: Pick<ShipActionView, "tankTons" | "cargo">): UnloadChoice[] {
   const choices: UnloadChoice[] = [];
-  if (ship.tankTons > 1e-6) choices.push({ commodity: "propellant", place: "tank", aboard: ship.tankTons });
+  const tankFuel = ship.tankTons > 1e-6 ? ship.tankTons : 0;
+  const holdFuel = (ship.cargo.propellant ?? 0) > 1e-4 ? (ship.cargo.propellant ?? 0) : 0;
+  if (tankFuel + holdFuel > 1e-6) {
+    const place = tankFuel > 0 && holdFuel > 0 ? "tank_and_hold" : holdFuel > 0 ? "hold" : "tank";
+    choices.push({ commodity: "propellant", place, aboard: tankFuel + holdFuel });
+  }
   const names = Object.keys(ship.cargo).filter((name) => name !== "propellant" && (ship.cargo[name] ?? 0) > 1e-4);
   names.sort((a, b) => a.localeCompare(b));
   for (const name of names) choices.push({ commodity: name, place: "hold", aboard: ship.cargo[name] ?? 0 });
@@ -1643,7 +1648,12 @@ export function loadCommodityLabel(commodity: string): string {
 }
 
 export function unloadCommodityLabel(choice: UnloadChoice): string {
-  const where = choice.place === "tank" ? "propellant tank" : "cargo hold";
+  const where =
+    choice.place === "tank_and_hold"
+      ? "propellant tank, then the hold"
+      : choice.place === "tank"
+        ? "propellant tank"
+        : "cargo hold";
   return `${commodityLabel(choice.commodity)} — ${where}, ${formatAmount(choice.aboard)} t aboard`;
 }
 

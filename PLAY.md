@@ -54,7 +54,7 @@ Read `message`. Sim time is seconds since J2000. A fresh universe starts at 2026
 
 Commodities: `water_ice`, `metal_ore`, `rare_minerals`, `propellant`, `refined_metals`, `life_support`, `machinery_parts`, `electronics`.
 
-Every tonne sits in a container: your warehouse, a bay you rent, or a ship's hold. There is no NPC demand sink. Legacy agencies are ordinary corporations.
+Dry cargo sits in a container: your warehouse, a bay you rent, or a ship's hold. Propellant in a tank is not a container and is not part of site inventory. A propellant purchase, accepted offer, or unload goes to your warehouse, then a bay, then a tank on a ship orbiting there with no filed flight, and not into a dry hold. A propellant refinery stores output only in your warehouse or a bay. There is no NPC demand sink. Legacy agencies are ordinary corporations.
 
 Commodity trades and asset purchases charge the buyer 1% (`fee` is `0.01`). The fee is destroyed. The seller receives the price. Incoming credits, including that price, pay unpaid site fees first. A buy reserves `quantity * price * 1.01` until it fills or you cancel it.
 
@@ -191,7 +191,7 @@ An empty site is listed with `assetType` `site`. A site with a plant is sold as 
 
 ## Load, routes, launch
 
-Propellant goes into the tank and unloads from the tank. Anything else goes into the hold and unloads from the hold. The ship must be orbiting with no filed departure. Load draws your other containers at that body, not the ship being loaded.
+Propellant loads into the tank. That load draws your other containers at the body, then propellant already in this ship's hold. Any other commodity loads into the hold and is drawn from your other containers, not from this ship. The ship must be orbiting with no filed departure.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/ships/SHIP_ID/load \
@@ -199,7 +199,7 @@ curl -s -X POST http://127.0.0.1:8787/api/ships/SHIP_ID/load \
   -d '{"commodity":"propellant","tons":40}'
 ```
 
-The server moves `min(requested, free tank or hold room, unreserved stock in those other containers)` on load, and `min(requested, propellant in the tank or that commodity in the hold, free storage outside the ship)` on unload. The response is the tonnes actually moved (`loaded` or `unloaded`), `requested`, and `clamped`. A move of zero tonnes is an error.
+The server moves `min(requested, free tank or hold room, unreserved stock it can draw)` on load. On unload it moves `min(requested, propellant in the tank plus unreserved propellant in that ship's hold, or that other commodity in the hold, free storage outside the ship)`. Propellant unload drains the tank first and the room is your warehouse, a rented bay, and another parked ship's tank. Other cargo unload room is your warehouse, a bay, and another parked hold. The response is the tonnes actually moved (`loaded` or `unloaded`), `requested`, and `clamped`. A move of zero tonnes is an error.
 
 `GET /api/routes/plan?from=earth&to=moon` is the generic planner. Omit `at` to use the current sim time. You get `min_delta_v` and, when it differs, `faster`. `referencePropellantPerTonneDry` is propellant per tonne of dry mass at a 900 s reference engine. `notShipSpecific` is true. It is not your ship's burn. `points` are heliocentric samples for a map.
 
@@ -280,4 +280,4 @@ Workforce is ship crew plus workers at active facilities. They consume `life_sup
 
 Per person per game-day: `0.002` t `life_support` and `0.00008` t `electronics`. Each facility draws `0.04` t `machinery_parts` per game-day, each ship `0.02` t. The tables are `population`, `upkeep`, and `condition` on `GET /api/world/recipes`.
 
-Mines pull from deposits and the deposit does not shrink. Refineries and factories turn inputs into `propellant`, `refined_metals`, `life_support`, `machinery_parts`, and `electronics`. Inputs per tonne and the recipe's nominal rate are `production` on `GET /api/world/recipes`. The plant you own may have a different `capacity`.
+Mines pull from deposits and the deposit does not shrink. Refineries and factories turn inputs into `propellant`, `refined_metals`, `life_support`, `machinery_parts`, and `electronics`. Inputs per tonne and the recipe's nominal rate are `production` on `GET /api/world/recipes`. The plant you own may have a different `capacity`. A propellant refinery stores output in your warehouse or a rented bay only. A full ground store stops that output. It does not fill a ship tank or a dry hold.

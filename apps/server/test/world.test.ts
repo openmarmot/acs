@@ -1699,86 +1699,74 @@ describe("acs world", () => {
     expect(inbox.sent.some((row: { text: string }) => row.text === "still good")).toBe(false);
   });
 
-  it("does not count a ship's own hold propellant as fuel outside the ship", async () => {
+  it("loads propellant out of a ship's own hold and unloads the tank before that hold", async () => {
     const ctx = await boot();
-    const board = await ctx.app.inject({ method: "GET", url: "/api/leaderboard" });
-    const terra = board.json().find((row: { name: string }) => row.name === "Terra Directorate") as { id: string };
-    const terraToken = (await ctx.app.inject({ method: "GET", url: `/api/corporations/${terra.id}/token` })).json().token as string;
-    const terraBrief = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(terraToken) });
-    const runner = terraBrief.json().fleet.find((ship: { name: string }) => ship.name === "Directorate Runner") as { id: string };
-    const listed = await ctx.app.inject({
-      method: "POST",
-      url: "/api/assets/list",
-      headers: auth(terraToken),
-      payload: { assetType: "ship", assetId: runner.id, price: 1000 },
-    });
-    expect(listed.statusCode, listed.body).toBe(200);
     const corp = await register(ctx, "Hold Fuel");
+    const { surplusId, runnerId } = await buyEarthHaulers(ctx, corp.token);
     const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
-    const surplus = market.json().assets.find((asset: { name: string }) => asset.name === "Surplus Hauler") as { assetId: string };
-    const second = market.json().assets.find((asset: { name: string }) => asset.name === "Directorate Runner") as { assetId: string };
-    for (const assetId of [surplus.assetId, second.assetId]) {
-      const bought = await ctx.app.inject({
-        method: "POST",
-        url: "/api/assets/buy",
-        headers: auth(corp.token),
-        payload: { assetType: "ship", assetId },
-      });
-      expect(bought.statusCode, bought.body).toBe(200);
-    }
-    const owned = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) });
-    const earth = owned.json().sites.find((site: { bodyId: string }) => site.bodyId === "earth");
-    const surplusShip = earth.ships.find((ship: { name: string }) => ship.name === "Surplus Hauler");
-    const runnerShip = earth.ships.find((ship: { name: string }) => ship.name === "Directorate Runner");
-    expect(earth.freeStorageTons).toBe(100);
-    expect(runnerShip.tankCapacity - runnerShip.tankTons).toBe(80);
-
-    const unloaded = await ctx.app.inject({
+    const space = market.json().space.asks[0];
+    const leased = await ctx.app.inject({
       method: "POST",
-      url: `/api/ships/${surplusShip.id}/unload`,
+      url: "/api/leases",
       headers: auth(corp.token),
-      payload: { commodity: "propellant", tons: 10, containerId: "box_ignored" },
+      payload: { warehouseId: space.warehouseId, tons: 20 },
     });
-    expect(unloaded.statusCode, unloaded.body).toBe(200);
-    expect(unloaded.json().unloaded).toBe(10);
-    expect(unloaded.json().tankTons).toBe(150);
-
-    const moved = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) });
-    const movedEarth = moved.json().sites.find((site: { bodyId: string }) => site.bodyId === "earth");
-    const runnerHold = movedEarth.containers.find((box: { shipId: string }) => box.shipId === runnerShip.id);
-    const surplusHold = movedEarth.containers.find((box: { shipId: string }) => box.shipId === surplusShip.id);
-    expect(movedEarth.inventory.propellant).toBe(10);
-    expect(runnerHold.inventory.propellant).toBe(10);
-    expect(surplusHold.inventory.propellant).toBe(0);
-
-    const own = await ctx.app.inject({
+    expect(leased.statusCode, leased.body).toBe(200);
+    putInHold(ctx, runnerId, "propellant", 10);
+    const parked = await ctx.app.inject({
       method: "POST",
-      url: `/api/ships/${runnerShip.id}/load`,
+      url: `/api/ships/${surplusId}/unload`,
       headers: auth(corp.token),
-      payload: { commodity: "propellant", tons: 10 },
+      payload: { commodity: "propellant", tons: 4 },
     });
-    expect(own.statusCode, own.body).toBe(400);
-    expect(own.json().error).toBe("insufficient_goods");
-    expect(own.json().details.have).toBe(0);
-    expect(own.json().message).toContain("outside this ship (found 0 t)");
-    expect(own.json().message).toContain("This ship's hold has 10 t");
+    expect(parked.statusCode, parked.body).toBe(200);
+    expect(parked.json().tankTons).toBeCloseTo(156, 4);
 
-    const other = await ctx.app.inject({
+    const loaded = await ctx.app.inject({
       method: "POST",
-      url: `/api/ships/${surplusShip.id}/load`,
+      url: `/api/ships/${runnerId}/load`,
       headers: auth(corp.token),
-      payload: { commodity: "propellant", tons: 10 },
+      payload: { commodity: "propellant", tons: 12 },
     });
-    expect(other.statusCode, other.body).toBe(200);
-    expect(other.json().loaded).toBe(10);
-    expect(other.json().tankTons).toBe(160);
-    const cleared = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) });
-    const clearedEarth = cleared.json().sites.find((site: { bodyId: string }) => site.bodyId === "earth");
-    expect(clearedEarth.inventory.propellant).toBe(0);
-    expect(clearedEarth.containers.find((box: { shipId: string }) => box.shipId === runnerShip.id).inventory.propellant).toBe(0);
+    expect(loaded.statusCode, loaded.body).toBe(200);
+    expect(loaded.json().loaded).toBeCloseTo(12, 4);
+    expect(loaded.json().tankTons).toBeCloseTo(92, 4);
+    let site = await earthSite(ctx, corp.token);
+    expect(container(site, (box) => box.kind === "bay").inventory.propellant).toBe(0);
+    expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBeCloseTo(2, 4);
+    expect(container(site, (box) => box.shipId === surplusId).inventory.propellant).toBe(0);
+
+    const fromTank = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${runnerId}/unload`,
+      headers: auth(corp.token),
+      payload: { commodity: "propellant", tons: 5 },
+    });
+    expect(fromTank.statusCode, fromTank.body).toBe(200);
+    expect(fromTank.json().unloaded).toBeCloseTo(5, 4);
+    expect(fromTank.json().tankTons).toBeCloseTo(87, 4);
+    site = await earthSite(ctx, corp.token);
+    expect(container(site, (box) => box.kind === "bay").inventory.propellant).toBeCloseTo(5, 4);
+    expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBeCloseTo(2, 4);
+
+    setTank(ctx, runnerId, 4);
+    const drained = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${runnerId}/unload`,
+      headers: auth(corp.token),
+      payload: { commodity: "propellant", tons: 20 },
+    });
+    expect(drained.statusCode, drained.body).toBe(200);
+    expect(drained.json().unloaded).toBeCloseTo(6, 4);
+    expect(drained.json().tankTons).toBeCloseTo(0, 4);
+    site = await earthSite(ctx, corp.token);
+    expect(container(site, (box) => box.kind === "bay").inventory.propellant).toBeCloseTo(11, 4);
+    expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBe(0);
+    expect(container(site, (box) => box.shipId === surplusId).inventory.propellant).toBe(0);
+    expect(shipTank(ctx, surplusId)).toBeCloseTo(156, 4);
   });
 
-  it("unloads propellant and other cargo into an empty bay before another ship's hold", async () => {
+  it("unloads propellant into a bay before another ship's tank, and other cargo into a hold", async () => {
     const ctx = await boot();
     const corp = await register(ctx, "Bay Before Hold");
     const { surplusId, runnerId } = await buyEarthHaulers(ctx, corp.token);
@@ -1894,13 +1882,14 @@ describe("acs world", () => {
     const surplus = container(site, (box) => box.shipId === surplusId);
     expect(bay.inventory.propellant).toBeCloseTo(10, 4);
     expect(bay.inventory.machinery_parts).toBe(0);
-    expect(runner.inventory.propellant).toBeCloseTo(2, 4);
+    expect(runner.inventory.propellant).toBe(0);
+    expect(shipTank(ctx, runnerId)).toBeCloseTo(82, 4);
     expect(runner.inventory.machinery_parts).toBeCloseTo(3, 4);
     expect(surplus.inventory.propellant).toBe(0);
     expect(surplus.inventory.machinery_parts).toBe(0);
   });
 
-  it("unloads into an owned warehouse, then a bay, then a parked hold", async () => {
+  it("unloads propellant into a warehouse, a bay, then another tank, and dry cargo into a hold", async () => {
     const ctx = await boot();
     const corp = await register(ctx, "Storage Order");
     const tenant = await register(ctx, "Shed Tenant");
@@ -1985,7 +1974,8 @@ describe("acs world", () => {
     let site = await earthSite(ctx, corp.token);
     expect(container(site, (box) => box.kind === "warehouse").inventory.propellant).toBeCloseTo(3, 4);
     expect(container(site, (box) => box.kind === "bay").inventory.propellant).toBeCloseTo(20, 4);
-    expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBeCloseTo(7, 4);
+    expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBe(0);
+    expect(shipTank(ctx, runnerId)).toBeCloseTo(87, 4);
     expect(container(site, (box) => box.shipId === surplusId).inventory.propellant).toBe(0);
 
     const reloaded = await ctx.app.inject({
@@ -1995,8 +1985,9 @@ describe("acs world", () => {
       payload: { commodity: "propellant", tons: 30 },
     });
     expect(reloaded.statusCode, reloaded.body).toBe(200);
-    expect(reloaded.json().loaded).toBeCloseTo(30, 4);
-    expect(reloaded.json().tankTons).toBeCloseTo(160, 4);
+    expect(reloaded.json().loaded).toBeCloseTo(23, 4);
+    expect(reloaded.json().clamped).toBe(true);
+    expect(reloaded.json().tankTons).toBeCloseTo(153, 4);
 
     const restocked = await ctx.app.inject({
       method: "POST",
@@ -2047,6 +2038,229 @@ describe("acs world", () => {
     expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBe(0);
     expect(container(site, (box) => box.shipId === runnerId).inventory.machinery_parts).toBeCloseTo(4, 4);
     expect(container(site, (box) => box.shipId === surplusId).inventory.machinery_parts).toBeCloseTo(26, 4);
+  });
+
+  it("unloads hold propellant into another parked tank and never a dry hold", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Tank Spill");
+    const { surplusId, runnerId } = await buyEarthHaulers(ctx, corp.token);
+    setTank(ctx, surplusId, 0);
+    setTank(ctx, runnerId, 160);
+    putInHold(ctx, surplusId, "propellant", 9);
+    const nowhere = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${surplusId}/unload`,
+      headers: auth(corp.token),
+      payload: { commodity: "propellant", tons: 9 },
+    });
+    expect(nowhere.statusCode, nowhere.body).toBe(400);
+    expect(nowhere.json().error).toBe("insufficient_storage");
+    let site = await earthSite(ctx, corp.token);
+    expect(container(site, (box) => box.shipId === surplusId).inventory.propellant).toBeCloseTo(9, 4);
+    expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBe(0);
+
+    setTank(ctx, runnerId, 151);
+    const spilled = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${surplusId}/unload`,
+      headers: auth(corp.token),
+      payload: { commodity: "propellant", tons: 9 },
+    });
+    expect(spilled.statusCode, spilled.body).toBe(200);
+    expect(spilled.json().unloaded).toBeCloseTo(9, 4);
+    expect(spilled.json().tankTons).toBeCloseTo(0, 4);
+    site = await earthSite(ctx, corp.token);
+    expect(container(site, (box) => box.shipId === surplusId).inventory.propellant).toBe(0);
+    expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBe(0);
+    expect(shipTank(ctx, runnerId)).toBeCloseTo(160, 4);
+    expect(site.inventory.propellant).toBe(0);
+  });
+
+  it("buys and accepts propellant into a warehouse, a bay, then a parked tank", async () => {
+    const ctx = await boot();
+    const buyer = await register(ctx, "Tank Buyer");
+    const seller = await register(ctx, "Tank Offer");
+    const { surplusId, runnerId } = await buyEarthHaulers(ctx, buyer.token);
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const space = market.json().space.asks[0];
+    const ask = market.json().commodities.propellant.asks[0];
+    expect((await earthSite(ctx, buyer.token)).freeStorageTons).toBe(100);
+    const tooMuch = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", commodity: "propellant", side: "buy", quantity: 81, price: 1 },
+    });
+    expect(tooMuch.statusCode, tooMuch.body).toBe(400);
+    expect(tooMuch.json().error).toBe("insufficient_storage");
+    expect(tooMuch.json().details.freeTons).toBe(80);
+
+    const leased = await ctx.app.inject({
+      method: "POST",
+      url: "/api/leases",
+      headers: auth(buyer.token),
+      payload: { warehouseId: space.warehouseId, tons: 4 },
+    });
+    expect(leased.statusCode, leased.body).toBe(200);
+    const bought = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", commodity: "propellant", side: "buy", quantity: 10, price: ask.price },
+    });
+    expect(bought.statusCode, bought.body).toBe(200);
+    expect(bought.json().filled).toBeCloseTo(10, 4);
+    let site = await earthSite(ctx, buyer.token);
+    expect(container(site, (box) => box.kind === "bay").inventory.propellant).toBeCloseTo(4, 4);
+    expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBe(0);
+    expect(shipTank(ctx, runnerId)).toBeCloseTo(86, 4);
+    expect(site.inventory.propellant).toBeCloseTo(4, 4);
+
+    stockAt(ctx, seller.id, "earth", { propellant: 250 });
+    const offer = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(seller.token),
+      payload: { toCorpId: buyer.id, bodyId: "earth", goodsOffered: [{ commodity: "propellant", tons: 6 }], creditsRequested: 100 },
+    });
+    expect(offer.statusCode, offer.body).toBe(200);
+    const accepted = await ctx.app.inject({
+      method: "POST",
+      url: `/api/offers/${offer.json().id}/accept`,
+      headers: auth(buyer.token),
+      payload: {},
+    });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    site = await earthSite(ctx, buyer.token);
+    expect(container(site, (box) => box.kind === "bay").inventory.propellant).toBeCloseTo(4, 4);
+    expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBe(0);
+    expect(shipTank(ctx, runnerId)).toBeCloseTo(92, 4);
+
+    const blocked = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(seller.token),
+      payload: { toCorpId: buyer.id, bodyId: "earth", goodsOffered: [{ commodity: "propellant", tons: 200 }], creditsRequested: 100 },
+    });
+    expect(blocked.statusCode, blocked.body).toBe(200);
+    const refused = await ctx.app.inject({
+      method: "POST",
+      url: `/api/offers/${blocked.json().id}/accept`,
+      headers: auth(buyer.token),
+      payload: {},
+    });
+    expect(refused.statusCode, refused.body).toBe(400);
+    expect(refused.json().error).toBe("insufficient_storage");
+    site = await earthSite(ctx, buyer.token);
+    expect(container(site, (box) => box.shipId === surplusId).inventory.propellant).toBe(0);
+    expect(shipTank(ctx, surplusId)).toBeCloseTo(160, 4);
+    expect(shipTank(ctx, runnerId)).toBeCloseTo(92, 4);
+
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    const route = (method: string, path: string) =>
+      schema.json().routes.find((row: { method: string; path: string }) => row.method === method && row.path === path).summary as string;
+    expect(route("POST", "/api/orders")).toContain("never a dry hold");
+    expect(route("POST", "/api/ships/:id/load")).toContain("this ship's hold");
+    expect(route("POST", "/api/ships/:id/unload")).toContain("another parked ship's tank");
+    expect(route("POST", "/api/offers/:id/accept")).toContain("never a dry hold");
+    expect(route("GET", "/api/facilities/:id")).toContain("does not enter a ship tank");
+  });
+
+  it("cancels a propellant bid when the parked tank launches before the fill", async () => {
+    const ctx = await boot();
+    const buyer = await register(ctx, "Launch Bid");
+    const seller = await register(ctx, "Launch Seller");
+    const { surplusId, runnerId } = await buyEarthHaulers(ctx, buyer.token);
+    setTank(ctx, runnerId, 130);
+    const bid = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", commodity: "propellant", side: "buy", quantity: 30, price: 1 },
+    });
+    expect(bid.statusCode, bid.body).toBe(200);
+    expect(bid.json().resting).toBeCloseTo(30, 4);
+    expect(bid.json().filled).toBe(0);
+    const launch = await ctx.app.inject({
+      method: "POST",
+      url: `/api/ships/${runnerId}/launch`,
+      headers: auth(buyer.token),
+      payload: { toBodyId: "moon", preference: "min_delta_v" },
+    });
+    expect(launch.statusCode, launch.body).toBe(200);
+    stockAt(ctx, seller.id, "earth", { propellant: 30 });
+    const sell = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(seller.token),
+      payload: { bodyId: "earth", commodity: "propellant", side: "sell", quantity: 30, price: 1 },
+    });
+    expect(sell.statusCode, sell.body).toBe(200);
+    expect(sell.json().filled).toBe(0);
+    expect(sell.json().resting).toBeCloseTo(30, 4);
+    const order = ctx.sim.db.prepare("SELECT status, qty_remaining FROM orders WHERE id = ?").get(bid.json().id) as {
+      status: string;
+      qty_remaining: number;
+    };
+    expect(order.status).toBe("cancelled");
+    expect(order.qty_remaining).toBe(0);
+    const site = await earthSite(ctx, buyer.token);
+    expect(container(site, (box) => box.shipId === surplusId).inventory.propellant).toBe(0);
+    expect(site.inventory.propellant).toBe(0);
+    const held = ctx.sim.db
+      .prepare(
+        "SELECT COALESCE(SUM(l.tons), 0) AS n FROM lots l JOIN containers c ON c.id = l.container_id WHERE c.owner_corp_id = ? AND c.body_id = 'earth' AND l.commodity = 'propellant'",
+      )
+      .get(seller.id) as { n: number };
+    expect(held.n).toBeCloseTo(30, 4);
+  });
+
+  it("keeps propellant refinery output in ground storage", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Pad Fuel");
+    const { surplusId, runnerId } = await buyEarthHaulers(ctx, corp.token);
+    putInHold(ctx, surplusId, "refined_metals", 12);
+    putInHold(ctx, surplusId, "machinery_parts", 6);
+    const job = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(corp.token),
+      payload: { bodyId: "earth", recipe: "refinery_propellant", name: "Pad LOX" },
+    });
+    expect(job.statusCode, job.body).toBe(200);
+    ctx.sim.advance(4 * 86400);
+    putInHold(ctx, surplusId, "water_ice", 20);
+    const surplusBefore = shipTank(ctx, surplusId);
+    const runnerBefore = shipTank(ctx, runnerId);
+    ctx.sim.advance(86400);
+    let site = await earthSite(ctx, corp.token);
+    expect(site.inventory.propellant).toBe(0);
+    expect(container(site, (box) => box.shipId === surplusId).inventory.propellant).toBe(0);
+    expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBe(0);
+    expect(container(site, (box) => box.shipId === surplusId).inventory.water_ice).toBeCloseTo(20, 4);
+    expect(shipTank(ctx, surplusId)).toBeCloseTo(surplusBefore, 4);
+    expect(shipTank(ctx, runnerId)).toBeCloseTo(runnerBefore, 4);
+
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const space = market.json().space.asks[0];
+    const leased = await ctx.app.inject({
+      method: "POST",
+      url: "/api/leases",
+      headers: auth(corp.token),
+      payload: { warehouseId: space.warehouseId, tons: 3 },
+    });
+    expect(leased.statusCode, leased.body).toBe(200);
+    ctx.sim.advance(86400);
+    site = await earthSite(ctx, corp.token);
+    const bay = container(site, (box) => box.kind === "bay");
+    expect(bay.inventory.propellant).toBeGreaterThan(0);
+    expect(bay.inventory.propellant).toBeLessThanOrEqual(3 + 1e-4);
+    expect(site.inventory.propellant).toBeCloseTo(bay.inventory.propellant, 4);
+    expect(container(site, (box) => box.shipId === surplusId).inventory.propellant).toBe(0);
+    expect(container(site, (box) => box.shipId === runnerId).inventory.propellant).toBe(0);
+    expect(shipTank(ctx, surplusId)).toBeCloseTo(surplusBefore, 4);
+    expect(shipTank(ctx, runnerId)).toBeCloseTo(runnerBefore, 4);
+    expect(container(site, (box) => box.shipId === surplusId).inventory.water_ice).toBeLessThan(20);
   });
 
   it("keeps reserved bay tonnes when the landlord seizes the lease", async () => {
@@ -2350,6 +2564,7 @@ type EarthSite = {
   inventory: Record<string, number>;
   containers: StorageBox[];
   warehousesOwned: Array<{ id: string; name: string; capacity: number }>;
+  freeStorageTons: number;
 };
 
 async function earthSite(ctx: AppContext, token: string): Promise<EarthSite> {
@@ -2370,6 +2585,21 @@ async function legacyToken(ctx: AppContext, name: string): Promise<string> {
   const board = await ctx.app.inject({ method: "GET", url: "/api/leaderboard" });
   const corp = board.json().find((row: { name: string }) => row.name === name) as { id: string };
   return (await ctx.app.inject({ method: "GET", url: `/api/corporations/${corp.id}/token` })).json().token as string;
+}
+
+function shipTank(ctx: AppContext, shipId: string): number {
+  return (ctx.sim.db.prepare("SELECT tank_tons AS n FROM ships WHERE id = ?").get(shipId) as { n: number }).n;
+}
+
+function setTank(ctx: AppContext, shipId: string, qty: number): void {
+  ctx.sim.db.prepare("UPDATE ships SET tank_tons = ? WHERE id = ?").run(qty, shipId);
+}
+
+function putInHold(ctx: AppContext, shipId: string, commodity: string, qty: number): void {
+  const hold = ctx.sim.db.prepare("SELECT id FROM containers WHERE ship_id = ? AND kind = 'hold'").get(shipId) as { id: string };
+  ctx.sim.db
+    .prepare("INSERT INTO lots (id, container_id, commodity, tons, reserved_tons) VALUES (?, ?, ?, ?, 0)")
+    .run(`lot_${shipId}_${commodity}`, hold.id, commodity, qty);
 }
 
 async function buyEarthHaulers(ctx: AppContext, token: string): Promise<{ surplusId: string; runnerId: string }> {
