@@ -1512,7 +1512,7 @@ describe("acs world", () => {
     }>;
     expect(routes.length).toBeGreaterThan(40);
     for (const route of routes) {
-      expect(route.method).toMatch(/^(GET|POST|DELETE)$/);
+      expect(route.method).toMatch(/^(GET|POST|PATCH|DELETE)$/);
       expect(route.path.startsWith("/")).toBe(true);
       expect(typeof route.authRequired).toBe("boolean");
       expect(route).toHaveProperty("exampleRequest");
@@ -1520,6 +1520,7 @@ describe("acs world", () => {
     }
     expect(routes.some((route) => route.path.includes("ARCHITECTURE"))).toBe(false);
     const listed = (method: string, path: string) => routes.some((route) => route.method === method && route.path === path);
+    expect(listed("PATCH", "/api/facilities/:id/shipyard-prices")).toBe(true);
     expect(listed("POST", "/api/corporations")).toBe(false);
     expect(listed("GET", "/api/corporations/:id/token")).toBe(false);
     expect(listed("POST", "/api/sim/clock")).toBe(false);
@@ -1544,137 +1545,6 @@ describe("acs world", () => {
     const snap = await ctx.app.inject({ method: "GET", url: "/api/world/snapshot" });
     expect(snap.statusCode).toBe(200);
     expect(snap.json().clock.paused).toBe(true);
-  });
-
-  it("refunds a ship cancel only from the yard's unreserved credits", async () => {
-    const ctx = await boot();
-    const builder = await register(ctx, "Hull Buyer");
-    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
-    const ask = market.json().space.asks[0];
-    const lease = await ctx.app.inject({
-      method: "POST",
-      url: "/api/leases",
-      headers: auth(builder.token),
-      payload: { warehouseId: ask.warehouseId, tons: 40 },
-    });
-    expect(lease.statusCode, lease.body).toBe(200);
-    const board = await ctx.app.inject({ method: "GET", url: "/api/leaderboard" });
-    const terra = board.json().find((entry: { name: string }) => entry.name === "Terra Directorate") as { id: string };
-    const haulerMaterials = { refined_metals: 25, machinery_parts: 10, electronics: 2 };
-
-    const claw = async (credits: number, reserved: number) => {
-      stockHauler(ctx, builder.id);
-      const job = await ctx.app.inject({
-        method: "POST",
-        url: "/api/construction",
-        headers: auth(builder.token),
-        payload: { bodyId: "earth", recipe: "hauler" },
-      });
-      expect(job.statusCode, job.body).toBe(200);
-      expect(job.json().creditsPaid).toBe(20000);
-      const row = ctx.sim.db.prepare("SELECT credits_paid, payee_corp_id FROM constructions WHERE id = ?").get(job.json().id) as {
-        credits_paid: number;
-        payee_corp_id: string;
-      };
-      expect(row.credits_paid).toBe(20000);
-      expect(row.payee_corp_id).toBe(terra.id);
-      ctx.sim.db.prepare("UPDATE corporations SET credits = ?, reserved_credits = ? WHERE id = ?").run(credits, reserved, terra.id);
-      const before = creditLedger(ctx);
-      const builderBefore = before.rows.find((entry) => entry.id === builder.id);
-      const cancelled = await ctx.app.inject({
-        method: "DELETE",
-        url: `/api/construction/${job.json().id}`,
-        headers: auth(builder.token),
-      });
-      expect(cancelled.statusCode, cancelled.body).toBe(200);
-      const after = creditLedger(ctx);
-      expect(after.sum).toBeCloseTo(before.sum, 4);
-      for (const entry of after.rows) {
-        expect(entry.credits).toBeGreaterThanOrEqual(0);
-        expect(entry.reserved_credits).toBeLessThanOrEqual(entry.credits + 1e-6);
-      }
-      return {
-        refundedCredits: cancelled.json().refundedCredits as number,
-        materials: cancelled.json().materials as Record<string, number>,
-        builderBefore: builderBefore?.credits ?? 0,
-        builderAfter: after.rows.find((entry) => entry.id === builder.id)?.credits ?? 0,
-        terra: after.rows.find((entry) => entry.id === terra.id),
-        jobId: job.json().id as string,
-      };
-    };
-
-    // Measured case: 20,000 clawback, yard left at 7,677 with 7,676 still reserved.
-    // A full clawback would leave Terra at -12,323 and reserved above credits.
-    const measured = await claw(7677, 7676);
-    expect(measured.refundedCredits).toBe(1);
-    expect(measured.materials).toEqual(haulerMaterials);
-    expect(measured.terra?.credits).toBeCloseTo(7676, 4);
-    expect(measured.terra?.reserved_credits).toBeCloseTo(7676, 4);
-    expect(measured.builderAfter).toBeCloseTo(measured.builderBefore + 1, 4);
-    expect(measured.terra?.credits).toBeGreaterThanOrEqual(0);
-    const measuredEvent = (
-      await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(builder.token) })
-    ).json().events.find((event: { type: string; payload: { id?: string } }) => event.type === "construction_cancelled" && event.payload.id === measured.jobId);
-    expect(measuredEvent.message).toMatch(/Refunded 1 cr of 20000 cr charged/);
-    expect(measuredEvent.payload.refundedCredits).toBe(1);
-
-    // The remainder is free, and it is still less than the clawback.
-    const partial = await claw(7677, 0);
-    expect(partial.refundedCredits).toBe(7677);
-    expect(partial.terra?.credits).toBeCloseTo(0, 4);
-    expect(partial.terra?.reserved_credits).toBeCloseTo(0, 4);
-    expect(partial.builderAfter).toBeCloseTo(partial.builderBefore + 7677, 4);
-
-    // Nothing unreserved. Cancelling still returns the materials and does not mint the 20,000.
-    const none = await claw(7676, 7676);
-    expect(none.refundedCredits).toBe(0);
-    expect(none.materials).toEqual(haulerMaterials);
-    expect(none.terra?.credits).toBeCloseTo(7676, 4);
-    expect(none.terra?.reserved_credits).toBeCloseTo(7676, 4);
-    expect(none.builderAfter).toBeCloseTo(none.builderBefore, 4);
-    const open = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(builder.token) })).json();
-    expect(open.constructions).toEqual([]);
-
-    // Reserved credits stay reserved when the unreserved balance still covers the payment.
-    const reservedButCovered = await claw(40000, 15000);
-    expect(reservedButCovered.refundedCredits).toBe(20000);
-    expect(reservedButCovered.terra?.credits).toBeCloseTo(20000, 4);
-    expect(reservedButCovered.terra?.reserved_credits).toBeCloseTo(15000, 4);
-    expect(reservedButCovered.builderAfter).toBeCloseTo(reservedButCovered.builderBefore + 20000, 4);
-
-    // The yard can cover the payment, so the clawback and the refund are both the full 20,000.
-    ctx.sim.db.prepare("UPDATE corporations SET credits = ?, reserved_credits = ? WHERE id = ?").run(100000, 0, terra.id);
-    const coveredBefore = creditLedger(ctx);
-    stockHauler(ctx, builder.id);
-    const coveredJob = await ctx.app.inject({
-      method: "POST",
-      url: "/api/construction",
-      headers: auth(builder.token),
-      payload: { bodyId: "earth", recipe: "hauler" },
-    });
-    expect(coveredJob.statusCode, coveredJob.body).toBe(200);
-    const coveredMid = creditLedger(ctx);
-    expect(coveredMid.sum).toBeCloseTo(coveredBefore.sum, 4);
-    expect(coveredMid.rows.find((entry) => entry.id === terra.id)?.credits).toBeCloseTo(120000, 4);
-    const covered = await ctx.app.inject({
-      method: "DELETE",
-      url: `/api/construction/${coveredJob.json().id}`,
-      headers: auth(builder.token),
-    });
-    expect(covered.statusCode, covered.body).toBe(200);
-    expect(covered.json().refundedCredits).toBe(20000);
-    const coveredAfter = creditLedger(ctx);
-    expect(coveredAfter.sum).toBeCloseTo(coveredMid.sum, 4);
-    expect(coveredAfter.rows.find((entry) => entry.id === terra.id)?.credits).toBeCloseTo(100000, 4);
-    expect(coveredAfter.rows.find((entry) => entry.id === terra.id)?.reserved_credits).toBeCloseTo(0, 4);
-    expect(coveredAfter.rows.find((entry) => entry.id === builder.id)?.credits).toBeCloseTo(
-      coveredBefore.rows.find((entry) => entry.id === builder.id)?.credits ?? 0,
-      4,
-    );
-    for (const entry of coveredAfter.rows) {
-      expect(entry.credits).toBeGreaterThanOrEqual(0);
-      expect(entry.reserved_credits).toBeLessThanOrEqual(entry.credits + 1e-6);
-    }
   });
 
   it("accepts a two-year offer, warns both parties, and shows sent mail", async () => {
@@ -3288,10 +3158,9 @@ describe("facility sites and upkeep", () => {
     expect(sell.statusCode, sell.body).toBe(200);
   });
 
-  it("scraps a yard while a ship is still being built", async () => {
+  it("refuses to scrap a yard while a ship is still being built", async () => {
     const ctx = await boot();
     const terra = await legacyToken(ctx, "Terra Directorate");
-    const terraId = (ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Terra Directorate'").get() as { id: string }).id;
     const yard = ctx.sim.db.prepare("SELECT id FROM facilities WHERE name = 'Kourou Yard'").get() as { id: string };
     const job = await ctx.app.inject({
       method: "POST",
@@ -3307,15 +3176,15 @@ describe("facility sites and upkeep", () => {
       headers: auth(terra),
       payload: {},
     });
-    expect(scrapped.statusCode, scrapped.body).toBe(200);
-    const site = ctx.sim.db.prepare("SELECT facility_id, owner_corp_id FROM sites WHERE id = ?").get(scrapped.json().siteId) as {
-      facility_id: string | null;
-      owner_corp_id: string;
-    };
-    expect(site.facility_id).toBeNull();
-    expect(site.owner_corp_id).toBe(terraId);
-    const still = ctx.sim.db.prepare("SELECT status FROM constructions WHERE id = ?").get(job.json().id) as { status: string };
+    expect(scrapped.statusCode, scrapped.body).toBe(400);
+    expect(scrapped.json().error).toBe("yard_busy");
+    const stillYard = ctx.sim.db.prepare("SELECT id FROM facilities WHERE id = ?").get(yard.id) as { id: string } | undefined;
+    expect(stillYard?.id).toBe(yard.id);
+    const still = ctx.sim.db.prepare("SELECT status, yard_id FROM constructions WHERE id = ?").get(job.json().id) as { status: string; yard_id: string };
     expect(still.status).toBe("building");
+    expect(still.yard_id).toBe(yard.id);
+    expect(job.json().creditsPaid).toBe(20000);
+    expect(job.json().yardId).toBe(yard.id);
   });
 });
 
@@ -3667,5 +3536,491 @@ describe("local exchange", () => {
       .get() as { n: number };
     expect(left.n).toBe(0);
     expect(purseOf(ctx, "ceres").credits).toBeGreaterThanOrEqual(-1e-4);
+  });
+});
+
+const HAULER_GOODS = { refined_metals: 25, machinery_parts: 10, electronics: 2 };
+
+function corpRow(ctx: AppContext, id: string): { credits: number; unpaid_fees: number; reserved_credits: number } {
+  return ctx.sim.db.prepare("SELECT credits, unpaid_fees, reserved_credits FROM corporations WHERE id = ?").get(id) as {
+    credits: number;
+    unpaid_fees: number;
+    reserved_credits: number;
+  };
+}
+
+function yardNamed(ctx: AppContext, name: string): { id: string; owner_corp_id: string } {
+  return ctx.sim.db.prepare("SELECT id, owner_corp_id FROM facilities WHERE name = ?").get(name) as { id: string; owner_corp_id: string };
+}
+
+describe("shipyard prices and build costs", () => {
+  it("charges an own-yard build into the body purse and refuses a blocked or short owner", async () => {
+    const ctx = await boot();
+    const terraToken = await legacyToken(ctx, "Terra Directorate");
+    const terra = yardNamed(ctx, "Kourou Yard").owner_corp_id;
+    const before = worldMoney(ctx);
+    const purseBefore = purseOf(ctx, "earth").credits;
+    const job = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(terraToken),
+      payload: { bodyId: "earth", recipe: "hauler", name: "Own Hull" },
+    });
+    expect(job.statusCode, job.body).toBe(200);
+    expect(job.json().creditsPaid).toBe(20000);
+    expect(job.json().yardId).toBe(yardNamed(ctx, "Kourou Yard").id);
+    expect(job.json().siteId).toBeNull();
+    const after = worldMoney(ctx);
+    expect(after.combined).toBeCloseTo(before.combined, 4);
+    expect(corpRow(ctx, terra).credits).toBeCloseTo((before.rows.find((row) => row.id === terra)?.credits ?? 0) - 20000, 4);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(purseBefore + 20000, 4);
+    const briefing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(terraToken) });
+    expect(briefing.json().constructions[0]).toMatchObject({ yardId: job.json().yardId, creditsPaid: 20000, recipe: "hauler" });
+    const cancelled = await ctx.app.inject({ method: "DELETE", url: `/api/construction/${job.json().id}`, headers: auth(terraToken) });
+    expect(cancelled.json().refundedCredits).toBe(0);
+    expect(worldMoney(ctx).combined).toBeCloseTo(after.combined, 4);
+
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(terra);
+    const blockedMoney = worldMoney(ctx).combined;
+    const blocked = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(terraToken),
+      payload: { bodyId: "earth", recipe: "tug" },
+    });
+    expect(blocked.statusCode, blocked.body).toBe(400);
+    expect(blocked.json().error).toBe("credits_negative");
+    expect(worldMoney(ctx).combined).toBeCloseTo(blockedMoney, 4);
+
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 30000, reserved_credits = 20000, unpaid_fees = 0 WHERE id = ?").run(terra);
+    const shortMoney = worldMoney(ctx).combined;
+    const short = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(terraToken),
+      payload: { bodyId: "earth", recipe: "tug" },
+    });
+    expect(short.statusCode, short.body).toBe(400);
+    expect(short.json().error).toBe("insufficient_credits");
+    expect(worldMoney(ctx).combined).toBeCloseTo(shortMoney, 4);
+    expect(ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM constructions WHERE status = 'building' AND recipe = 'tug'").get()).toEqual({ n: 0 });
+  });
+
+  it("sends a customer payment to the purse and the margin to the owner, clearing unpaid fees", async () => {
+    const ctx = await boot();
+    const buyer = await register(ctx, "Margin Buyer");
+    stockAt(ctx, buyer.id, "earth", { refined_metals: 80, machinery_parts: 40, electronics: 8 });
+    const terra = yardNamed(ctx, "Kourou Yard").owner_corp_id;
+    const solventBefore = worldMoney(ctx);
+    const purseBefore = purseOf(ctx, "earth").credits;
+    const terraBefore = corpRow(ctx, terra).credits;
+    const buyerBefore = corpRow(ctx, buyer.id).credits;
+    const priced = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "hauler" },
+    });
+    expect(priced.statusCode, priced.body).toBe(200);
+    expect(priced.json().creditsPaid).toBe(25000);
+    expect(corpRow(ctx, buyer.id).credits).toBeCloseTo(buyerBefore - 25000, 4);
+    expect(corpRow(ctx, terra).credits).toBeCloseTo(terraBefore + 5000, 4);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(purseBefore + 20000, 4);
+    expect(worldMoney(ctx).combined).toBeCloseTo(solventBefore.combined, 4);
+
+    await ctx.app.inject({ method: "DELETE", url: `/api/construction/${priced.json().id}`, headers: auth(buyer.token) });
+    ctx.sim.db.prepare("UPDATE corporations SET credits = -400, unpaid_fees = 400 WHERE id = ?").run(terra);
+    ctx.sim.db.prepare("INSERT INTO unpaid_by_body (corp_id, body_id, amount) VALUES (?, 'earth', 400)").run(terra);
+    const indebted = worldMoney(ctx);
+    const purseMid = purseOf(ctx, "earth").credits;
+    const owed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "hauler" },
+    });
+    expect(owed.statusCode, owed.body).toBe(200);
+    expect(owed.json().creditsPaid).toBe(25000);
+    const terraAfter = corpRow(ctx, terra);
+    expect(terraAfter.unpaid_fees).toBeCloseTo(0, 4);
+    expect(terraAfter.credits).toBeCloseTo(4600, 4);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(purseMid + 20000 + 400, 4);
+    expect(worldMoney(ctx).combined).toBeCloseTo(indebted.combined + 400, 4);
+    const debt = ctx.sim.db.prepare("SELECT amount FROM unpaid_by_body WHERE corp_id = ? AND body_id = 'earth'").get(terra) as { amount: number } | undefined;
+    expect(debt).toBeUndefined();
+  });
+
+  it("draws a loss-leader shortfall from the yard owner and refuses the order when the owner cannot cover it", async () => {
+    const ctx = await boot();
+    const buyer = await register(ctx, "Loss Leader");
+    stockAt(ctx, buyer.id, "earth", { refined_metals: 80, machinery_parts: 40, electronics: 8 });
+    const terraToken = await legacyToken(ctx, "Terra Directorate");
+    const terra = yardNamed(ctx, "Kourou Yard").owner_corp_id;
+    const yard = yardNamed(ctx, "Kourou Yard").id;
+    const posted = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/facilities/${yard}/shipyard-prices`,
+      headers: auth(terraToken),
+      payload: { hauler: 10000 },
+    });
+    expect(posted.statusCode, posted.body).toBe(200);
+    expect(posted.json().prices).toMatchObject({ hauler: 10000, tanker: 35000, tug: 17500 });
+    const before = worldMoney(ctx);
+    const purseBefore = purseOf(ctx, "earth").credits;
+    const terraBefore = corpRow(ctx, terra).credits;
+    const buyerBefore = corpRow(ctx, buyer.id).credits;
+    const job = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "hauler", yardId: yard },
+    });
+    expect(job.statusCode, job.body).toBe(200);
+    expect(job.json().creditsPaid).toBe(10000);
+    expect(corpRow(ctx, buyer.id).credits).toBeCloseTo(buyerBefore - 10000, 4);
+    expect(corpRow(ctx, terra).credits).toBeCloseTo(terraBefore - 10000, 4);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(purseBefore + 20000, 4);
+    expect(worldMoney(ctx).combined).toBeCloseTo(before.combined, 4);
+    const released = await ctx.app.inject({ method: "DELETE", url: `/api/construction/${job.json().id}`, headers: auth(buyer.token) });
+    expect(released.statusCode, released.body).toBe(200);
+    expect(released.json().refundedCredits).toBe(0);
+
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 1000, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(terra);
+    const stuck = worldMoney(ctx);
+    const refused = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "hauler", yardId: yard },
+    });
+    expect(refused.statusCode, refused.body).toBe(400);
+    expect(refused.json().error).toBe("yard_shortfall");
+    expect(refused.json().message).toMatch(/10000/);
+    expect(worldMoney(ctx).combined).toBeCloseTo(stuck.combined, 4);
+    expect(corpRow(ctx, terra).credits).toBeCloseTo(1000, 4);
+    expect(corpRow(ctx, buyer.id).credits).toBeCloseTo(buyerBefore - 10000, 4);
+  });
+
+  it("keeps an unpriced class closed until the owner posts a price, and lets the owner clear it", async () => {
+    const ctx = await boot();
+    const buyer = await register(ctx, "Closed Slip");
+    const stranger = await register(ctx, "Not The Yard");
+    stockAt(ctx, buyer.id, "earth", HAULER_GOODS);
+    const terraToken = await legacyToken(ctx, "Terra Directorate");
+    const yard = yardNamed(ctx, "Kourou Yard").id;
+    const mine = ctx.sim.db.prepare("SELECT id FROM facilities WHERE name = 'Atacama Open Pit'").get() as { id: string };
+    const closed = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/facilities/${yard}/shipyard-prices`,
+      headers: auth(terraToken),
+      payload: { hauler: null },
+    });
+    expect(closed.statusCode, closed.body).toBe(200);
+    expect(closed.json().prices.hauler).toBeNull();
+    const denied = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "hauler", yardId: yard },
+    });
+    expect(denied.statusCode, denied.body).toBe(400);
+    expect(denied.json().error).toBe("yard_closed");
+    const outsider = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/facilities/${yard}/shipyard-prices`,
+      headers: auth(stranger.token),
+      payload: { hauler: 1 },
+    });
+    expect(outsider.statusCode).toBe(403);
+    expect(outsider.json().error).toBe("not_owner");
+    const plant = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/facilities/${mine.id}/shipyard-prices`,
+      headers: auth(terraToken),
+      payload: { hauler: 1 },
+    });
+    expect(plant.statusCode).toBe(400);
+    expect(plant.json().error).toBe("not_shipyard");
+    const opened = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/facilities/${yard}/shipyard-prices`,
+      headers: auth(terraToken),
+      payload: { hauler: 25000 },
+    });
+    expect(opened.statusCode, opened.body).toBe(200);
+    const again = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "hauler", yardId: yard },
+    });
+    expect(again.statusCode, again.body).toBe(200);
+    expect(again.json().creditsPaid).toBe(25000);
+  });
+
+  it("selects an explicit yard, rejects a second ship, and accepts the next after finish or cancel", async () => {
+    const ctx = await boot();
+    quietBooks(ctx);
+    const buyer = await register(ctx, "Slip Picker");
+    stockAt(ctx, buyer.id, "earth", { refined_metals: 200, machinery_parts: 80, electronics: 16 });
+    const kourou = yardNamed(ctx, "Kourou Yard").id;
+    const mariner = yardNamed(ctx, "Mariner Yard").id;
+    const first = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "hauler", yardId: kourou, name: "First Slip" },
+    });
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.json().yardId).toBe(kourou);
+    const second = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "tug", yardId: kourou },
+    });
+    expect(second.statusCode, second.body).toBe(400);
+    expect(second.json().error).toBe("yard_busy");
+    const elsewhere = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "hauler", yardId: mariner },
+    });
+    expect(elsewhere.statusCode).toBe(400);
+    expect(elsewhere.json().error).toBe("wrong_body");
+    const shed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "warehouse_small", yardId: kourou },
+    });
+    expect(shed.statusCode).toBe(400);
+    expect(shed.json().error).toBe("yard_not_used");
+
+    ctx.sim.db.prepare("UPDATE constructions SET completes_at = ? WHERE id = ?").run(ctx.sim.simTime, first.json().id);
+    const beforeFinish = worldMoney(ctx).combined;
+    ctx.sim.advance(1);
+    const finished = ctx.sim.db.prepare("SELECT status FROM constructions WHERE id = ?").get(first.json().id) as { status: string };
+    expect(finished.status).toBe("complete");
+    const hull = ctx.sim.db.prepare("SELECT class, owner_corp_id FROM ships WHERE name = 'First Slip'").get() as { class: string; owner_corp_id: string };
+    expect(hull).toEqual({ class: "hauler", owner_corp_id: buyer.id });
+    expect(worldMoney(ctx).combined).toBeCloseTo(beforeFinish, 3);
+    const afterFinish = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "tug", yardId: kourou, name: "After Finish" },
+    });
+    expect(afterFinish.statusCode, afterFinish.body).toBe(200);
+    const dropped = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/construction/${afterFinish.json().id}`,
+      headers: auth(buyer.token),
+    });
+    expect(dropped.statusCode, dropped.body).toBe(200);
+    expect(dropped.json().refundedCredits).toBe(0);
+    const afterCancel = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "tug", yardId: kourou },
+    });
+    expect(afterCancel.statusCode, afterCancel.body).toBe(200);
+
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time, price_hauler, price_tanker, price_tug) VALUES ('fac_second', 'earth', ?, 'shipyard', 'Second Yard', 1, 1, NULL, 1, ?, 30000, 40000, 20000)",
+      )
+      .run(buyer.id, ctx.sim.simTime);
+    await ctx.app.inject({ method: "DELETE", url: `/api/construction/${afterCancel.json().id}`, headers: auth(buyer.token) });
+    const preferred = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "hauler" },
+    });
+    expect(preferred.statusCode, preferred.body).toBe(200);
+    expect(preferred.json().yardId).toBe("fac_second");
+    expect(preferred.json().creditsPaid).toBe(20000);
+    await ctx.app.inject({ method: "DELETE", url: `/api/construction/${preferred.json().id}`, headers: auth(buyer.token) });
+    ctx.sim.db.prepare("UPDATE facilities SET owner_corp_id = ? WHERE id = 'fac_second'").run(yardNamed(ctx, "Kourou Yard").owner_corp_id);
+    const ambiguous = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "hauler" },
+    });
+    expect(ambiguous.statusCode, ambiguous.body).toBe(400);
+    expect(ambiguous.json().error).toBe("yard_ambiguous");
+    expect(ambiguous.json().message).toMatch(/Kourou Yard/);
+    expect(ambiguous.json().message).toMatch(/Second Yard/);
+  });
+
+  it("refuses to scrap, list, or buy a shipyard that is building a ship", async () => {
+    const ctx = await boot();
+    const terraToken = await legacyToken(ctx, "Terra Directorate");
+    const buyer = await register(ctx, "Yard Buyer");
+    const yard = yardNamed(ctx, "Kourou Yard").id;
+    const listed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/list",
+      headers: auth(terraToken),
+      payload: { assetType: "facility", assetId: yard, price: 50000 },
+    });
+    expect(listed.statusCode, listed.body).toBe(200);
+    const job = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(terraToken),
+      payload: { bodyId: "earth", recipe: "hauler" },
+    });
+    expect(job.statusCode, job.body).toBe(200);
+    const relist = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/list",
+      headers: auth(terraToken),
+      payload: { assetType: "facility", assetId: yard, price: 60000 },
+    });
+    expect(relist.statusCode, relist.body).toBe(400);
+    expect(relist.json().error).toBe("yard_busy");
+    const bought = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/buy",
+      headers: auth(buyer.token),
+      payload: { assetType: "facility", assetId: yard },
+    });
+    expect(bought.statusCode, bought.body).toBe(400);
+    expect(bought.json().error).toBe("yard_busy");
+    expect(corpRow(ctx, buyer.id).credits).toBeCloseTo(buyer.credits, 4);
+    const scrapped = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${yard}/scrap`,
+      headers: auth(terraToken),
+      payload: {},
+    });
+    expect(scrapped.statusCode).toBe(400);
+    expect(scrapped.json().error).toBe("yard_busy");
+    const cancelled = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/construction/${job.json().id}`,
+      headers: auth(terraToken),
+    });
+    expect(cancelled.statusCode, cancelled.body).toBe(200);
+    const sale = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/buy",
+      headers: auth(buyer.token),
+      payload: { assetType: "facility", assetId: yard },
+    });
+    expect(sale.statusCode, sale.body).toBe(200);
+    const moved = ctx.sim.db.prepare("SELECT owner_corp_id, price_hauler, price_tanker, price_tug FROM facilities WHERE id = ?").get(yard) as {
+      owner_corp_id: string;
+      price_hauler: number | null;
+      price_tanker: number | null;
+      price_tug: number | null;
+    };
+    expect(moved.owner_corp_id).toBe(buyer.id);
+    expect(moved.price_hauler).toBeNull();
+    expect(moved.price_tanker).toBeNull();
+    expect(moved.price_tug).toBeNull();
+  });
+
+  it("returns ship materials on cancel and does not refund or mint credits", async () => {
+    const ctx = await boot();
+    quietBooks(ctx);
+    const buyer = await register(ctx, "No Refund");
+    stockAt(ctx, buyer.id, "earth", HAULER_GOODS);
+    const terra = yardNamed(ctx, "Kourou Yard").owner_corp_id;
+    const before = worldMoney(ctx);
+    const purseBefore = purseOf(ctx, "earth").credits;
+    const terraBefore = corpRow(ctx, terra).credits;
+    const started = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "hauler", name: "Purse Hauler" },
+    });
+    expect(started.statusCode, started.body).toBe(200);
+    expect(worldMoney(ctx).combined).toBeCloseTo(before.combined, 4);
+    const cancelled = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/construction/${started.json().id}`,
+      headers: auth(buyer.token),
+    });
+    expect(cancelled.statusCode, cancelled.body).toBe(200);
+    expect(cancelled.json().refundedCredits).toBe(0);
+    expect(cancelled.json().materials).toEqual(HAULER_GOODS);
+    const note = (await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(buyer.token) })).json().events.find(
+      (event: { type: string; payload: { id?: string } }) => event.type === "construction_cancelled" && event.payload.id === started.json().id,
+    );
+    expect(note.message).toMatch(/not refunded/);
+    expect(corpRow(ctx, terra).credits).toBeCloseTo(terraBefore + 5000, 4);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(purseBefore + 20000, 4);
+    expect(worldMoney(ctx).combined).toBeCloseTo(before.combined, 4);
+    expect(ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE name = 'Purse Hauler'").get()).toEqual({ n: 0 });
+
+    const again = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "earth", recipe: "hauler", name: "Purse Hauler" },
+    });
+    expect(again.statusCode, again.body).toBe(200);
+    const mid = worldMoney(ctx).combined;
+    ctx.sim.db.prepare("UPDATE constructions SET completes_at = ? WHERE id = ?").run(ctx.sim.simTime, again.json().id);
+    ctx.sim.advance(1);
+    expect((ctx.sim.db.prepare("SELECT status FROM constructions WHERE id = ?").get(again.json().id) as { status: string }).status).toBe("complete");
+    expect(ctx.sim.db.prepare("SELECT class FROM ships WHERE name = 'Purse Hauler'").get()).toEqual({ class: "hauler" });
+    expect(worldMoney(ctx).combined).toBeCloseTo(mid, 3);
+  });
+
+  it("seeds Kourou and Mariner prices and no longer claims a Luna yard", async () => {
+    const ctx = await boot();
+    const earth = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    const mars = await ctx.app.inject({ method: "GET", url: "/api/markets/mars" });
+    const moon = await ctx.app.inject({ method: "GET", url: "/api/markets/moon" });
+    const kourou = earth.json().shipyards.find((yard: { name: string }) => yard.name === "Kourou Yard");
+    const mariner = mars.json().shipyards.find((yard: { name: string }) => yard.name === "Mariner Yard");
+    expect(kourou).toMatchObject({
+      ownerName: "Terra Directorate",
+      busy: false,
+      active: true,
+      prices: { hauler: 25000, tanker: 35000, tug: 17500 },
+    });
+    expect(mariner).toMatchObject({
+      ownerName: "Mars Authority",
+      busy: false,
+      prices: { hauler: 25000, tanker: 35000, tug: 17500 },
+    });
+    expect(moon.json().shipyards).toEqual([]);
+    const snap = await ctx.app.inject({ method: "GET", url: "/api/world/snapshot" });
+    const seeded = snap.json().shipyards.map((yard: { name: string }) => yard.name).sort();
+    expect(seeded).toEqual(["Kourou Yard", "Mariner Yard"]);
+    const buyer = await register(ctx, "Moon Hull");
+    stockAt(ctx, buyer.id, "moon", HAULER_GOODS);
+    const missing = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(buyer.token),
+      payload: { bodyId: "moon", recipe: "hauler" },
+    });
+    expect(missing.statusCode, missing.body).toBe(400);
+    expect(missing.json().error).toBe("no_shipyard");
+    expect(missing.json().message).not.toMatch(/Luna/);
+    expect(missing.json().message).not.toMatch(/legacy/);
+    expect(missing.json().message).toMatch(/Earth/);
+    expect(missing.json().message).toMatch(/Mars/);
+    expect(missing.json().message).toMatch(/Moon/);
+    const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    expect(rules.json().shipyards.fixedBuildCredits).toEqual({ hauler: 20000, tanker: 28000, tug: 14000 });
+    expect(rules.json().shipyards.seeded).toEqual([
+      { name: "Kourou Yard", bodyId: "earth", owner: "Terra Directorate", prices: { hauler: 25000, tanker: 35000, tug: 17500 } },
+      { name: "Mariner Yard", bodyId: "mars", owner: "Mars Authority", prices: { hauler: 25000, tanker: 35000, tug: 17500 } },
+    ]);
+    const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
+    expect(play.body).not.toMatch(/Luna/);
+    expect(play.body).toMatch(/not refunded/);
+    expect(play.body).not.toContain("/api/sim/clock");
   });
 });

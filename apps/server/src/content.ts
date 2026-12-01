@@ -327,6 +327,9 @@ export const BUILD: Record<string, BuildRecipe> = {
   tug: { kind: "ship", shipClass: "tug", days: 3, credits: 14000, materials: { refined_metals: 14, machinery_parts: 6, electronics: 1 }, requiresShipyard: true },
 };
 
+/** Posted customer prices on the two seeded yards. A new yard stays closed until its owner posts a price. */
+export const SEEDED_YARD_PRICES = { hauler: 25_000, tanker: 35_000, tug: 17_500 };
+
 export function isCommodity(value: string): value is Commodity {
   return (COMMODITIES as readonly string[]).includes(value);
 }
@@ -427,6 +430,19 @@ export function worldRules(): Record<string, unknown> {
     shipClasses,
     production,
     build: Object.entries(BUILD).map(([id, recipe]) => ({ id, ...recipe })),
+    shipyards: {
+      classes: ["hauler", "tanker", "tug"],
+      fixedBuildCredits: {
+        hauler: BUILD.hauler?.credits ?? 0,
+        tanker: BUILD.tanker?.credits ?? 0,
+        tug: BUILD.tug?.credits ?? 0,
+      },
+      seeded: [
+        { name: "Kourou Yard", bodyId: "earth", owner: "Terra Directorate", prices: { ...SEEDED_YARD_PRICES } },
+        { name: "Mariner Yard", bodyId: "mars", owner: "Mars Authority", prices: { ...SEEDED_YARD_PRICES } },
+      ],
+      note: "Every ship build pays that class's fixedBuildCredits into the local market purse of the body where the yard stands, including a build at a yard you own. Building your own ship is never free. Each yard stores a posted customer price per class. null means that class is closed to other corporations. The owner sets or clears prices with PATCH /api/facilities/:id/shipyard-prices. A customer can order a class only where the price is a number. The customer pays that posted price. fixedBuildCredits still enters the purse. The amount above the fixed cost is paid to the yard owner and clears that owner's unpaid site fees first. A posted price below the fixed cost is a loss leader: the owner covers the difference from unreserved credits, or the order is refused. POST /api/construction accepts yardId for a ship recipe and rejects it on any other recipe. Omit yardId only when one eligible yard is clear, or when you own exactly one free yard at that body. A yard has one ship in status building at a time. Scrapping, listing, or buying that yard is refused while the job is building. Cancelling a ship build returns the materials when storage can hold them and does not refund credits. The Moon has no seeded shipyard.",
+    },
     facilitySites: {
       baseCreditsPerDay: SITE_FEE_BASE,
       addOnCreditsPerDay: { ...SITE_FEE_ADDON },

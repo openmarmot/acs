@@ -21,7 +21,7 @@ import {
   type BriefingView,
   type FoundedCorp,
 } from "./control";
-import { BodyHoldings } from "./holdings";
+import { BodyHoldings, type YardOnBody } from "./holdings";
 import { BodyMarket, type MarketView } from "./orders";
 import { CorpPanel, type CorpDetail, type CorpEvent, type CorpShip } from "./corporation";
 import { PromptModal } from "./PromptModal";
@@ -43,6 +43,16 @@ interface Snapshot {
   clock: Clock;
   ships: Array<ShipView & { ownerName: string; ownerId: string }>;
   facilities: Array<{ id: string; name: string; kind: string; bodyId: string; ownerId: string; ownerName: string; askPrice: number | null; condition: number; active: boolean }>;
+  shipyards?: Array<{
+    id: string;
+    name: string;
+    bodyId: string;
+    ownerId: string;
+    ownerName: string;
+    active: boolean;
+    busy: boolean;
+    prices: { hauler: number | null; tanker: number | null; tug: number | null };
+  }>;
   warehouses: Array<{ id: string; name: string; bodyId: string; ownerId: string; ownerName: string; capacity: number; listedTons: number; listedRate: number | null; askPrice: number | null; storedTons: number; leasedTons: number }>;
   events: Array<{ id: number; simTime: number; iso?: string; type: string; message: string }>;
   leaderboard: Array<{ id: string; name: string; credits: number; population: number; ships: number; facilities: number; legacy: boolean; lastActiveMs: number | null; color?: string }>;
@@ -61,6 +71,23 @@ interface ControlIdentity {
 }
 
 const SPEEDS = [1, 60, 240, 1000, 10000];
+
+function yardsFrom(snapshot: Snapshot | null): YardOnBody[] {
+  return (snapshot?.shipyards ?? []).map((row) => ({
+    id: row.id,
+    bodyId: row.bodyId,
+    name: row.name,
+    ownerId: row.ownerId,
+    ownerName: row.ownerName,
+    active: row.active !== false,
+    busy: row.busy === true,
+    prices: {
+      hauler: row.prices?.hauler ?? null,
+      tanker: row.prices?.tanker ?? null,
+      tug: row.prices?.tug ?? null,
+    },
+  }));
+}
 
 function parentOf(id: string): string | null {
   return getBody(id).parentId;
@@ -797,9 +824,7 @@ export function App() {
             market={market}
             sites={ownedBriefing?.sites ?? []}
             facilityBody={ownedBriefing?.facilitySites.find((row) => row.bodyId === selected) ?? null}
-            yards={(snapshot?.facilities ?? [])
-              .filter((row) => row.kind === "shipyard")
-              .map((row) => ({ bodyId: row.bodyId, name: row.name, ownerName: row.ownerName, active: row.active }))}
+            yards={yardsFrom(snapshot)}
             getToken={() => controlToken.current}
             onRejected={() => forgetControl(TOKEN_REJECTED)}
             onChanged={afterTrade}
@@ -897,9 +922,7 @@ export function App() {
           names={Object.fromEntries((snapshot?.leaderboard ?? []).map((row) => [row.id, row.name]))}
           revision={tradeEpoch}
           focusBodyId={selected}
-          yards={(snapshot?.facilities ?? [])
-            .filter((row) => row.kind === "shipyard")
-            .map((row) => ({ bodyId: row.bodyId, name: row.name, ownerName: row.ownerName, active: row.active }))}
+          yards={yardsFrom(snapshot)}
           feeRate={readFeeRate(market?.fee)}
           simTime={snapshot?.clock.simTime ?? null}
           getToken={() => controlToken.current}

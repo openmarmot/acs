@@ -219,6 +219,15 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     const corp = auth(req.headers.authorization);
     return sim.mutate(() => sim.scrapFacility(corp.id, (req.params as { id: string }).id));
   });
+  app.patch("/api/facilities/:id/shipyard-prices", async (req) => {
+    const corp = auth(req.headers.authorization);
+    const body = jsonBody(req.body);
+    const patch: Partial<Record<"hauler" | "tanker" | "tug", unknown>> = {};
+    for (const key of ["hauler", "tanker", "tug"] as const) {
+      if (Object.prototype.hasOwnProperty.call(body, key)) patch[key] = body[key];
+    }
+    return sim.mutate(() => sim.setShipyardPrices(corp.id, (req.params as { id: string }).id, patch));
+  });
   app.get("/api/warehouses/:id", async (req) => sim.warehouseDetail((req.params as { id: string }).id));
   app.get("/api/leases/:id", async (req) => sim.leaseDetail((req.params as { id: string }).id));
   app.get("/api/routes/plan", async (req) => {
@@ -369,7 +378,9 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     const name = body.name === undefined || body.name === null ? undefined : String(body.name);
     const rawSite = body.siteId === undefined || body.siteId === null ? "" : String(body.siteId).trim();
     const siteId = rawSite === "" ? undefined : rawSite;
-    return sim.mutate(() => sim.construct(corp.id, String(body.bodyId ?? ""), String(body.recipe ?? ""), name, siteId));
+    const rawYard = body.yardId === undefined || body.yardId === null ? "" : String(body.yardId).trim();
+    const yardId = rawYard === "" ? undefined : rawYard;
+    return sim.mutate(() => sim.construct(corp.id, String(body.bodyId ?? ""), String(body.recipe ?? ""), name, siteId, yardId));
   });
   app.delete("/api/construction/:id", async (req) => {
     const corp = auth(req.headers.authorization);

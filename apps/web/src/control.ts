@@ -239,6 +239,8 @@ export interface ConstructionView {
   recipe: string;
   name: string | null;
   completesIso: string;
+  yardId: string | null;
+  creditsPaid: number | null;
 }
 
 export interface FacilityPlotView {
@@ -640,6 +642,8 @@ function parseConstruction(raw: unknown): ConstructionView | null {
     recipe: asString(row.recipe) ?? "",
     name: asString(row.name),
     completesIso: asString(row.completesIso) ?? "",
+    yardId: asString(row.yardId),
+    creditsPaid: asNumber(row.creditsPaid),
   };
 }
 
@@ -1831,10 +1835,20 @@ export interface RecipeView {
   requiresShipyard: boolean;
 }
 
+export interface ShipPrices {
+  hauler: number | null;
+  tanker: number | null;
+  tug: number | null;
+}
+
 export interface YardFact {
+  id: string;
   name: string;
+  ownerId: string;
   ownerName: string;
   active: boolean;
+  busy: boolean;
+  prices: ShipPrices;
 }
 
 export interface ConstructResult {
@@ -1884,7 +1898,7 @@ export const LIST_WAREHOUSE_NOTE =
   "The ask is for this station. The server refuses the listing while your own cargo is still in it. Leased bays can stay.";
 
 export const CANCEL_CONSTRUCT_NOTE =
-  "Cancelling returns the material tonnes. Credits are refunded in full unless they were paid to a yard; then only that owner's unreserved balance comes back, and it does not go negative. If the materials will not fit, the server refuses and refunds nothing.";
+  "Cancelling returns the material tonnes when storage can hold them. Facility and warehouse credits are refunded. Ship-build credits are not refunded: the fixed cost stays in the local market purse, and a yard's margin is not clawed back. If the materials will not fit, the server refuses and changes nothing.";
 
 export const END_LEASE_NOTE =
   "The server ends an empty, paid-up lease. If the bay still holds cargo, or rent is unpaid, it refuses and the lease stays. A successful response is ok and does not describe cargo.";
@@ -2088,6 +2102,45 @@ export function materialLines(recipe: RecipeView, site: SiteView | null, place: 
   });
 }
 
+export function priceForClass(prices: ShipPrices, recipeId: string): number | null {
+  if (recipeId === "hauler" || recipeId === "tanker" || recipeId === "tug") return prices[recipeId];
+  return null;
+}
+
+/** What the builder pays. Null means that class is closed at someone else's yard. */
+export function shipBuildCharge(recipe: RecipeView, yard: YardFact, corpId: string | null): number | null {
+  if (!recipe.requiresShipyard) return recipe.credits;
+  if (corpId != null && yard.ownerId === corpId) return recipe.credits;
+  return priceForClass(yard.prices, recipe.id);
+}
+
+export function yardOptionLabel(yard: YardFact, recipeId: string): string {
+  const state = !yard.active ? "inactive" : yard.busy ? "busy" : "free";
+  const price = priceForClass(yard.prices, recipeId);
+  const posted = price == null ? `${recipeId} closed` : `${recipeId} ${formatCredits(price)} cr`;
+  return `${yard.name} · ${yard.ownerName} · ${state} · ${posted}`;
+}
+
+export function shipCostLine(recipe: RecipeView, yard: YardFact | null, corpId: string | null): string {
+  const time = `Build time ${formatAmount(recipe.days)} days.`;
+  if (!yard) return `Fixed build cost ${formatCredits(recipe.credits)} cr, paid into the local market purse. No shipyard is selected. ${time}`;
+  const own = corpId != null && yard.ownerId === corpId;
+  if (own) {
+    return `Your yard ${yard.name}. You pay the fixed build cost ${formatCredits(recipe.credits)} cr into the local market purse. ${time}`;
+  }
+  const posted = priceForClass(yard.prices, recipe.id);
+  if (posted == null) {
+    return `${yard.name} has not posted a ${recipe.id} price. That class is closed. The fixed build cost is ${formatCredits(recipe.credits)} cr. ${time}`;
+  }
+  const split =
+    posted > recipe.credits
+      ? ` ${formatCredits(posted - recipe.credits)} cr of that is the yard's margin.`
+      : posted < recipe.credits
+        ? ` The yard covers the ${formatCredits(recipe.credits - posted)} cr shortfall.`
+        : "";
+  return `${yard.name} posted price ${formatCredits(posted)} cr. The fixed build cost ${formatCredits(recipe.credits)} cr goes to the local market purse.${split} ${time}`;
+}
+
 export function constructionGate(input: { recipe: RecipeView; place: string; deposits: Record<string, number> | null; shipyards: readonly YardFact[] }): string {
   const recipe = input.recipe;
   if (recipe.requiresDeposit) {
@@ -2105,9 +2158,14 @@ export function constructionGate(input: { recipe: RecipeView; place: string; dep
   }
   if (recipe.requiresShipyard) {
     const active = input.shipyards.filter((yard) => yard.active);
-    if (active.length === 0) return `Ships are built at a shipyard. ${input.place} has none in the snapshot.`;
-    const names = active.map((yard) => `${yard.name} (${yard.ownerName})`).join(", ");
-    return `Ships are built at a shipyard. ${input.place} has ${names}. Recipe credits are paid to the yard's owner, unless you own the yard, in which case you are not charged.`;
+    if (active.length === 0) return `Ships are built at a shipyard. ${input.place} has none in the snapshot. Kourou Yard is at Earth and Mariner Yard is at Mars. The Moon has no seeded yard.`;
+    const lines = active.map((yard) => {
+      const prices = (["hauler", "tanker", "tug"] as const)
+        .map((cls) => (yard.prices[cls] == null ? `${cls} closed` : `${cls} ${formatCredits(yard.prices[cls] ?? 0)} cr`))
+        .join(", ");
+      return `${yard.name} (${yard.ownerName}, ${yard.busy ? "busy" : "free"}): ${prices}`;
+    });
+    return `Ships are built at a shipyard. ${input.place} has ${lines.join("; ")}. Your own yard charges the fixed recipe cost into the local market purse. Another corporation's yard charges its posted price. A closed class cannot be ordered.`;
   }
   return `Materials must be unreserved on site at ${input.place}. This recipe does not require a deposit or a shipyard.`;
 }
@@ -2186,6 +2244,23 @@ export function parseSpaceBook(value: unknown): { asks: SpaceAskView[]; bids: Sp
   return { asks, bids };
 }
 
+export function parsePostedPrice(raw: string, label: string): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: null };
+  return parseNonNegative(trimmed, label);
+}
+
+export function parseShipPrices(value: unknown): ShipPrices | null {
+  const row = asRecord(value);
+  if (!row || !("hauler" in row) || !("tanker" in row) || !("tug" in row)) return null;
+  const read = (key: "hauler" | "tanker" | "tug"): number | null => {
+    if (row[key] == null) return null;
+    const amount = asNumber(row[key]);
+    return amount == null || amount < 0 ? null : amount;
+  };
+  return { hauler: read("hauler"), tanker: read("tanker"), tug: read("tug") };
+}
+
 export function parseNonNegative(raw: string, label: string): { ok: true; value: number } | { ok: false; error: string } {
   const value = Number(raw.trim());
   if (!Number.isFinite(value) || value < 0) return { ok: false, error: `${label} must be 0 or more.` };
@@ -2220,17 +2295,32 @@ export async function unlistOwnedAsset(token: string, assetType: "facility" | "w
   if (!res.ok) throw new Error(failureMessage(res, body));
 }
 
-export async function startConstruction(token: string, bodyId: string, recipe: string, name: string, siteId?: string): Promise<ConstructResult> {
+export async function startConstruction(token: string, bodyId: string, recipe: string, name: string, siteId?: string, yardId?: string): Promise<ConstructResult> {
   const payload: Record<string, string> = { bodyId, recipe };
   const trimmed = name.trim();
   if (trimmed) payload.name = trimmed;
   const plot = siteId?.trim();
   if (plot) payload.siteId = plot;
+  const yard = yardId?.trim();
+  if (yard) payload.yardId = yard;
   const { res, body } = await sendJson(token, "/api/construction", "POST", payload);
   if (!res.ok) throw new Error(failureMessage(res, body));
   const parsed = parseConstructResult(body);
   if (!parsed) throw new Error("The server did not describe the construction.");
   return parsed;
+}
+
+export async function setShipyardPrices(
+  token: string,
+  facilityId: string,
+  prices: ShipPrices,
+): Promise<{ id: string; prices: ShipPrices }> {
+  const { res, body } = await sendJson(token, `/api/facilities/${encodeURIComponent(facilityId)}/shipyard-prices`, "PATCH", prices);
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const id = body ? asString(body.id) : null;
+  const parsed = parseShipPrices(body?.prices);
+  if (!id || !parsed) throw new Error("The server did not describe the shipyard prices.");
+  return { id, prices: parsed };
 }
 
 export async function scrapFacility(token: string, facilityId: string): Promise<{ id: string; siteId: string; mineRight: string | null }> {

@@ -31,6 +31,7 @@ import {
   PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
   REFERENCE_PRICES,
+  SEEDED_YARD_PRICES,
   SHIP_CLASSES,
   STARTING_CREDITS,
   TRANSFORMS,
@@ -117,6 +118,9 @@ interface Facility {
   ask_price: number | null;
   condition: number;
   created_sim_time: number;
+  price_hauler: number | null;
+  price_tanker: number | null;
+  price_tug: number | null;
 }
 
 interface Warehouse {
@@ -1574,6 +1578,12 @@ export class Simulation {
     if (assetType === "facility") {
       const fac = this.facility(assetId);
       if (fac.owner_corp_id !== corpId) throw new ApiError(403, "not_owner", "You do not own that facility.");
+      if (fac.kind === "shipyard" && price != null) {
+        const building = this.yardJob(fac.id);
+        if (building) {
+          throw new ApiError(400, "yard_busy", `${fac.name} is building ${building.id}. Cancel that ship before listing the yard.`);
+        }
+      }
       const previous = fac.ask_price;
       run(this.db, "UPDATE facilities SET ask_price = ? WHERE id = ?", price, fac.id);
       this.noteDelist(corpId, "facility", fac.id, fac.name, previous, price);
@@ -1634,6 +1644,12 @@ export class Simulation {
     } else if (assetType === "facility") {
       const fac = this.facility(assetId);
       if (fac.ask_price == null) throw new ApiError(400, "not_for_sale", `Facility ${fac.name} is not listed.`);
+      if (fac.kind === "shipyard") {
+        const building = this.yardJob(fac.id);
+        if (building) {
+          throw new ApiError(400, "yard_busy", `${fac.name} is building ${building.id}. That ship has to finish or be cancelled before the yard can be sold.`);
+        }
+      }
       sellerId = fac.owner_corp_id;
       price = fac.ask_price;
       label = fac.name;
@@ -1677,7 +1693,12 @@ export class Simulation {
       run(this.db, "UPDATE ships SET owner_corp_id = ?, ask_price = NULL WHERE id = ?", corpId, assetId);
       run(this.db, "UPDATE containers SET owner_corp_id = ? WHERE ship_id = ?", corpId, assetId);
     } else if (assetType === "facility") {
-      run(this.db, "UPDATE facilities SET owner_corp_id = ?, ask_price = NULL WHERE id = ?", corpId, assetId);
+      run(
+        this.db,
+        "UPDATE facilities SET owner_corp_id = ?, ask_price = NULL, price_hauler = NULL, price_tanker = NULL, price_tug = NULL WHERE id = ?",
+        corpId,
+        assetId,
+      );
       run(this.db, "UPDATE sites SET owner_corp_id = ?, ask_price = NULL WHERE facility_id = ?", corpId, assetId);
     } else if (assetType === "site") {
       run(this.db, "UPDATE sites SET owner_corp_id = ?, ask_price = NULL WHERE id = ?", corpId, assetId);
@@ -1706,13 +1727,142 @@ export class Simulation {
     return { price, fee, feeRate: FEE, buyerPaid, sellerReceived: price, conveyed };
   }
 
+  private activeYards(bodyId: string): Facility[] {
+    return all<Facility>(
+      this.db,
+      "SELECT * FROM facilities WHERE body_id = ? AND kind = 'shipyard' AND active = 1 ORDER BY name, id",
+      bodyId,
+    );
+  }
+
+  private yardJob(yardId: string): { id: string } | undefined {
+    return get<{ id: string }>(this.db, "SELECT id FROM constructions WHERE yard_id = ? AND status = 'building' LIMIT 1", yardId);
+  }
+
+  private postedPrice(yard: Facility, shipClass: string): number | null {
+    const raw = shipClass === "hauler" ? yard.price_hauler : shipClass === "tanker" ? yard.price_tanker : shipClass === "tug" ? yard.price_tug : null;
+    if (raw == null) return null;
+    return tons(raw);
+  }
+
+  private priceView(yard: Facility): { hauler: number | null; tanker: number | null; tug: number | null } {
+    return {
+      hauler: this.postedPrice(yard, "hauler"),
+      tanker: this.postedPrice(yard, "tanker"),
+      tug: this.postedPrice(yard, "tug"),
+    };
+  }
+
+  private describeYard(yard: Facility, shipClass: string): string {
+    const price = this.postedPrice(yard, shipClass);
+    const job = this.yardJob(yard.id);
+    const owner = this.requireCorp(yard.owner_corp_id).name;
+    const posted = price == null ? `${shipClass} closed` : `${shipClass} ${price} cr`;
+    const state = job ? `busy (${job.id})` : "free";
+    return `${yard.name} (${yard.id}, ${owner}, ${state}, ${posted})`;
+  }
+
+  private shipyardListings(bodyId?: string): Array<{
+    id: string;
+    name: string;
+    bodyId: string;
+    ownerId: string;
+    ownerName: string;
+    active: boolean;
+    busy: boolean;
+    activeJobId: string | null;
+    prices: { hauler: number | null; tanker: number | null; tug: number | null };
+  }> {
+    const rows = bodyId
+      ? all<Facility>(this.db, "SELECT * FROM facilities WHERE kind = 'shipyard' AND body_id = ? ORDER BY name, id", bodyId)
+      : all<Facility>(this.db, "SELECT * FROM facilities WHERE kind = 'shipyard' ORDER BY body_id, name, id");
+    return rows.map((yard) => {
+      const job = this.yardJob(yard.id);
+      return {
+        id: yard.id,
+        name: yard.name,
+        bodyId: yard.body_id,
+        ownerId: yard.owner_corp_id,
+        ownerName: this.requireCorp(yard.owner_corp_id).name,
+        active: yard.active === 1,
+        busy: job != null,
+        activeJobId: job?.id ?? null,
+        prices: this.priceView(yard),
+      };
+    });
+  }
+
+  private chooseYard(corpId: string, bodyId: string, shipClass: string, yardId: string | undefined): Facility {
+    if (yardId) {
+      const yard = this.facility(yardId);
+      if (yard.kind !== "shipyard") {
+        throw new ApiError(400, "not_shipyard", `${yard.name} is a ${yard.kind}, not a shipyard.`);
+      }
+      if (yard.body_id !== bodyId) {
+        throw new ApiError(400, "wrong_body", `${yard.name} is at ${yard.body_id}, not ${bodyId}.`);
+      }
+      if (yard.active !== 1) {
+        throw new ApiError(400, "yard_inactive", `${yard.name} is not active.`);
+      }
+      const job = this.yardJob(yard.id);
+      if (job) {
+        throw new ApiError(400, "yard_busy", `${yard.name} is already building ${job.id}. A shipyard builds one ship at a time.`);
+      }
+      if (yard.owner_corp_id !== corpId && this.postedPrice(yard, shipClass) == null) {
+        throw new ApiError(400, "yard_closed", `${yard.name} has not posted a ${shipClass} price. The owner must open that class before a customer can order it.`);
+      }
+      return yard;
+    }
+    const yards = this.activeYards(bodyId);
+    if (yards.length === 0) {
+      throw new ApiError(
+        400,
+        "no_shipyard",
+        `Ships are built at a shipyard. ${bodyId} has none. Build a shipyard there, or order at Earth or Mars. Kourou Yard is at Earth and Mariner Yard is at Mars. The Moon has no seeded shipyard.`,
+      );
+    }
+    const free = (yard: Facility) => this.yardJob(yard.id) == null;
+    const ownFree = yards.filter((yard) => yard.owner_corp_id === corpId && free(yard));
+    if (ownFree.length === 1) return ownFree[0]!;
+    const eligible = yards.filter((yard) => free(yard) && (yard.owner_corp_id === corpId || this.postedPrice(yard, shipClass) != null));
+    if (eligible.length === 1) return eligible[0]!;
+    const describe = (list: Facility[]) => list.map((yard) => this.describeYard(yard, shipClass)).join("; ");
+    if (ownFree.length > 1 || eligible.length > 1) {
+      const list = ownFree.length > 1 ? ownFree : eligible;
+      throw new ApiError(400, "yard_ambiguous", `More than one shipyard can build ${shipClass} at ${bodyId}. Pass yardId. ${describe(list)}.`);
+    }
+    const busy = yards.filter((yard) => !free(yard));
+    if (busy.length === yards.length) {
+      throw new ApiError(400, "yard_busy", `Every shipyard at ${bodyId} is already building a ship. ${describe(busy)}.`);
+    }
+    throw new ApiError(400, "yard_closed", `No shipyard at ${bodyId} is open for a ${shipClass} order. A customer needs a posted price. ${describe(yards)}.`);
+  }
+
+  /** credits >= 0 after the cost, and the unreserved balance covers it. */
+  private requireSpend(corp: Corp, cost: number, action: string): void {
+    const charge = tons(cost);
+    if (charge <= 1e-9) return;
+    this.assertCanSpend(corp, charge, action);
+    const freeCredits = tons(corp.credits - corp.reserved_credits);
+    if (freeCredits + 1e-6 < charge) {
+      const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
+      throw new ApiError(
+        400,
+        "insufficient_credits",
+        `${action} You have ${freeCredits.toFixed(2)} cr free. Credits are ${corp.credits.toFixed(2)} and unpaid site fees are ${unpaid.toFixed(2)} cr.`,
+        { credits: corp.credits, reservedCredits: corp.reserved_credits, unpaidFees: unpaid, freeCredits, cost: charge },
+      );
+    }
+  }
+
   construct(
     corpId: string,
     bodyIdRaw: string,
     recipeId: string,
     nameRaw?: string,
     siteIdRaw?: string,
-  ): { id: string; completesAt: number; creditsPaid: number; name: string | null; siteId: string | null } {
+    yardIdRaw?: string,
+  ): { id: string; completesAt: number; creditsPaid: number; name: string | null; siteId: string | null; yardId: string | null } {
     const bodyId = this.body(bodyIdRaw);
     const recipe = BUILD[recipeId];
     if (!recipe) {
@@ -1720,6 +1870,9 @@ export class Simulation {
     }
     if (siteIdRaw && recipe.kind !== "facility") {
       throw new ApiError(400, "site_not_used", `Recipe ${recipeId} is a ${recipe.kind}. Warehouses and ships do not use facility sites. Omit siteId.`);
+    }
+    if (yardIdRaw && !recipe.requiresShipyard) {
+      throw new ApiError(400, "yard_not_used", `Recipe ${recipeId} is a ${recipe.kind}. Only a ship recipe takes yardId.`);
     }
     if (recipe.requiresDeposit && depositOf(bodyId, recipe.requiresDeposit) <= 0) {
       const present = Object.entries(DEPOSITS[bodyId] ?? {})
@@ -1731,13 +1884,28 @@ export class Simulation {
         `${bodyId} has no ${recipe.requiresDeposit} deposit, so ${recipeId} cannot be built there. Deposits here: ${present.join(", ") || "none"}.`,
       );
     }
-    let payee: string | null = null;
+    let yard: Facility | null = null;
+    let creditsPaid = tons(recipe.credits);
+    let fixed = 0;
+    let margin = 0;
+    let shortfall = 0;
     if (recipe.requiresShipyard) {
-      const yard = get<Facility>(this.db, "SELECT * FROM facilities WHERE body_id = ? AND kind = 'shipyard' AND active = 1 LIMIT 1", bodyId);
-      if (!yard) {
-        throw new ApiError(400, "no_shipyard", `Ships are built at a shipyard. ${bodyId} has none. Build a shipyard there, or construct at Earth, Luna, or Mars where the legacy yards are.`);
+      const shipClass = recipe.shipClass;
+      if (!shipClass) throw new ApiError(500, "bad_recipe", `Recipe ${recipeId} requires a shipyard but has no ship class.`);
+      yard = this.chooseYard(corpId, bodyId, shipClass, yardIdRaw);
+      const own = yard.owner_corp_id === corpId;
+      fixed = tons(recipe.credits);
+      if (own) {
+        creditsPaid = fixed;
+      } else {
+        const posted = this.postedPrice(yard, shipClass);
+        if (posted == null) {
+          throw new ApiError(400, "yard_closed", `${yard.name} has not posted a ${shipClass} price. The owner must open that class before a customer can order it.`);
+        }
+        creditsPaid = posted;
+        margin = tons(Math.max(0, creditsPaid - fixed));
+        shortfall = tons(Math.max(0, fixed - creditsPaid));
       }
-      payee = yard.owner_corp_id;
     }
     for (const [commodity, need] of Object.entries(recipe.materials)) {
       const have = this.available(corpId, bodyId, commodity);
@@ -1751,17 +1919,18 @@ export class Simulation {
       }
     }
     const corp = this.requireCorp(corpId);
-    const creditsLeave = payee === corpId ? 0 : recipe.credits;
-    this.assertCanSpend(corp, creditsLeave, `${recipeId} costs ${recipe.credits} cr.`);
-    const freeCredits = corp.credits - corp.reserved_credits;
-    if (creditsLeave > 1e-9 && freeCredits + 1e-6 < creditsLeave) {
-      const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
-      throw new ApiError(
-        400,
-        "insufficient_credits",
-        `${recipeId} costs ${recipe.credits} cr. You have ${freeCredits.toFixed(2)} cr free. Credits are ${corp.credits.toFixed(2)} and unpaid site fees are ${unpaid.toFixed(2)} cr.`,
-        { credits: corp.credits, unpaidFees: unpaid, freeCredits },
-      );
+    this.requireSpend(corp, creditsPaid, `${recipeId} costs ${creditsPaid} cr.`);
+    if (yard && shortfall > 0) {
+      const owner = this.requireCorp(yard.owner_corp_id);
+      const action = `${yard.name} posts ${recipe.shipClass} at ${creditsPaid} cr, under the fixed build cost of ${fixed} cr. The owner must cover ${shortfall} cr.`;
+      try {
+        this.requireSpend(owner, shortfall, action);
+      } catch (error) {
+        if (error instanceof ApiError) {
+          throw new ApiError(400, "yard_shortfall", `${error.message} The order was refused and nothing was charged.`, error.details);
+        }
+        throw error;
+      }
     }
     const id = nid("job");
     const siteId = recipe.kind === "facility" ? this.prepareFacilitySite(corpId, bodyId, recipeId, siteIdRaw, id) : null;
@@ -1769,40 +1938,44 @@ export class Simulation {
       const got = this.draw(corpId, bodyId, commodity, need ?? 0);
       if (got + 1e-6 < (need ?? 0)) throw new ApiError(400, "insufficient_goods", `Could only draw ${got} t of ${commodity}.`);
     }
-    if (creditsLeave > 0) {
-      this.debitCredits(corp.id, creditsLeave);
-      if (payee) this.receiveCredits(payee, creditsLeave);
+    if (creditsPaid > 0) this.debitCredits(corp.id, creditsPaid);
+    if (yard && fixed > 0) {
+      if (shortfall > 0) this.debitCredits(yard.owner_corp_id, shortfall);
+      this.addPurse(bodyId, fixed);
+      if (margin > 0) this.receiveCredits(yard.owner_corp_id, margin);
     }
     const completesAt = this.simTime + recipe.days * 86400;
     const name = this.optionalName(nameRaw);
+    const yardId = yard?.id ?? null;
     run(
       this.db,
-      "INSERT INTO constructions (id, corp_id, body_id, recipe, completes_at, status, created_sim_time, credits_paid, payee_corp_id, name, site_id) VALUES (?, ?, ?, ?, ?, 'building', ?, ?, ?, ?, ?)",
+      "INSERT INTO constructions (id, corp_id, body_id, recipe, completes_at, status, created_sim_time, credits_paid, payee_corp_id, name, site_id, yard_id) VALUES (?, ?, ?, ?, ?, 'building', ?, ?, ?, ?, ?, ?)",
       id,
       corpId,
       bodyId,
       recipeId,
       completesAt,
       this.simTime,
-      creditsLeave,
-      payee,
+      creditsPaid,
+      null,
       name,
       siteId,
+      yardId,
     );
-    this.log("construction", `${corp.name} started ${recipeId} at ${bodyId}${name ? ` (${name})` : ""}.`, {
+    const where = yard ? ` at ${yard.name}` : "";
+    this.log("construction", `${corp.name} started ${recipeId} at ${bodyId}${where}${name ? ` (${name})` : ""}. Charged ${creditsPaid} cr.`, {
       corpId,
       public: true,
-      payload: { id, completesAt, creditsPaid: creditsLeave, payeeCorpId: payee, name, siteId },
+      payload: { id, completesAt, creditsPaid, fixedCredits: yard ? fixed : null, margin, shortfall, name, siteId, yardId },
     });
-    return { id, completesAt, creditsPaid: creditsLeave, name, siteId };
+    return { id, completesAt, creditsPaid, name, siteId, yardId };
   }
 
   /**
-   * Cancel a job that has not completed. Every material tonne goes back into storage at
-   * that body. Credits that were not paid to another corporation are returned in full.
-   * Credits paid to a shipyard owner are clawed back only from that owner's unreserved
-   * balance, and the builder is refunded only that amount. A balance stays at or above
-   * zero, reserved credits are not seized, and the shortfall is not minted.
+   * Cancel a job that has not completed. Materials return to the builder at that body
+   * when free storage can hold them. Facility and warehouse credits are refunded in full,
+   * because that charge was not paid to anyone. A ship build does not refund credits:
+   * the fixed cost stays in the local market purse, and a yard margin is not clawed back.
    */
   cancelConstruction(corpId: string, jobId: string): { id: string; refundedCredits: number; materials: Record<string, number> } {
     const job = get<ConstructionRow>(this.db, "SELECT * FROM constructions WHERE id = ?", jobId);
@@ -1836,10 +2009,11 @@ export class Simulation {
       }
     }
     const charged = tons(job.credits_paid ?? 0);
-    // No payee: the charge was destroyed when the job started, so the refund recreates it.
-    // A payee was paid, so the refund can only move credits that owner still has free.
-    let refund = job.payee_corp_id ? 0 : charged;
-    if (charged > 0 && job.payee_corp_id && job.payee_corp_id !== corpId) {
+    // A ship build already moved credits into the local purse and, when priced above
+    // cost, to the yard owner. Neither side is refunded or clawed back.
+    // No payee: a facility or warehouse charge was destroyed when the job started, so the refund recreates it.
+    let refund = job.yard_id || job.payee_corp_id ? 0 : charged;
+    if (!job.yard_id && charged > 0 && job.payee_corp_id && job.payee_corp_id !== corpId) {
       const payee = this.requireCorp(job.payee_corp_id);
       const credits = tons(payee.credits);
       const floor = Math.max(0, tons(payee.reserved_credits));
@@ -1858,7 +2032,11 @@ export class Simulation {
     }
     run(this.db, "UPDATE constructions SET status = 'cancelled' WHERE id = ?", job.id);
     const corp = this.requireCorp(corpId);
-    const creditNote = charged > refund ? `Refunded ${refund} cr of ${charged} cr charged` : `Refunded ${refund} cr`;
+    const creditNote = job.yard_id
+      ? `Ship-build credits are not refunded (${charged} cr stays paid)`
+      : charged > refund
+        ? `Refunded ${refund} cr of ${charged} cr charged`
+        : `Refunded ${refund} cr`;
     this.log(
       "construction_cancelled",
       `${corp.name} cancelled ${job.recipe} at ${job.body_id}. ${creditNote} and ${tons(materialTons)} t of materials.`,
@@ -3234,9 +3412,19 @@ export class Simulation {
     const standing = all<StandingRow>(this.db, "SELECT * FROM standing_orders WHERE corp_id = ? AND active = 1", corpId);
     const incoming = all<OfferRow>(this.db, "SELECT * FROM offers WHERE to_corp_id = ? AND status = 'open'", corpId);
     const outgoing = all<OfferRow>(this.db, "SELECT * FROM offers WHERE from_corp_id = ? AND status = 'open'", corpId);
-    const jobs = all<{ id: string; body_id: string; recipe: string; completes_at: number; status: string; name: string | null; site_id: string | null }>(
+    const jobs = all<{
+      id: string;
+      body_id: string;
+      recipe: string;
+      completes_at: number;
+      status: string;
+      name: string | null;
+      site_id: string | null;
+      yard_id: string | null;
+      credits_paid: number;
+    }>(
       this.db,
-      "SELECT id, body_id, recipe, completes_at, status, name, site_id FROM constructions WHERE corp_id = ? AND status = 'building'",
+      "SELECT id, body_id, recipe, completes_at, status, name, site_id, yard_id, credits_paid FROM constructions WHERE corp_id = ? AND status = 'building'",
       corpId,
     );
     const alerts: string[] = [...this.reservationAlerts(corpId)];
@@ -3294,6 +3482,8 @@ export class Simulation {
         recipe: job.recipe,
         name: job.name,
         siteId: job.site_id,
+        yardId: job.yard_id,
+        creditsPaid: tons(job.credits_paid ?? 0),
         completesAt: job.completes_at,
         completesIso: simTimeToIso(job.completes_at),
         status: job.status,
@@ -3416,6 +3606,7 @@ export class Simulation {
         bids: bids.map((bid) => ({ id: bid.id, corpId: bid.corp_id, tons: bid.tons, maxRate: bid.max_rate })),
       },
       assets: this.assetListings(bodyId),
+      shipyards: this.shipyardListings(bodyId),
       facilitySites: this.bodyFacilitySites(bodyId),
     };
   }
@@ -3469,7 +3660,7 @@ export class Simulation {
     )
       .reverse()
       .map((row) => ({ id: row.id, simTime: row.sim_time, iso: simTimeToIso(row.sim_time), type: row.type, message: row.message }));
-    return { clock: this.clockView(), ships, facilities, warehouses, events, leaderboard: this.leaderboard() };
+    return { clock: this.clockView(), ships, facilities, shipyards: this.shipyardListings(), warehouses, events, leaderboard: this.leaderboard() };
   }
 
   leaderboard(): unknown[] {
@@ -3559,6 +3750,7 @@ export class Simulation {
       "construction",
       "construction_done",
       "construction_cancelled",
+      "shipyard_prices",
       "lease",
       "seizure",
     ];
@@ -3606,6 +3798,7 @@ export class Simulation {
       inventory: null,
       askPrice: fac.ask_price,
       forSale: fac.ask_price == null ? null : { askPrice: fac.ask_price },
+      ...(fac.kind === "shipyard" ? { prices: this.priceView(fac), busy: this.yardJob(fac.id) != null } : {}),
       events: this.recentAssetEvents([fac.id], [fac.name]),
     };
   }
@@ -4400,8 +4593,11 @@ export class Simulation {
     capacity: number;
     tonnesPerDay: number | null;
     output: string | null;
+    prices?: { hauler: number | null; tanker: number | null; tug: number | null };
+    busy?: boolean;
   } {
     const production = this.facilityProduction(fac);
+    const shipyard = fac.kind === "shipyard";
     return {
       id: fac.id,
       name: fac.name,
@@ -4413,6 +4609,7 @@ export class Simulation {
       capacity: fac.capacity,
       tonnesPerDay: production.tonnesPerDay,
       output: production.output,
+      ...(shipyard ? { prices: this.priceView(fac), busy: this.yardJob(fac.id) != null } : {}),
     };
   }
 
@@ -4637,6 +4834,17 @@ export class Simulation {
     );
   }
 
+  private postYardPrices(facilityId: string, prices: { hauler: number; tanker: number; tug: number }): void {
+    run(
+      this.db,
+      "UPDATE facilities SET price_hauler = ?, price_tanker = ?, price_tug = ? WHERE id = ?",
+      prices.hauler,
+      prices.tanker,
+      prices.tug,
+      facilityId,
+    );
+  }
+
   private seedFacility(corpId: string, bodyId: string, kind: string, name: string, capacity: number, ask: number | null): string {
     const id = this.insertFacility(corpId, bodyId, kind, name, capacity, ask);
     run(
@@ -4652,17 +4860,59 @@ export class Simulation {
     return id;
   }
 
+  setShipyardPrices(
+    corpId: string,
+    facilityId: string,
+    patch: Partial<Record<"hauler" | "tanker" | "tug", unknown>>,
+  ): { id: string; prices: { hauler: number | null; tanker: number | null; tug: number | null } } {
+    const fac = this.facility(facilityId);
+    if (fac.owner_corp_id !== corpId) throw new ApiError(403, "not_owner", "You can only set prices on a shipyard you own.");
+    if (fac.kind !== "shipyard") throw new ApiError(400, "not_shipyard", `${fac.name} is a ${fac.kind}, not a shipyard.`);
+    const keys = ["hauler", "tanker", "tug"] as const;
+    const present = keys.filter((key) => Object.prototype.hasOwnProperty.call(patch, key));
+    if (present.length === 0) {
+      throw new ApiError(400, "bad_price", "Send hauler, tanker, and/or tug. A number >= 0 opens that class. null closes it.");
+    }
+    const next = { hauler: fac.price_hauler, tanker: fac.price_tanker, tug: fac.price_tug };
+    for (const key of present) {
+      const value = patch[key];
+      if (value === null) {
+        next[key] = null;
+        continue;
+      }
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+        throw new ApiError(400, "bad_price", `${key} must be a number >= 0, or null to close that class.`);
+      }
+      next[key] = tons(value);
+    }
+    run(this.db, "UPDATE facilities SET price_hauler = ?, price_tanker = ?, price_tug = ? WHERE id = ?", next.hauler, next.tanker, next.tug, fac.id);
+    const owner = this.requireCorp(corpId);
+    const posted = keys.map((key) => (next[key] == null ? `${key} closed` : `${key} ${next[key]} cr`)).join(", ");
+    this.log("shipyard_prices", `${owner.name} posted customer prices at ${fac.name}: ${posted}.`, {
+      corpId,
+      public: true,
+      payload: { facilityId: fac.id, prices: { hauler: next.hauler, tanker: next.tanker, tug: next.tug } },
+    });
+    return { id: fac.id, prices: { hauler: next.hauler, tanker: next.tanker, tug: next.tug } };
+  }
+
   scrapFacility(corpId: string, facilityId: string): { id: string; siteId: string; mineRight: string | null } {
     const fac = this.facility(facilityId);
     if (fac.owner_corp_id !== corpId) throw new ApiError(403, "not_owner", "You can only scrap a facility you own.");
     const site = this.siteForFacility(fac.id);
     if (!site || site.owner_corp_id !== corpId) throw new ApiError(500, "corrupt", `Facility ${fac.id} is not on a site you own.`);
+    if (fac.kind === "shipyard") {
+      const building = this.yardJob(fac.id);
+      if (building) {
+        throw new ApiError(400, "yard_busy", `${fac.name} is building ${building.id}. Cancel that ship before scrapping the yard.`);
+      }
+    }
     const job = get<{ id: string }>(this.db, "SELECT id FROM constructions WHERE site_id = ? AND status = 'building'", site.id);
     if (job) {
       throw new ApiError(
         400,
         "site_busy",
-        `Construction ${job.id} is already pointed at site ${site.id}. Cancel that job before scrapping the plant. A ship still being built does not block scrapping a yard.`,
+        `Construction ${job.id} is already pointed at site ${site.id}. Cancel that job before scrapping the plant.`,
       );
     }
     if (fac.ask_price != null) this.noteDelist(corpId, "facility", fac.id, fac.name, fac.ask_price, null);
@@ -4794,7 +5044,7 @@ export class Simulation {
     this.seedFacility(terra, "earth", "factory_parts", "Quito Machine Works", 4, null);
     this.seedFacility(terra, "earth", "factory_electronics", "Guayaquil Electronics", 1.2, null);
     this.seedFacility(terra, "earth", "factory_life_support", "Amazon Closed Loop", 5, null);
-    this.seedFacility(terra, "earth", "shipyard", "Kourou Yard", 1, null);
+    this.postYardPrices(this.seedFacility(terra, "earth", "shipyard", "Kourou Yard", 1, null), SEEDED_YARD_PRICES);
 
     this.seedFacility(luna, "moon", "mine_water", "Shackleton Ice", 10, null);
     this.seedFacility(luna, "moon", "mine_metal", "Mare Regolith", 8, null);
@@ -4807,7 +5057,7 @@ export class Simulation {
     this.seedFacility(mars, "mars", "mine_metal", "Tharsis Cut", 10, null);
     this.seedFacility(mars, "mars", "refinery_propellant", "Hellas LOX/LH2", 8, null);
     this.seedFacility(mars, "mars", "factory_life_support", "Valles Greenhouse", 4, null);
-    this.seedFacility(mars, "mars", "shipyard", "Mariner Yard", 1, null);
+    this.postYardPrices(this.seedFacility(mars, "mars", "shipyard", "Mariner Yard", 1, null), SEEDED_YARD_PRICES);
 
     this.stock(terra, "earth", "metal_ore", 400);
     this.stock(terra, "earth", "refined_metals", 350);
@@ -4882,6 +5132,7 @@ interface ConstructionRow {
   credits_paid: number;
   payee_corp_id: string | null;
   site_id: string | null;
+  yard_id: string | null;
 }
 
 interface SiteRow {
