@@ -2645,6 +2645,25 @@ function siteCount(ctx: AppContext, bodyId?: string): number {
   return (ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM sites").get() as { n: number }).n;
 }
 
+function siteFeeRows(ctx: AppContext): Array<{
+  id: number;
+  corp_id: string;
+  message: string;
+  public: number;
+  payload: { unpaidFees: number; credits: number; charged?: number; paid?: number; short?: number };
+}> {
+  const rows = ctx.sim.db
+    .prepare("SELECT id, corp_id, message, public, payload_json AS payload FROM events WHERE type = 'site_fee' ORDER BY id ASC")
+    .all() as Array<{ id: number; corp_id: string; message: string; public: number; payload: string }>;
+  return rows.map((row) => ({
+    id: row.id,
+    corp_id: row.corp_id,
+    message: row.message,
+    public: row.public,
+    payload: JSON.parse(row.payload) as { unpaidFees: number; credits: number; charged?: number; paid?: number; short?: number },
+  }));
+}
+
 describe("facility sites and upkeep", () => {
   it("publishes caps and fees, including Enceladus", async () => {
     const ctx = await boot();
@@ -3077,6 +3096,134 @@ describe("facility sites and upkeep", () => {
       payload: { bodyId: "deimos", commodity: "refined_metals", side: "sell", quantity: 1, price: 10 },
     });
     expect(sellOrder.statusCode, sellOrder.body).toBe(200);
+  });
+
+  it("logs site_fee only when unpaid fees start or clear", async () => {
+    const ctx = await boot();
+    quietBooks(ctx);
+    const solvent = await register(ctx, "Fee Quiet");
+    const broke = await register(ctx, "Fee Arrears");
+    const payer = await register(ctx, "Fee Payer");
+    const stamp = ctx.sim.simTime;
+    for (const [corpId, bodyId] of [
+      [solvent.id, "ceres"],
+      [broke.id, "vesta"],
+    ] as const) {
+      ctx.sim.db
+        .prepare(
+          "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES (?, ?, ?, NULL, NULL, NULL, NULL, ?)",
+        )
+        .run(`site_${bodyId}_${corpId}`, bodyId, corpId, stamp);
+    }
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 100000, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(solvent.id);
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 10, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(broke.id);
+    const step = 6 * 3600;
+    const tickFee = dailySiteFee(null) * (step / 86400);
+    expect(tickFee).toBeCloseTo(6.25, 6);
+
+    ctx.sim.advance(step);
+    expect(siteFeeRows(ctx)).toEqual([]);
+    expect(corpRow(ctx, solvent.id).credits).toBeCloseTo(100000 - tickFee, 4);
+    expect(corpRow(ctx, solvent.id).unpaid_fees).toBeCloseTo(0, 4);
+    expect(corpRow(ctx, broke.id).credits).toBeCloseTo(10 - tickFee, 4);
+    expect(corpRow(ctx, broke.id).unpaid_fees).toBeCloseTo(0, 4);
+    expect(purseOf(ctx, "ceres").credits).toBeCloseTo(tickFee, 4);
+    expect(purseOf(ctx, "vesta").credits).toBeCloseTo(tickFee, 4);
+
+    ctx.sim.advance(step);
+    const entered = siteFeeRows(ctx);
+    expect(entered).toHaveLength(1);
+    expect(entered[0]?.corp_id).toBe(broke.id);
+    expect(entered[0]?.public).toBe(0);
+    expect(entered[0]?.message).toMatch(/unpaid site fees/i);
+    expect(entered[0]?.message).toMatch(/spending is blocked/i);
+    expect(entered[0]?.payload.unpaidFees).toBeCloseTo(2.5, 4);
+    expect(entered[0]?.payload.credits).toBeCloseTo(-2.5, 4);
+    expect(entered[0]?.payload.charged).toBeCloseTo(tickFee, 4);
+    expect(entered[0]?.payload.paid).toBeCloseTo(3.75, 4);
+    expect(entered[0]?.payload.short).toBeCloseTo(2.5, 4);
+    expect(corpRow(ctx, broke.id).unpaid_fees).toBeCloseTo(2.5, 4);
+    expect(corpRow(ctx, broke.id).credits).toBeCloseTo(-2.5, 4);
+
+    ctx.sim.advance(step);
+    ctx.sim.advance(step);
+    expect(siteFeeRows(ctx)).toHaveLength(1);
+    expect(corpRow(ctx, broke.id).credits).toBeCloseTo(-15, 4);
+    expect(corpRow(ctx, broke.id).unpaid_fees).toBeCloseTo(15, 4);
+    const owing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(broke.token) });
+    expect(owing.json().corp.unpaidFees).toBeCloseTo(15, 4);
+    expect(owing.json().corp.spendingBlocked).toBe(true);
+
+    const partial = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(payer.token),
+      payload: { toCorpId: broke.id, bodyId: "vesta", creditsOffered: 5 },
+    });
+    expect(partial.statusCode, partial.body).toBe(200);
+    const partialAccept = await ctx.app.inject({
+      method: "POST",
+      url: `/api/offers/${partial.json().id}/accept`,
+      headers: auth(broke.token),
+      payload: {},
+    });
+    expect(partialAccept.statusCode, partialAccept.body).toBe(200);
+    expect(siteFeeRows(ctx)).toHaveLength(1);
+    expect(corpRow(ctx, broke.id).unpaid_fees).toBeCloseTo(10, 4);
+    expect(corpRow(ctx, broke.id).credits).toBeCloseTo(-10, 4);
+
+    const payoff = await ctx.app.inject({
+      method: "POST",
+      url: "/api/offers",
+      headers: auth(payer.token),
+      payload: { toCorpId: broke.id, bodyId: "vesta", creditsOffered: 40 },
+    });
+    expect(payoff.statusCode, payoff.body).toBe(200);
+    const cleared = await ctx.app.inject({
+      method: "POST",
+      url: `/api/offers/${payoff.json().id}/accept`,
+      headers: auth(broke.token),
+      payload: {},
+    });
+    expect(cleared.statusCode, cleared.body).toBe(200);
+    const settled = siteFeeRows(ctx);
+    expect(settled).toHaveLength(2);
+    expect(settled[1]?.corp_id).toBe(broke.id);
+    expect(settled[1]?.public).toBe(0);
+    expect(settled[1]?.message).toMatch(/cleared/i);
+    expect(settled[1]?.message).toMatch(/unblocked/i);
+    expect(settled[1]?.payload.unpaidFees).toBeCloseTo(0, 4);
+    expect(settled[1]?.payload.credits).toBeCloseTo(30, 4);
+    expect(corpRow(ctx, broke.id).unpaid_fees).toBeCloseTo(0, 4);
+    expect(corpRow(ctx, broke.id).credits).toBeCloseTo(30, 4);
+    const clearedBrief = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(broke.token) });
+    expect(clearedBrief.json().corp.unpaidFees).toBeCloseTo(0, 4);
+    expect(clearedBrief.json().corp.spendingBlocked).toBe(false);
+
+    ctx.sim.advance(step);
+    ctx.sim.advance(step);
+    expect(siteFeeRows(ctx)).toHaveLength(2);
+    expect(corpRow(ctx, broke.id).unpaid_fees).toBeCloseTo(0, 4);
+    expect(corpRow(ctx, broke.id).credits).toBeCloseTo(30 - 2 * tickFee, 4);
+    expect(corpRow(ctx, solvent.id).unpaid_fees).toBeCloseTo(0, 4);
+    expect(corpRow(ctx, solvent.id).credits).toBeCloseTo(100000 - 6 * tickFee, 4);
+    expect(purseOf(ctx, "vesta").credits).toBeCloseTo(6 * tickFee, 4);
+    expect(purseOf(ctx, "ceres").credits).toBeCloseTo(6 * tickFee, 4);
+
+    const own = await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(broke.token) });
+    const ownFees = own.json().events.filter((event: { type: string }) => event.type === "site_fee") as Array<{
+      public: boolean;
+      message: string;
+    }>;
+    expect(ownFees).toHaveLength(2);
+    expect(ownFees.every((event) => event.public === false)).toBe(true);
+    expect(ownFees[0]?.message).toMatch(/spending is blocked/i);
+    expect(ownFees[1]?.message).toMatch(/cleared/i);
+    expect(ownFees[1]?.message).toMatch(/unblocked/i);
+    const hidden = await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(payer.token) });
+    expect(hidden.json().events.filter((event: { type: string }) => event.type === "site_fee")).toHaveLength(0);
+    const quiet = await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(solvent.token) });
+    expect(quiet.json().events.filter((event: { type: string }) => event.type === "site_fee")).toHaveLength(0);
   });
 
   it("drops a new site claim when that job is cancelled and keeps an owned site", async () => {

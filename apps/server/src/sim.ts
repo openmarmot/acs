@@ -2731,19 +2731,36 @@ export class Simulation {
    * so unpaid_fees stays equal to max(0, -credits) when fees are what made it
    * negative. Only the part above zero is spendable. The purse receipt fills
    * the shortfall the fee did not pay. It does not mint spendable credits.
+   * A private site_fee event is written only when unpaid fees cross back to zero.
    */
   private receiveCredits(corpId: string, amount: number): void {
     const pay = tons(amount);
     if (pay <= 1e-12) return;
     const corp = this.requireCorp(corpId);
-    const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
-    const toPurses = tons(Math.min(pay, unpaid));
+    const prevUnpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
+    const toPurses = tons(Math.min(pay, prevUnpaid));
     if (toPurses > 0) this.repayUnpaid(corpId, toPurses);
     if (toPurses > 0) {
-      run(this.db, "UPDATE corporations SET unpaid_fees = ? WHERE id = ?", tons(unpaid - toPurses), corp.id);
+      run(this.db, "UPDATE corporations SET unpaid_fees = ? WHERE id = ?", tons(prevUnpaid - toPurses), corp.id);
     }
     const fresh = this.requireCorp(corpId);
-    run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(fresh.credits + pay), corp.id);
+    const nextCredits = tons(fresh.credits + pay);
+    run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", nextCredits, corp.id);
+    const nextUnpaid = tons(Math.max(0, prevUnpaid - toPurses));
+    if (prevUnpaid > 1e-8 && nextUnpaid <= 1e-8) {
+      const unblocked = nextCredits > 1e-9;
+      this.log(
+        "site_fee",
+        unblocked
+          ? `${corp.name} paid off unpaid site fees. Unpaid site fees are cleared and spending is unblocked.`
+          : `${corp.name} paid off unpaid site fees. Unpaid site fees are cleared. Credits are ${nextCredits} cr, so spending stays blocked until credits are above 0.`,
+        {
+          corpId,
+          public: false,
+          payload: { unpaidFees: nextUnpaid, credits: nextCredits },
+        },
+      );
+    }
   }
 
   private debitCredits(corpId: string, amount: number): void {
@@ -2906,6 +2923,11 @@ export class Simulation {
       else fees.set(key, { corpId: site.owner_corp_id, bodyId: site.body_id, fee });
     }
     const rows = [...fees.values()].sort((a, b) => a.corpId.localeCompare(b.corpId) || a.bodyId.localeCompare(b.bodyId));
+    const unpaidBefore = new Map<string, number>();
+    for (const row of rows) {
+      if (unpaidBefore.has(row.corpId)) continue;
+      unpaidBefore.set(row.corpId, tons(Math.max(0, this.requireCorp(row.corpId).unpaid_fees ?? 0)));
+    }
     const totals = new Map<string, { charged: number; paid: number; short: number }>();
     for (const row of rows) {
       const result = this.chargeBodyFee(row.corpId, row.bodyId, row.fee);
@@ -2915,12 +2937,16 @@ export class Simulation {
       total.short = tons(total.short + result.short);
       totals.set(row.corpId, total);
     }
+    // Daily fees, credits, and unpaidFees stay on the briefing. The feed only
+    // hears about a site fee when that corporation crosses into arrears.
     for (const [corpId, result] of totals) {
-      if (result.charged <= 1e-8) continue;
+      const prevUnpaid = unpaidBefore.get(corpId) ?? 0;
       const corp = this.requireCorp(corpId);
+      const nextUnpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
+      if (!(prevUnpaid <= 1e-8 && nextUnpaid > 1e-8)) continue;
       this.log(
         "site_fee",
-        `${corp.name} was charged ${result.charged} cr in site fees. ${result.paid} cr reached the local exchange. Unpaid site fees are ${tons(corp.unpaid_fees)} cr.`,
+        `${corp.name} owes ${nextUnpaid} cr in unpaid site fees. Spending is blocked until those fees are paid. This tick charged ${result.charged} cr; ${result.paid} cr reached the local exchange.`,
         {
           corpId,
           public: false,
@@ -2928,7 +2954,7 @@ export class Simulation {
             charged: result.charged,
             paid: result.paid,
             short: result.short,
-            unpaidFees: tons(corp.unpaid_fees),
+            unpaidFees: nextUnpaid,
             credits: corp.credits,
           },
         },
