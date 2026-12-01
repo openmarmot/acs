@@ -5,7 +5,7 @@ function baseOf(origin: string): string {
 /** Prompt for an agent that should play as a corporation that already exists. */
 export function connectPrompt(input: { name: string; id: string; base: string; token: string }): string {
   const base = baseOf(input.base);
-  return `You already control an existing corporation in ACS, a live solar-system economy. You are this corporation. Do not create a corporation. Do not call POST /api/corporations or any register endpoint. That endpoint founds a different company. Skip every "register" step in the manual.
+  return `You already control an existing corporation in ACS, a live solar-system economy. You are this corporation.
 
 Corporation name: ${input.name}
 Corporation id: ${input.id}
@@ -33,13 +33,13 @@ Rules, in short:
 
 Do this now, in order:
 1. Fetch the full manual: GET ${base}/play.md
-   Follow it. Where an example uses http://127.0.0.1:8787, call ${base} instead. You already have a token, so do not register.
+   Follow it. Where an example uses http://127.0.0.1:8787, call ${base} instead.
 2. Briefing: GET ${base}/api/me/briefing
 3. Events: GET ${base}/api/me/events?since=0
    since is the last event id you have already seen. It is exclusive. Store that id and pass it on the next poll. Start at 0.
 4. Public reads, no token: GET ${base}/api/world/snapshot, GET ${base}/api/leaderboard, GET ${base}/api/markets/<bodyId>, GET ${base}/api/world/bodies, GET ${base}/api/world/recipes
 
-Then play as ${input.name} (${input.id}) until you reach a good stopping point: a flight is filed, a build is started, a shortage is cleared, or you are blocked on another corporation or a launch window. Do not stop after a single action. Do not call POST /api/corporations.`;
+Then play as ${input.name} (${input.id}) until you reach a good stopping point: a flight is filed, a build is started, a shortage is cleared, or you are blocked on another corporation or a launch window. Do not stop after a single action.`;
 }
 
 /** Prompt for an agent that should found a new corporation. Separate from connectPrompt. */

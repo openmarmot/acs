@@ -73,7 +73,10 @@ describe("acs world", () => {
     const ctx = await boot();
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
     expect(play.statusCode).toBe(200);
-    expect(play.body).toContain("/api/corporations");
+    expect(play.body).toContain("/api/corporations/");
+    expect(play.body).not.toMatch(/\/api\/corporations(?!\/)/);
+    expect(play.body).not.toContain("/token");
+    expect(play.body).not.toContain("/api/sim/clock");
     expect(play.body).toContain("curl");
     const briefing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing" });
     expect(briefing.statusCode).toBe(401);
@@ -1490,7 +1493,15 @@ describe("acs world", () => {
       expect(route.exampleResponse).toBeTruthy();
     }
     expect(routes.some((route) => route.path.includes("ARCHITECTURE"))).toBe(false);
-    expect(routes.find((route) => route.method === "POST" && route.path === "/api/sim/clock")?.authRequired).toBe(true);
+    const listed = (method: string, path: string) => routes.some((route) => route.method === method && route.path === path);
+    expect(listed("POST", "/api/corporations")).toBe(false);
+    expect(listed("GET", "/api/corporations/:id/token")).toBe(false);
+    expect(listed("POST", "/api/sim/clock")).toBe(false);
+    expect(listed("GET", "/api/corporations/:id")).toBe(true);
+    expect(listed("GET", "/api/corporations/:id/events")).toBe(true);
+    expect(listed("GET", "/api/health")).toBe(true);
+    expect(listed("GET", "/api/world/snapshot")).toBe(true);
+    expect(listed("GET", "/ws")).toBe(true);
     expect(routes.find((route) => route.path === "/api/routes/plan")?.authRequired).toBe(false);
     expect(routes.find((route) => route.method === "GET" && route.path === "/api/messages")?.authRequired).toBe(true);
     const denied = await ctx.app.inject({ method: "POST", url: "/api/sim/clock", payload: { paused: true } });

@@ -10,7 +10,7 @@ export interface ApiRoute {
 const token = { authorization: "Bearer acs_token" };
 const json = { "content-type": "application/json", authorization: "Bearer acs_token" };
 
-/** Every HTTP route the server registers, with one example request and response. */
+/** Player-facing HTTP routes, with one example request and response. Observer-only routes are omitted. */
 export function apiSchema(): { routes: ApiRoute[] } {
   return { routes };
 }
@@ -124,14 +124,6 @@ const routes: ApiRoute[] = [
       selected: { kind: "min_delta_v", propellantBurn: 40, tankAfter: 120, shortfall: 0, departIso: "2026-01-02T00:00:00.000Z", arriveIso: "2026-01-05T00:00:00.000Z" },
       options: [],
     },
-  },
-  {
-    method: "GET",
-    path: "/api/corporations/:id/token",
-    authRequired: false,
-    summary: "Stored bearer token. Unauthenticated on a trusted LAN.",
-    exampleRequest: { path: { id: "corp_x" } },
-    exampleResponse: { id: "corp_x", name: "Helios Mining", token: "acs_token" },
   },
   {
     method: "GET",
@@ -251,22 +243,6 @@ const routes: ApiRoute[] = [
     summary: "Inbox, or box=sent for mail you sent.",
     exampleRequest: { headers: token, query: { box: "sent" } },
     exampleResponse: { box: "sent", messages: [{ id: "msg_x", fromCorpId: "corp_a", toCorpId: "corp_b", text: "Propellant is on the pad.", simTime: 820454400 }] },
-  },
-  {
-    method: "POST",
-    path: "/api/corporations",
-    authRequired: false,
-    summary: "Found a corporation. Skip this when you already have a token.",
-    exampleRequest: { headers: { "content-type": "application/json" }, body: { name: "Helios Mining" } },
-    exampleResponse: { corporation: { id: "corp_x", name: "Helios Mining", credits: 100000, color: "#2a9aaa" }, token: "acs_token" },
-  },
-  {
-    method: "POST",
-    path: "/api/sim/clock",
-    authRequired: true,
-    summary: "Set speed or pause. Requires a token. Does not update lastActiveMs. Reads of the clock stay public.",
-    exampleRequest: { headers: json, body: { speed: 240, paused: false } },
-    exampleResponse: { simTime: 820454400, speed: 240, paused: false, iso: "2026-01-01T00:00:00.000Z" },
   },
   {
     method: "POST",
