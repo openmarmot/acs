@@ -1067,17 +1067,28 @@ export interface BookLevel {
   qty: number;
   price: number;
   corpId: string;
+  marketMaker: boolean;
+  ownerName: string;
+}
+
+export function bookOwnerLabel(level: { marketMaker?: boolean; ownerName?: string | null; corpId?: string | null }): string {
+  if (level.marketMaker) return "Local Exchange";
+  const name = level.ownerName?.trim();
+  if (name) return name;
+  return level.corpId ?? "";
 }
 
 function asLevel(raw: unknown, commodity: string, side: "buy" | "sell"): BookLevel | null {
   const row = asRecord(raw);
   if (!row) return null;
   const id = asString(row.id);
-  const corpId = asString(row.corpId);
+  const corpId = asString(row.corpId) ?? "";
   const qty = asNumber(row.qty);
   const price = asNumber(row.price);
-  if (!id || !corpId || qty == null || price == null) return null;
-  return { id, commodity, side, qty, price, corpId };
+  const marketMaker = row.marketMaker === true;
+  if (!id || qty == null || price == null) return null;
+  if (!corpId && !marketMaker) return null;
+  return { id, commodity, side, qty, price, corpId, marketMaker, ownerName: bookOwnerLabel({ marketMaker, ownerName: asString(row.ownerName), corpId }) };
 }
 
 export function bookLevels(commodities: unknown): BookLevel[] {

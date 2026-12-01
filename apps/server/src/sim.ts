@@ -18,20 +18,31 @@ import {
   DEFAULT_SPEED,
   DEPOSITS,
   ELEC_PER_PERSON_DAY,
+  EXCHANGE_CLAMP_MAX,
+  EXCHANGE_CLAMP_MIN,
   FEE,
   GRACE_S,
   LIFE_PER_PERSON_DAY,
+  LOCAL_EXCHANGE_NAME,
   MAX_OFFER_TTL_S,
   MINE_OUTPUT,
   OFFER_EXPIRING_SOON_S,
+  OPENING_EXCHANGE_STOCK,
   PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
+  REFERENCE_PRICES,
   SHIP_CLASSES,
   STARTING_CREDITS,
   TRANSFORMS,
   WORKERS,
   dailySiteFee,
   depositOf,
+  driftExchangeMid,
+  exchangeAskPrice,
+  exchangeBidPrice,
+  exchangeBodyIds,
+  exchangeTargetMid,
+  exchangeTargetStock,
   isCommodity,
   mineCapFor,
   mineDepositForKind,
@@ -123,7 +134,7 @@ interface Warehouse {
 interface Order {
   id: string;
   body_id: string;
-  corp_id: string;
+  corp_id: string | null;
   commodity: string;
   side: string;
   qty_remaining: number;
@@ -131,6 +142,7 @@ interface Order {
   status: string;
   standing_id: string | null;
   created_sim_time: number;
+  exchange: number;
 }
 
 interface Lease {
@@ -820,7 +832,16 @@ export class Simulation {
     }
   }
 
+  private isExchange(order: { exchange?: number; corp_id: string | null }): boolean {
+    return order.exchange === 1 || order.corp_id == null;
+  }
+
   private releaseOrderReservations(order: Order): void {
+    if (this.isExchange(order)) {
+      if (order.side === "buy") this.releasePurseReserve(order.body_id, order.qty_remaining * order.price * (1 + FEE));
+      else this.releaseStockReserve(order.body_id, order.commodity, order.qty_remaining);
+      return;
+    }
     const rows = all<{ id: string; lot_id: string; tons: number; credits: number }>(
       this.db,
       "SELECT * FROM reservations WHERE order_id = ?",
@@ -836,7 +857,7 @@ export class Simulation {
       }
       run(this.db, "DELETE FROM reservations WHERE id = ?", res.id);
     }
-    if (order.side === "buy") {
+    if (order.side === "buy" && order.corp_id) {
       const corp = this.requireCorp(order.corp_id);
       const release = order.qty_remaining * order.price * (1 + FEE);
       run(this.db, "UPDATE corporations SET reserved_credits = ? WHERE id = ?", Math.max(0, tons(corp.reserved_credits - release)), corp.id);
@@ -979,72 +1000,117 @@ export class Simulation {
         commodity,
       );
       if (!buy || !sell || buy.price + 1e-9 < sell.price) return;
-      if (buy.corp_id === sell.corp_id) {
+      const buyExchange = this.isExchange(buy);
+      const sellExchange = this.isExchange(sell);
+      if (buyExchange && sellExchange) {
+        const newer = buy.created_sim_time >= sell.created_sim_time ? buy : sell;
+        this.forceCancel(newer, "Cancelled a local-exchange quote that crossed another local-exchange quote.");
+        continue;
+      }
+      if (!buyExchange && !sellExchange && buy.corp_id === sell.corp_id) {
         this.forceCancel(sell, "Cancelled a self-crossing sell so the book cannot trade with itself.");
         continue;
       }
-      const space = this.freeStorage(buy.corp_id, bodyId, commodity);
-      if (space <= 1e-6) {
-        this.forceCancel(buy, `Buy cancelled: no free storage left at ${bodyId} to receive ${commodity}.`);
-        continue;
+      let space = Number.POSITIVE_INFINITY;
+      if (!buyExchange) {
+        space = this.freeStorage(buy.corp_id!, bodyId, commodity);
+        if (space <= 1e-6) {
+          this.forceCancel(buy, `Buy cancelled: no free storage left at ${bodyId} to receive ${commodity}.`);
+          continue;
+        }
       }
       const price = buy.created_sim_time <= sell.created_sim_time ? buy.price : sell.price;
       let qty = Math.min(buy.qty_remaining, sell.qty_remaining, space);
-      const reservations = all<{ id: string; lot_id: string; tons: number }>(
-        this.db,
-        "SELECT * FROM reservations WHERE order_id = ? AND tons > 1e-9 ORDER BY id",
-        sell.id,
-      );
-      let moved = 0;
-      let left = qty;
-      const touched = new Set<string>();
-      for (const res of reservations) {
-        if (left <= 1e-9) break;
-        const lot = get<Lot>(this.db, "SELECT * FROM lots WHERE id = ?", res.lot_id);
-        if (!lot) {
-          run(this.db, "DELETE FROM reservations WHERE id = ?", res.id);
+      if (buyExchange) {
+        const purse = this.readPurse(bodyId);
+        const unit = price * (1 + FEE);
+        const affordable = unit > 1e-12 ? purse.credits / unit : 0;
+        qty = Math.min(qty, affordable);
+        if (qty <= 1e-8) {
+          this.forceCancel(buy, "Buy cancelled: the local exchange purse cannot cover the price and the buyer fee.");
           continue;
         }
-        touched.add(lot.container_id);
-        const part = tons(Math.min(left, res.tons, lot.tons, lot.reserved_tons));
-        if (part <= 0) continue;
-        const nextTons = tons(lot.tons - part);
-        const nextRes = tons(lot.reserved_tons - part);
-        if (nextTons <= 1e-9) run(this.db, "DELETE FROM lots WHERE id = ?", lot.id);
-        else run(this.db, "UPDATE lots SET tons = ?, reserved_tons = ? WHERE id = ?", nextTons, Math.max(0, nextRes), lot.id);
-        const resLeft = tons(res.tons - part);
-        if (resLeft <= 1e-9) run(this.db, "DELETE FROM reservations WHERE id = ?", res.id);
-        else run(this.db, "UPDATE reservations SET tons = ? WHERE id = ?", resLeft, res.id);
-        moved += part;
-        left -= part;
+      }
+      const touched = new Set<string>();
+      let taken = 0;
+      if (sellExchange) {
+        const stock = this.readStock(bodyId, commodity);
+        taken = tons(Math.min(qty, stock.tons, stock.reserved_tons));
+        if (taken <= 1e-8) {
+          this.forceCancel(sell, "Sell cancelled: the local exchange no longer holds that commodity.");
+          continue;
+        }
+      } else {
+        const reservations = all<{ id: string; lot_id: string; tons: number }>(
+          this.db,
+          "SELECT * FROM reservations WHERE order_id = ? AND tons > 1e-9 ORDER BY id",
+          sell.id,
+        );
+        let left = qty;
+        for (const res of reservations) {
+          if (left <= 1e-9) break;
+          const lot = get<Lot>(this.db, "SELECT * FROM lots WHERE id = ?", res.lot_id);
+          if (!lot) {
+            run(this.db, "DELETE FROM reservations WHERE id = ?", res.id);
+            continue;
+          }
+          touched.add(lot.container_id);
+          const part = tons(Math.min(left, res.tons, lot.tons, lot.reserved_tons));
+          if (part <= 0) continue;
+          const nextTons = tons(lot.tons - part);
+          const nextRes = tons(lot.reserved_tons - part);
+          if (nextTons <= 1e-9) run(this.db, "DELETE FROM lots WHERE id = ?", lot.id);
+          else run(this.db, "UPDATE lots SET tons = ?, reserved_tons = ? WHERE id = ?", nextTons, Math.max(0, nextRes), lot.id);
+          const resLeft = tons(res.tons - part);
+          if (resLeft <= 1e-9) run(this.db, "DELETE FROM reservations WHERE id = ?", res.id);
+          else run(this.db, "UPDATE reservations SET tons = ? WHERE id = ?", resLeft, res.id);
+          taken += part;
+          left -= part;
+        }
+        if (taken <= 1e-8) {
+          this.forceCancel(sell, "Sell cancelled: the escrowed cargo was no longer in the container.");
+          continue;
+        }
+      }
+      let moved = taken;
+      if (!buyExchange) {
+        const stored = this.storeOutput(buy.corp_id!, bodyId, commodity, taken);
+        if (stored + 1e-6 < taken) {
+          const back = tons(taken - stored);
+          if (!sellExchange && sell.corp_id) this.storeOutput(sell.corp_id, bodyId, commodity, back);
+          moved = stored;
+        }
       }
       if (moved <= 1e-8) {
-        this.forceCancel(sell, "Sell cancelled: the escrowed cargo was no longer in the container.");
+        this.forceCancel(buy, `Buy cancelled: no free storage left at ${bodyId} to receive ${commodity}.`);
         continue;
       }
-      const stored = this.storeOutput(buy.corp_id, bodyId, commodity, moved);
-      if (stored + 1e-6 < moved) {
-        // Should not happen because space was checked. Put the difference back on the seller rather than deleting it.
-        this.storeOutput(sell.corp_id, bodyId, commodity, moved - stored);
-        moved = stored;
-      }
+      if (sellExchange) this.addBodyStock(bodyId, commodity, -moved, -moved);
+      if (buyExchange) this.addBodyStock(bodyId, commodity, moved, 0);
       const notional = tons(moved * price);
       const fee = tons(notional * FEE);
-      const buyer = this.requireCorp(buy.corp_id);
-      const seller = this.requireCorp(sell.corp_id);
-      const release = moved * buy.price * (1 + FEE);
       const buyerPaid = tons(notional + fee);
-      this.debitCredits(buyer.id, buyerPaid);
-      run(
-        this.db,
-        "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
-        Math.max(0, tons(buyer.reserved_credits - release)),
-        buyer.id,
-      );
-      this.receiveCredits(seller.id, notional);
+      const buyer = buyExchange ? null : this.requireCorp(buy.corp_id!);
+      const seller = sellExchange ? null : this.requireCorp(sell.corp_id!);
+      if (buyExchange) {
+        this.spendPurse(bodyId, buyerPaid, moved * buy.price * (1 + FEE));
+      } else if (buyer) {
+        const release = moved * buy.price * (1 + FEE);
+        this.debitCredits(buyer.id, buyerPaid);
+        run(
+          this.db,
+          "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
+          Math.max(0, tons(buyer.reserved_credits - release)),
+          buyer.id,
+        );
+      }
+      if (sellExchange) this.addPurse(bodyId, notional);
+      else if (seller) this.receiveCredits(seller.id, notional);
       this.shrinkOrder(buy, moved);
       this.shrinkOrder(sell, moved);
       for (const containerId of touched) this.reclaimSeizedBay(containerId);
+      const buyerName = buyer?.name ?? LOCAL_EXCHANGE_NAME;
+      const sellerName = seller?.name ?? LOCAL_EXCHANGE_NAME;
       const payload = {
         bodyId,
         commodity,
@@ -1053,17 +1119,20 @@ export class Simulation {
         notional,
         fee,
         feeRate: FEE,
-        buyerId: buyer.id,
-        sellerId: seller.id,
+        buyerId: buyer?.id ?? null,
+        sellerId: seller?.id ?? null,
+        buyerName,
+        sellerName,
+        marketMakerBuy: buyExchange,
+        marketMakerSell: sellExchange,
         buyOrderId: buy.id,
         sellOrderId: sell.id,
         buyerPaid,
         sellerReceived: notional,
       };
       this.pendingFills.push({ buyId: buy.id, sellId: sell.id, tons: tons(moved), price, notional, fee });
-      const message = `${buyer.name} bought ${tons(moved)} t of ${commodity} from ${seller.name} at ${bodyId}. Buyer paid ${buyerPaid} cr (${notional} cr plus ${fee} cr fee). Seller received ${notional} cr.`;
-      this.log("trade", message, { public: true, corpIds: [buyer.id, seller.id], payload });
-      qty = moved;
+      const message = `${buyerName} bought ${tons(moved)} t of ${commodity} from ${sellerName} at ${bodyId}. Buyer paid ${buyerPaid} cr (${notional} cr plus ${fee} cr fee). Seller received ${notional} cr.`;
+      this.log("trade", message, { public: true, corpIds: [buyer?.id, seller?.id], payload });
     }
   }
 
@@ -1072,10 +1141,13 @@ export class Simulation {
     if (left <= 1e-6) {
       if (order.side === "buy") {
         const leftover = left > 0 ? left : 0;
-        const corp = this.requireCorp(order.corp_id);
         const release = Math.max(0, leftover) * order.price * (1 + FEE);
         if (release > 0) {
-          run(this.db, "UPDATE corporations SET reserved_credits = ? WHERE id = ?", Math.max(0, this.requireCorp(order.corp_id).reserved_credits - release), corp.id);
+          if (this.isExchange(order)) this.releasePurseReserve(order.body_id, release);
+          else if (order.corp_id) {
+            const corp = this.requireCorp(order.corp_id);
+            run(this.db, "UPDATE corporations SET reserved_credits = ? WHERE id = ?", Math.max(0, tons(corp.reserved_credits - release)), corp.id);
+          }
         }
       }
       run(this.db, "UPDATE orders SET qty_remaining = 0, status = 'filled' WHERE id = ?", order.id);
@@ -2361,41 +2433,136 @@ export class Simulation {
     }
   }
 
-  private collectorHoldings(): number {
-    const row = get<{ value: string }>(this.db, "SELECT value FROM meta WHERE key = 'collector_credits'");
-    const n = row ? Number(row.value) : 0;
-    return Number.isFinite(n) ? tons(n) : 0;
+  private readPurse(bodyId: string): { credits: number; reserved_credits: number } {
+    const row = get<{ credits: number; reserved_credits: number }>(this.db, "SELECT credits, reserved_credits FROM body_purses WHERE body_id = ?", bodyId);
+    return { credits: row?.credits ?? 0, reserved_credits: row?.reserved_credits ?? 0 };
   }
 
-  private setCollector(amount: number): void {
-    const value = String(tons(Math.max(0, amount)));
-    const existing = get<{ key: string }>(this.db, "SELECT key FROM meta WHERE key = 'collector_credits'");
-    if (existing) run(this.db, "UPDATE meta SET value = ? WHERE key = 'collector_credits'", value);
-    else run(this.db, "INSERT INTO meta (key, value) VALUES ('collector_credits', ?)", value);
+  private ensurePurse(bodyId: string): { credits: number; reserved_credits: number } {
+    const row = this.readPurse(bodyId);
+    const existing = get<{ body_id: string }>(this.db, "SELECT body_id FROM body_purses WHERE body_id = ?", bodyId);
+    if (!existing) run(this.db, "INSERT INTO body_purses (body_id, credits, reserved_credits) VALUES (?, 0, 0)", bodyId);
+    return row;
   }
 
-  private addCollector(amount: number): void {
+  private addPurse(bodyId: string, amount: number): void {
+    const add = tons(amount);
+    if (Math.abs(add) <= 1e-12) return;
+    const purse = this.ensurePurse(bodyId);
+    const next = tons(purse.credits + add);
+    if (next < -1e-6) {
+      throw new ApiError(500, "purse_negative", `Local exchange purse on ${bodyId} cannot go below 0.`);
+    }
+    run(this.db, "UPDATE body_purses SET credits = ? WHERE body_id = ?", Math.max(0, next), bodyId);
+  }
+
+  private reservePurse(bodyId: string, amount: number): void {
     const add = tons(amount);
     if (add <= 1e-12) return;
-    this.setCollector(this.collectorHoldings() + add);
+    const purse = this.ensurePurse(bodyId);
+    run(this.db, "UPDATE body_purses SET reserved_credits = ? WHERE body_id = ?", tons(purse.reserved_credits + add), bodyId);
+  }
+
+  private releasePurseReserve(bodyId: string, amount: number): void {
+    const release = tons(amount);
+    if (release <= 1e-12) return;
+    const purse = this.readPurse(bodyId);
+    run(this.db, "UPDATE body_purses SET reserved_credits = ? WHERE body_id = ?", Math.max(0, tons(purse.reserved_credits - release)), bodyId);
+  }
+
+  private spendPurse(bodyId: string, pay: number, release: number): void {
+    const cost = tons(pay);
+    const purse = this.ensurePurse(bodyId);
+    const next = tons(purse.credits - cost);
+    if (next < -1e-4) {
+      throw new ApiError(500, "purse_negative", `Local exchange purse on ${bodyId} cannot pay ${cost} cr.`);
+    }
+    const reserved = Math.max(0, tons(purse.reserved_credits - release));
+    run(this.db, "UPDATE body_purses SET credits = ?, reserved_credits = ? WHERE body_id = ?", Math.max(0, next), reserved, bodyId);
+  }
+
+  private readStock(bodyId: string, commodity: string): { tons: number; reserved_tons: number } {
+    const row = get<{ tons: number; reserved_tons: number }>(
+      this.db,
+      "SELECT tons, reserved_tons FROM body_stock WHERE body_id = ? AND commodity = ?",
+      bodyId,
+      commodity,
+    );
+    return { tons: row?.tons ?? 0, reserved_tons: row?.reserved_tons ?? 0 };
+  }
+
+  private addBodyStock(bodyId: string, commodity: string, deltaTons: number, deltaReserved: number): void {
+    const row = this.readStock(bodyId, commodity);
+    const nextTons = tons(row.tons + deltaTons);
+    const nextReserved = Math.max(0, tons(row.reserved_tons + deltaReserved));
+    if (nextTons < -1e-6) {
+      throw new ApiError(500, "stock_negative", `Local exchange on ${bodyId} does not have ${commodity} to move.`);
+    }
+    const existing = get<{ body_id: string }>(this.db, "SELECT body_id FROM body_stock WHERE body_id = ? AND commodity = ?", bodyId, commodity);
+    if (nextTons <= 1e-9 && nextReserved <= 1e-9) {
+      if (existing) run(this.db, "DELETE FROM body_stock WHERE body_id = ? AND commodity = ?", bodyId, commodity);
+      return;
+    }
+    if (existing) {
+      run(this.db, "UPDATE body_stock SET tons = ?, reserved_tons = ? WHERE body_id = ? AND commodity = ?", Math.max(0, nextTons), nextReserved, bodyId, commodity);
+    } else {
+      run(this.db, "INSERT INTO body_stock (body_id, commodity, tons, reserved_tons) VALUES (?, ?, ?, ?)", bodyId, commodity, Math.max(0, nextTons), nextReserved);
+    }
+  }
+
+  private releaseStockReserve(bodyId: string, commodity: string, amount: number): void {
+    const release = tons(amount);
+    if (release <= 1e-12) return;
+    this.addBodyStock(bodyId, commodity, 0, -release);
+  }
+
+  private addUnpaid(corpId: string, bodyId: string, amount: number): void {
+    const add = tons(amount);
+    if (add <= 1e-12) return;
+    const row = get<{ amount: number }>(this.db, "SELECT amount FROM unpaid_by_body WHERE corp_id = ? AND body_id = ?", corpId, bodyId);
+    if (row) run(this.db, "UPDATE unpaid_by_body SET amount = ? WHERE corp_id = ? AND body_id = ?", tons(row.amount + add), corpId, bodyId);
+    else run(this.db, "INSERT INTO unpaid_by_body (corp_id, body_id, amount) VALUES (?, ?, ?)", corpId, bodyId, add);
+  }
+
+  /** Pay body debts in body-id order. Returns the credits actually delivered to purses. */
+  private repayUnpaid(corpId: string, amount: number): number {
+    let left = tons(amount);
+    let routed = 0;
+    const rows = all<{ body_id: string; amount: number }>(
+      this.db,
+      "SELECT body_id, amount FROM unpaid_by_body WHERE corp_id = ? AND amount > 1e-9 ORDER BY body_id ASC",
+      corpId,
+    );
+    for (const row of rows) {
+      if (left <= 1e-12) break;
+      const take = tons(Math.min(left, row.amount));
+      if (take <= 0) continue;
+      this.addPurse(row.body_id, take);
+      const remain = tons(row.amount - take);
+      if (remain <= 1e-9) run(this.db, "DELETE FROM unpaid_by_body WHERE corp_id = ? AND body_id = ?", corpId, row.body_id);
+      else run(this.db, "UPDATE unpaid_by_body SET amount = ? WHERE corp_id = ? AND body_id = ?", remain, corpId, row.body_id);
+      left = tons(left - take);
+      routed = tons(routed + take);
+    }
+    return routed;
   }
 
   /**
-   * Incoming credits. Unpaid site fees are paid to the collector first, oldest
-   * as one debt. The book balance rises by the full amount so unpaid_fees stays
-   * equal to max(0, -credits) when fees are what made it negative. Only the
-   * part above zero is spendable. The collector's receipt fills the shortfall
-   * the fee did not pay it. It does not mint spendable credits.
+   * Incoming credits. Unpaid site fees are paid back to the body purses that
+   * are still owed, body id order. The book balance rises by the full amount
+   * so unpaid_fees stays equal to max(0, -credits) when fees are what made it
+   * negative. Only the part above zero is spendable. The purse receipt fills
+   * the shortfall the fee did not pay. It does not mint spendable credits.
    */
   private receiveCredits(corpId: string, amount: number): void {
     const pay = tons(amount);
     if (pay <= 1e-12) return;
     const corp = this.requireCorp(corpId);
     const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
-    const toCollector = tons(Math.min(pay, unpaid));
-    if (toCollector > 0) {
-      this.addCollector(toCollector);
-      run(this.db, "UPDATE corporations SET unpaid_fees = ? WHERE id = ?", tons(unpaid - toCollector), corp.id);
+    const toPurses = tons(Math.min(pay, unpaid));
+    if (toPurses > 0) this.repayUnpaid(corpId, toPurses);
+    if (toPurses > 0) {
+      run(this.db, "UPDATE corporations SET unpaid_fees = ? WHERE id = ?", tons(unpaid - toPurses), corp.id);
     }
     const fresh = this.requireCorp(corpId);
     run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(fresh.credits + pay), corp.id);
@@ -2431,14 +2598,15 @@ export class Simulation {
     }
   }
 
-  private chargeCorpFee(corpId: string, fee: number): { charged: number; paid: number; short: number } {
+  private chargeBodyFee(corpId: string, bodyId: string, fee: number): { charged: number; paid: number; short: number } {
     const charged = tons(fee);
     if (charged <= 1e-12) return { charged: 0, paid: 0, short: 0 };
     const corp = this.requireCorp(corpId);
     const available = Math.max(0, corp.credits);
     const paid = tons(Math.min(charged, available));
     const short = tons(Math.max(0, charged - paid));
-    if (paid > 0) this.addCollector(paid);
+    if (paid > 0) this.addPurse(bodyId, paid);
+    if (short > 0) this.addUnpaid(corpId, bodyId, short);
     run(
       this.db,
       "UPDATE corporations SET credits = ?, unpaid_fees = ? WHERE id = ?",
@@ -2455,6 +2623,7 @@ export class Simulation {
   }
 
   private releaseBuyCoverage(order: Order, excess: number): void {
+    if (!order.corp_id) return;
     const unit = order.price * (1 + FEE);
     const held = tons(order.qty_remaining * unit);
     const message = "Buy cancelled: site fees left reserved credits above the credit balance.";
@@ -2550,18 +2719,30 @@ export class Simulation {
   private chargeSiteFees(days: number): void {
     if (days <= 0) return;
     const sites = all<SiteRow>(this.db, "SELECT * FROM sites");
-    const fees = new Map<string, number>();
+    const fees = new Map<string, { corpId: string; bodyId: string; fee: number }>();
     for (const site of sites) {
       const fee = dailySiteFee(this.sitePlantKind(site)) * days;
-      fees.set(site.owner_corp_id, (fees.get(site.owner_corp_id) ?? 0) + fee);
+      const key = `${site.owner_corp_id}\u0000${site.body_id}`;
+      const prev = fees.get(key);
+      if (prev) prev.fee += fee;
+      else fees.set(key, { corpId: site.owner_corp_id, bodyId: site.body_id, fee });
     }
-    for (const [corpId, fee] of fees) {
-      const result = this.chargeCorpFee(corpId, fee);
+    const rows = [...fees.values()].sort((a, b) => a.corpId.localeCompare(b.corpId) || a.bodyId.localeCompare(b.bodyId));
+    const totals = new Map<string, { charged: number; paid: number; short: number }>();
+    for (const row of rows) {
+      const result = this.chargeBodyFee(row.corpId, row.bodyId, row.fee);
+      const total = totals.get(row.corpId) ?? { charged: 0, paid: 0, short: 0 };
+      total.charged = tons(total.charged + result.charged);
+      total.paid = tons(total.paid + result.paid);
+      total.short = tons(total.short + result.short);
+      totals.set(row.corpId, total);
+    }
+    for (const [corpId, result] of totals) {
       if (result.charged <= 1e-8) continue;
       const corp = this.requireCorp(corpId);
       this.log(
         "site_fee",
-        `${corp.name} was charged ${result.charged} cr in site fees. ${result.paid} cr reached the collector. Unpaid site fees are ${tons(corp.unpaid_fees)} cr.`,
+        `${corp.name} was charged ${result.charged} cr in site fees. ${result.paid} cr reached the local exchange. Unpaid site fees are ${tons(corp.unpaid_fees)} cr.`,
         {
           corpId,
           public: false,
@@ -2751,10 +2932,159 @@ export class Simulation {
     }));
   }
 
+  private exchangeQuotedAt(): number {
+    const row = get<{ value: string }>(this.db, "SELECT value FROM meta WHERE key = 'exchange_quoted_at'");
+    const n = row ? Number(row.value) : this.simTime;
+    return Number.isFinite(n) ? n : this.simTime;
+  }
+
+  private setExchangeQuotedAt(simTime: number): void {
+    const value = String(simTime);
+    const existing = get<{ key: string }>(this.db, "SELECT key FROM meta WHERE key = 'exchange_quoted_at'");
+    if (existing) run(this.db, "UPDATE meta SET value = ? WHERE key = 'exchange_quoted_at'", value);
+    else run(this.db, "INSERT INTO meta (key, value) VALUES ('exchange_quoted_at', ?)", value);
+  }
+
+  private midPrice(bodyId: string, commodity: string): number {
+    const row = get<{ mid_price: number }>(this.db, "SELECT mid_price FROM body_mids WHERE body_id = ? AND commodity = ?", bodyId, commodity);
+    if (row && Number.isFinite(row.mid_price)) return row.mid_price;
+    return REFERENCE_PRICES[commodity as Commodity] ?? 0;
+  }
+
+  private setMid(bodyId: string, commodity: string, price: number): void {
+    const existing = get<{ body_id: string }>(this.db, "SELECT body_id FROM body_mids WHERE body_id = ? AND commodity = ?", bodyId, commodity);
+    if (existing) run(this.db, "UPDATE body_mids SET mid_price = ? WHERE body_id = ? AND commodity = ?", price, bodyId, commodity);
+    else run(this.db, "INSERT INTO body_mids (body_id, commodity, mid_price) VALUES (?, ?, ?)", bodyId, commodity, price);
+  }
+
+  /** Unreserved warehouse and bay tonnes plus the exchange's own tonnes, including tonnes on its ask. */
+  private localUnreserved(bodyId: string, commodity: string): number {
+    const corp = get<{ n: number }>(
+      this.db,
+      `SELECT COALESCE(SUM(l.tons - l.reserved_tons), 0) AS n
+       FROM lots l JOIN containers c ON c.id = l.container_id
+       WHERE c.body_id = ? AND l.commodity = ? AND c.kind IN ('warehouse_owner', 'bay')`,
+      bodyId,
+      commodity,
+    );
+    return tons(Math.max(0, corp?.n ?? 0) + this.readStock(bodyId, commodity).tons);
+  }
+
+  private driftMids(): void {
+    for (const bodyId of exchangeBodyIds()) {
+      const cap = siteCapsFor(bodyId).sites;
+      for (const commodity of COMMODITIES) {
+        const reference = REFERENCE_PRICES[commodity];
+        const mid = this.midPrice(bodyId, commodity);
+        const target = exchangeTargetMid(reference, exchangeTargetStock(cap, commodity), this.localUnreserved(bodyId, commodity));
+        const next = driftExchangeMid(mid, target);
+        const clamped = Math.min(reference * EXCHANGE_CLAMP_MAX, Math.max(reference * EXCHANGE_CLAMP_MIN, next));
+        this.setMid(bodyId, commodity, tons(clamped));
+      }
+    }
+  }
+
+  private retireExchangeQuotes(): void {
+    run(this.db, "UPDATE orders SET status = 'cancelled', qty_remaining = 0 WHERE exchange = 1 AND status = 'open'");
+    run(this.db, "UPDATE body_stock SET reserved_tons = 0");
+    run(this.db, "UPDATE body_purses SET reserved_credits = 0");
+  }
+
+  private insertExchangeOrder(bodyId: string, commodity: string, side: "buy" | "sell", quantity: number, price: number): void {
+    const qty = tons(quantity);
+    const px = tons(price);
+    if (qty <= 1e-6 || px <= 0) return;
+    const id = nid("ord");
+    run(
+      this.db,
+      "INSERT INTO orders (id, body_id, corp_id, commodity, side, qty_remaining, price, status, standing_id, created_sim_time, exchange) VALUES (?, ?, NULL, ?, ?, ?, ?, 'open', NULL, ?, 1)",
+      id,
+      bodyId,
+      commodity,
+      side,
+      qty,
+      px,
+      this.simTime,
+    );
+    if (side === "sell") this.addBodyStock(bodyId, commodity, 0, qty);
+    else this.reservePurse(bodyId, qty * px * (1 + FEE));
+  }
+
+  private postExchangeQuotes(): void {
+    for (const bodyId of exchangeBodyIds()) {
+      const cap = siteCapsFor(bodyId).sites;
+      const purse = this.readPurse(bodyId);
+      const available = Math.max(0, tons(purse.credits - purse.reserved_credits));
+      const weights = COMMODITIES.map((commodity) => {
+        const scarcity = Math.max(0, exchangeTargetStock(cap, commodity) - this.localUnreserved(bodyId, commodity));
+        return { commodity, weight: scarcity };
+      });
+      let weightSum = weights.reduce((sum, row) => sum + row.weight, 0);
+      if (weightSum <= 1e-9) {
+        for (const row of weights) row.weight = 1;
+        weightSum = weights.length;
+      }
+      for (const commodity of COMMODITIES) {
+        const mid = this.midPrice(bodyId, commodity);
+        const ask = tons(exchangeAskPrice(mid));
+        const bid = tons(exchangeBidPrice(mid));
+        const stock = tons(Math.max(0, this.readStock(bodyId, commodity).tons - this.readStock(bodyId, commodity).reserved_tons));
+        if (stock > 1e-6 && ask > bid) this.insertExchangeOrder(bodyId, commodity, "sell", stock, ask);
+      }
+      let remaining = available;
+      for (const row of weights) {
+        if (row.weight <= 0 || remaining <= 1e-8) continue;
+        const mid = this.midPrice(bodyId, row.commodity);
+        const bid = tons(exchangeBidPrice(mid));
+        const ask = tons(exchangeAskPrice(mid));
+        if (!(ask > bid) || bid <= 0) continue;
+        const unit = bid * (1 + FEE);
+        const share = available * (row.weight / weightSum);
+        let qty = Math.floor((Math.min(remaining, share) / unit) * 1e6) / 1e6;
+        let cost = tons(qty * unit);
+        if (cost > remaining) {
+          qty = Math.floor((remaining / unit) * 1e6) / 1e6;
+          cost = tons(qty * unit);
+        }
+        if (qty > 1e-6 && cost > 0 && cost <= remaining + 1e-9) {
+          this.insertExchangeOrder(bodyId, row.commodity, "buy", qty, bid);
+          remaining = tons(remaining - cost);
+        }
+      }
+    }
+  }
+
+  /** Once per 86400 sim-seconds, after site fees have been charged for that span. */
+  private refreshExchange(): void {
+    const last = this.exchangeQuotedAt();
+    const elapsed = this.simTime - last;
+    if (elapsed + 1e-6 < 86400) return;
+    const days = Math.max(1, Math.floor((elapsed + 1e-6) / 86400));
+    for (let i = 0; i < days; i++) this.driftMids();
+    this.retireExchangeQuotes();
+    this.postExchangeQuotes();
+    this.setExchangeQuotedAt(last + days * 86400);
+  }
+
+  private seedExchange(): void {
+    for (const bodyId of exchangeBodyIds()) {
+      this.ensurePurse(bodyId);
+      for (const commodity of COMMODITIES) this.setMid(bodyId, commodity, REFERENCE_PRICES[commodity]);
+    }
+    for (const [bodyId, goods] of Object.entries(OPENING_EXCHANGE_STOCK)) {
+      for (const [commodity, qty] of Object.entries(goods)) {
+        if ((qty ?? 0) > 0) this.addBodyStock(bodyId, commodity, qty ?? 0, 0);
+      }
+    }
+    this.setExchangeQuotedAt(this.simTime);
+    this.postExchangeQuotes();
+  }
+
   private economy(step: number): void {
     const days = step / 86400;
     if (days <= 0) return;
     this.chargeSiteFees(days);
+    this.refreshExchange();
     const corps = all<Corp>(this.db, "SELECT * FROM corporations");
     for (const corp of corps) {
       const bodies = new Set<string>();
@@ -3012,9 +3342,24 @@ export class Simulation {
     return this.dedupeEvents(rows);
   }
 
+  private bookLevel(order: Order): { id: string; qty: number; price: number; corpId: string | null; marketMaker: boolean; ownerName: string } {
+    const marketMaker = this.isExchange(order);
+    const ownerName = marketMaker ? LOCAL_EXCHANGE_NAME : this.requireCorp(order.corp_id!).name;
+    return {
+      id: order.id,
+      qty: order.qty_remaining,
+      price: order.price,
+      corpId: marketMaker ? null : order.corp_id,
+      marketMaker,
+      ownerName,
+    };
+  }
+
   market(bodyIdRaw: string): unknown {
     const bodyId = this.body(bodyIdRaw);
-    const commodities: Record<string, { bids: unknown[]; asks: unknown[]; depth: unknown }> = {};
+    const caps = siteCapsFor(bodyId);
+    const purse = this.readPurse(bodyId);
+    const commodities: Record<string, unknown> = {};
     for (const commodity of COMMODITIES) {
       const bids = all<Order>(this.db, "SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = 'buy' AND status = 'open' ORDER BY price DESC LIMIT 8", bodyId, commodity);
       const asks = all<Order>(this.db, "SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = 'sell' AND status = 'open' ORDER BY price ASC LIMIT 8", bodyId, commodity);
@@ -3033,8 +3378,11 @@ export class Simulation {
       const bidCount = Number(bidDepth?.n ?? 0);
       const askCount = Number(askDepth?.n ?? 0);
       commodities[commodity] = {
-        bids: bids.map((o) => ({ id: o.id, qty: o.qty_remaining, price: o.price, corpId: o.corp_id })),
-        asks: asks.map((o) => ({ id: o.id, qty: o.qty_remaining, price: o.price, corpId: o.corp_id })),
+        referencePrice: REFERENCE_PRICES[commodity],
+        midPrice: caps.sites > 0 ? this.midPrice(bodyId, commodity) : null,
+        exchangeStock: this.readStock(bodyId, commodity).tons,
+        bids: bids.map((order) => this.bookLevel(order)),
+        asks: asks.map((order) => this.bookLevel(order)),
         depth: {
           totalBidTons: tons(bidDepth?.tons ?? 0),
           bestBid: bidCount > 0 ? bidDepth?.best ?? null : null,
@@ -3056,6 +3404,12 @@ export class Simulation {
       simTime: this.simTime,
       fee: FEE,
       feeNote: "The buyer pays this fraction of the notional on top of the trade price. The fee is destroyed. The resting order sets the price. Asset purchases use the same fraction on the ask price.",
+      localExchange: {
+        name: LOCAL_EXCHANGE_NAME,
+        active: caps.sites > 0,
+        purse: purse.credits,
+        reservedCredits: purse.reserved_credits,
+      },
       commodities,
       space: {
         asks: asks.map((w) => ({ warehouseId: w.id, name: w.name, tons: w.listed_tons, rate: w.listed_rate, ownerCorpId: w.owner_corp_id, capacity: w.capacity_tons })),
@@ -3712,7 +4066,7 @@ export class Simulation {
       } else {
         const ask = get<Order>(
           this.db,
-          "SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = 'sell' AND status = 'open' AND qty_remaining > 1e-8 AND corp_id != ? ORDER BY price ASC LIMIT 1",
+          "SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = 'sell' AND status = 'open' AND qty_remaining > 1e-8 AND (exchange = 1 OR corp_id != ?) ORDER BY price ASC LIMIT 1",
           row.body_id,
           row.commodity,
           row.corp_id,
@@ -3729,7 +4083,7 @@ export class Simulation {
     } else {
       const bid = get<Order>(
         this.db,
-        "SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = 'buy' AND status = 'open' AND qty_remaining > 1e-8 AND corp_id != ? ORDER BY price DESC LIMIT 1",
+        "SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = 'buy' AND status = 'open' AND qty_remaining > 1e-8 AND (exchange = 1 OR corp_id != ?) ORDER BY price DESC LIMIT 1",
         row.body_id,
         row.commodity,
         row.corp_id,
@@ -4164,7 +4518,7 @@ export class Simulation {
     const direction = order.side === "buy" ? "ASC" : "DESC";
     return get<Order>(
       this.db,
-      `SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = ? AND status = 'open' AND qty_remaining > 1e-8 AND corp_id != ? ORDER BY price ${direction} LIMIT 1`,
+      `SELECT * FROM orders WHERE body_id = ? AND commodity = ? AND side = ? AND status = 'open' AND qty_remaining > 1e-8 AND (exchange = 1 OR corp_id != ?) ORDER BY price ${direction} LIMIT 1`,
       order.body_id,
       order.commodity,
       side,
@@ -4485,19 +4839,9 @@ export class Simulation {
     this.insertShip(mars, "mars", "Authority Hauler", "hauler", SHIP_CLASSES.hauler!.tank, 36000);
     this.insertShip(mars, "mars", "Tharsis Tug", "tug", SHIP_CLASSES.tug!.tank, null);
 
-    this.placeOrder(terra, { bodyId: "earth", commodity: "propellant", side: "sell", quantity: 80, price: 180 });
-    this.placeOrder(terra, { bodyId: "earth", commodity: "machinery_parts", side: "sell", quantity: 30, price: 450 });
-    this.placeOrder(luna, { bodyId: "moon", commodity: "propellant", side: "sell", quantity: 100, price: 160 });
-    this.placeOrder(luna, { bodyId: "moon", commodity: "water_ice", side: "sell", quantity: 80, price: 70 });
-    this.placeOrder(mars, { bodyId: "mars", commodity: "life_support", side: "sell", quantity: 40, price: 300 });
-    this.placeOrder(terra, { bodyId: "earth", commodity: "water_ice", side: "buy", quantity: 40, price: 90 });
+    this.seedExchange();
 
-    this.placeStanding(terra, { bodyId: "earth", commodity: "water_ice", side: "buy", targetTons: 300, limitPrice: 100, batchTons: 40 });
-    this.placeStanding(terra, { bodyId: "earth", commodity: "machinery_parts", side: "sell", targetTons: 80, limitPrice: 450, batchTons: 20 });
-    this.placeStanding(luna, { bodyId: "moon", commodity: "propellant", side: "sell", targetTons: 80, limitPrice: 160, batchTons: 30 });
-    this.placeStanding(mars, { bodyId: "mars", commodity: "life_support", side: "sell", targetTons: 40, limitPrice: 300, batchTons: 15 });
-
-    this.log("world", "Legacy agencies Terra Directorate, Luna Compact, and Mars Authority are on the books. Every tonne they hold is for sale or for their own people.", { public: true });
+    this.log("world", "Legacy agencies Terra Directorate, Luna Compact, and Mars Authority are on the books. The local exchange quotes from its own stock.", { public: true });
     run(this.db, "INSERT INTO meta (key, value) VALUES ('seeded', '1')");
   }
 }

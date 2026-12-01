@@ -4,6 +4,7 @@ import {
   alertsForOrder,
   bookLevels,
   cancelOrder,
+  bookOwnerLabel,
   commodityChoices,
   commodityLabel,
   formatAmount,
@@ -25,14 +26,26 @@ import {
   type StandingOrderView,
 } from "./control";
 
+export interface MarketLevel {
+  id?: string;
+  qty: number;
+  price: number;
+  corpId?: string | null;
+  marketMaker?: boolean;
+  ownerName?: string | null;
+}
+
 export interface MarketView {
   bodyId?: string;
   fee?: number;
+  localExchange?: { name?: string; purse?: number; active?: boolean } | null;
   commodities: Record<
     string,
     {
-      bids: Array<{ id?: string; qty: number; price: number; corpId?: string }>;
-      asks: Array<{ id?: string; qty: number; price: number; corpId?: string }>;
+      referencePrice?: number;
+      midPrice?: number | null;
+      bids: MarketLevel[];
+      asks: MarketLevel[];
       depth?: { totalBidTons: number; bestBid: number | null; bidCount: number; totalAskTons: number; bestAsk: number | null; askCount: number };
     }
   >;
@@ -47,6 +60,21 @@ export function tradeBodies(siteIds: readonly string[], extraId: string | null):
   }
   if (extraId && !ids.includes(extraId)) ids.push(extraId);
   return ids.map((id) => ({ id, label: bodyLabel(id) }));
+}
+
+function BookSide(props: { levels: MarketLevel[]; best: number | null | undefined; total: number | undefined }) {
+  if (props.levels.length === 0) {
+    return <>{props.best != null ? `${formatAmount(props.best)} · ${formatTons(props.total ?? 0)} t` : "—"}</>;
+  }
+  return (
+    <>
+      {props.levels.map((level) => (
+        <div key={level.id ?? `${level.price}:${level.qty}`} data-market-maker={level.marketMaker ? "true" : "false"}>
+          {formatAmount(level.price)} · {formatTons(level.qty)} t · {bookOwnerLabel(level)}
+        </div>
+      ))}
+    </>
+  );
 }
 
 export function bookHint(commodities: MarketView["commodities"] | undefined, commodity: string): string | null {
@@ -553,7 +581,7 @@ export function BodyMarket(props: {
     Object.values(market.commodities).some((book) => (book.depth?.bidCount ?? book.bids.length) > 0 || (book.depth?.askCount ?? book.asks.length) > 0);
   const own =
     props.controlling && props.corpId
-      ? bookLevels(market?.commodities).filter((level) => level.corpId === props.corpId)
+      ? bookLevels(market?.commodities).filter((level) => !level.marketMaker && level.corpId === props.corpId)
       : [];
 
   const cancel = async (orderId: string) => {
@@ -626,22 +654,26 @@ export function BodyMarket(props: {
         </div>
       )}
       {hasBook && market ? (
-        <table>
-          <thead>
-            <tr>
-              <th>Commodity</th>
-              <th>Bid</th>
-              <th>Ask</th>
-            </tr>
-          </thead>
+        <table className="market-book">
           <tbody>
             {Object.entries(market.commodities)
               .filter(([, book]) => (book.depth?.bidCount ?? book.bids.length) > 0 || (book.depth?.askCount ?? book.asks.length) > 0)
               .map(([name, book]) => (
                 <tr key={name}>
-                  <td>{name}</td>
-                  <td className="num">{book.depth?.bestBid != null ? `${formatAmount(book.depth.bestBid)} · ${formatTons(book.depth.totalBidTons)} t` : book.bids[0] ? formatAmount(book.bids[0].price) : "—"}</td>
-                  <td className="num">{book.depth?.bestAsk != null ? `${formatAmount(book.depth.bestAsk)} · ${formatTons(book.depth.totalAskTons)} t` : book.asks[0] ? formatAmount(book.asks[0].price) : "—"}</td>
+                  <td>
+                    <b>{name}</b>
+                    {book.referencePrice != null && (
+                      <div className="muted" data-reference-price={book.referencePrice} data-mid-price={book.midPrice ?? ""}>
+                        ref {formatAmount(book.referencePrice)} · mid {book.midPrice == null ? "—" : formatAmount(book.midPrice)}
+                      </div>
+                    )}
+                    <div>
+                      Bid <BookSide levels={book.bids} best={book.depth?.bestBid} total={book.depth?.totalBidTons} />
+                    </div>
+                    <div>
+                      Ask <BookSide levels={book.asks} best={book.depth?.bestAsk} total={book.depth?.totalAskTons} />
+                    </div>
+                  </td>
                 </tr>
               ))}
           </tbody>

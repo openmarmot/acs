@@ -4,6 +4,7 @@ import {
   TokenRejected,
   alertsForOrder,
   bookLevels,
+  bookOwnerLabel,
   cancelOrder,
   cancelStanding,
   orderReserve,
@@ -64,15 +65,24 @@ test("plant alerts attach to the order id they name, and standing parents match 
 test("the book keeps ids and owners and drops levels that have neither", () => {
   const levels = bookLevels({
     propellant: {
-      bids: [{ id: "ord_bid", qty: 10, price: 100, corpId: "corp_terra" }, { qty: 4, price: 90 }],
-      asks: [{ id: "ord_ask", qty: 80, price: 180, corpId: "corp_luna" }],
+      bids: [
+        { id: "ord_bid", qty: 10, price: 100, corpId: "corp_terra" },
+        { qty: 4, price: 90 },
+        { id: "ord_mm", qty: 40, price: 72, corpId: null, marketMaker: true, ownerName: "Local Exchange" },
+      ],
+      asks: [{ id: "ord_ask", qty: 80, price: 180, corpId: "corp_luna", ownerName: "Luna Compact" }],
     },
   });
-  assert.equal(levels.length, 2);
+  assert.equal(levels.length, 3);
   assert.equal(levels[0]?.id, "ord_bid");
   assert.equal(levels[0]?.side, "buy");
-  assert.equal(levels[1]?.corpId, "corp_luna");
-  assert.equal(levels[1]?.side, "sell");
+  assert.equal(levels[0]?.marketMaker, false);
+  assert.equal(levels[1]?.id, "ord_mm");
+  assert.equal(levels[1]?.marketMaker, true);
+  assert.equal(bookOwnerLabel(levels[1]!), "Local Exchange");
+  assert.equal(levels[2]?.corpId, "corp_luna");
+  assert.equal(levels[2]?.side, "sell");
+  assert.equal(bookOwnerLabel(levels[2]!), "Luna Compact");
 });
 
 test("briefing standing orders keep fillableNow, the reason, and the open child", () => {
