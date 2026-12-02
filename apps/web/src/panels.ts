@@ -57,8 +57,20 @@ export function toggleTopPanel(current: PanelFlags, kind: TopPanel): PanelFlags 
   return openPanel(kind);
 }
 
-/** Left-dock corporation row. The same corporation closes; a different one switches. */
+/** Standalone corporation sheet toggle. The full panel uses openCorpDossier. */
 export function toggleCorp(current: PanelFlags, id: string): PanelFlags {
   if (current.corpId === id) return closedPanels();
   return openPanel("corp", id);
+}
+
+/** Corporation dossier inside the Corporations panel. Other surfaces close. */
+export function openCorpDossier(id: string): PanelFlags {
+  const next = openPanel("corporations");
+  next.corpId = id;
+  return next;
+}
+
+/** Comparison view, with the Corporations panel still open. */
+export function showCorpList(): PanelFlags {
+  return openPanel("corporations");
 }

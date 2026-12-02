@@ -8,6 +8,7 @@ export function FullPanel(props: {
   label?: string;
   esc?: boolean;
   onClose: () => void;
+  actions?: ReactNode;
   children: ReactNode;
 }) {
   const esc = props.esc !== false;
@@ -29,9 +30,12 @@ export function FullPanel(props: {
           <h2>{props.title}</h2>
           {props.lede && <p className="muted">{props.lede}</p>}
         </div>
-        <button type="button" className="textbtn" data-action="close-panel" onClick={props.onClose}>
-          Close
-        </button>
+        <div className="head-actions">
+          {props.actions}
+          <button type="button" className="textbtn" data-action="close-panel" onClick={props.onClose}>
+            Close
+          </button>
+        </div>
       </header>
       <div className="sheet-full-body">{props.children}</div>
     </div>

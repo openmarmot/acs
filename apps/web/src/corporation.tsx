@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { activityBand, activityPhrase } from "./activity";
 import type { AssetRef } from "./asset";
 import { DealDesk } from "./deals";
@@ -78,31 +79,51 @@ interface LeaderCorp {
   color?: string;
 }
 
-function ShipBlock(props: { ship: CorpShip; onSelect: (ship: CorpShip) => void }) {
+function ShipBlock(props: { ship: CorpShip; onSelect: (ship: CorpShip) => void; onFrame?: (ship: CorpShip) => void }) {
   const ship = props.ship;
   return (
-    <button type="button" className="shipbtn" data-ship-id={ship.id} onClick={() => props.onSelect(ship)}>
-      <b>{ship.name}</b> <span className="id">{ship.id}</span>
-      <span className="muted">
-        {" "}
-        · {ship.class} · {statusLabel(ship.status)}
-      </span>
-      <div className="muted">{flightBlurb(ship)}</div>
-      <div className="muted">
-        Tank {formatTons(ship.tank)} / {formatTons(ship.tankCapacity)} t · hold {formatGoods(ship.cargo)}
-      </div>
-    </button>
+    <div className="ship-line">
+      <button type="button" className="shipbtn" data-ship-id={ship.id} onClick={() => props.onSelect(ship)}>
+        <b>{ship.name}</b> <span className="id">{ship.id}</span>
+        <span className="muted">
+          {" "}
+          · {ship.class} · {statusLabel(ship.status)}
+        </span>
+        <div className="muted">{flightBlurb(ship)}</div>
+        <div className="muted">
+          Tank {formatTons(ship.tank)} / {formatTons(ship.tankCapacity)} t · hold {formatGoods(ship.cargo)}
+        </div>
+      </button>
+      {props.onFrame && (
+        <button
+          type="button"
+          className="textbtn framebtn"
+          data-action="frame-ship"
+          data-ship-id={ship.id}
+          aria-label={`Frame ${ship.name}`}
+          onClick={() => props.onFrame?.(ship)}
+        >
+          Frame
+        </button>
+      )}
+    </div>
   );
 }
 
-function LocationBlock(props: { location: CorpLocation; onSelectShip: (ship: CorpShip) => void; onSelectAsset: (asset: AssetRef) => void }) {
+function LocationBlock(props: {
+  location: CorpLocation;
+  onSelectShip: (ship: CorpShip) => void;
+  onSelectAsset: (asset: AssetRef) => void;
+  onFrameShip?: (ship: CorpShip) => void;
+  onFrameBody?: (bodyId: string) => void;
+}) {
   const location = props.location;
   if (location.kind === "in_transit") {
     return (
       <section className="loc">
         <h3>In transit</h3>
         {location.ships.map((ship) => (
-          <ShipBlock key={ship.id} ship={ship} onSelect={props.onSelectShip} />
+          <ShipBlock key={ship.id} ship={ship} onSelect={props.onSelectShip} onFrame={props.onFrameShip} />
         ))}
       </section>
     );
@@ -110,7 +131,23 @@ function LocationBlock(props: { location: CorpLocation; onSelectShip: (ship: Cor
   const held = formatGoods(location.inventory);
   return (
     <section className="loc">
-      <h3>{location.name}</h3>
+      <div className="loc-head">
+        <h3>{location.name}</h3>
+        {location.bodyId && props.onFrameBody && (
+          <button
+            type="button"
+            className="textbtn framebtn"
+            data-action="frame-body"
+            data-body-id={location.bodyId}
+            aria-label={`Frame ${location.name}`}
+            onClick={() => {
+              if (location.bodyId) props.onFrameBody?.(location.bodyId);
+            }}
+          >
+            Frame
+          </button>
+        )}
+      </div>
       <p className="muted">On hand: {held === "empty" ? "nothing stored" : held}.</p>
       <h4>Facilities</h4>
       {location.facilities.length === 0 && <p className="muted">None.</p>}
@@ -197,7 +234,7 @@ function LocationBlock(props: { location: CorpLocation; onSelectShip: (ship: Cor
       <h4>Orbit</h4>
       {location.ships.length === 0 && <p className="muted">No ships at {bodyLabel(location.bodyId ?? location.name)}.</p>}
       {location.ships.map((ship) => (
-        <ShipBlock key={ship.id} ship={ship} onSelect={props.onSelectShip} />
+        <ShipBlock key={ship.id} ship={ship} onSelect={props.onSelectShip} onFrame={props.onFrameShip} />
       ))}
     </section>
   );
@@ -213,13 +250,16 @@ export function CorpPanel(props: {
   controlling: boolean;
   otherControlName: string | null;
   controlError: string | null;
-  onClose: () => void;
+  roles?: readonly ("legacy" | "player" | "ai")[];
   onConnect: () => void;
   onTakeControl: () => void;
   onOpenCommand: () => void;
   onRelease: () => void;
   onSelectShip: (ship: CorpShip) => void;
+  onFrameShip?: (ship: CorpShip) => void;
+  onFrameBody?: (bodyId: string) => void;
   onSelectAsset: (asset: AssetRef) => void;
+  charts?: ReactNode;
   deal: {
     selfId: string;
     names: Record<string, string>;
@@ -240,10 +280,10 @@ export function CorpPanel(props: {
   const facilityCount = props.detail?.facilityCount ?? corp.facilities;
   const counted = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
   const locations = props.detail?.locations ?? [];
+  const warehouseCount = locations.reduce((sum, location) => sum + location.warehouses.length, 0);
 
   return (
-    <div className="sheet-back corp" onClick={props.onClose}>
-      <div className="sheet corp" data-panel="corporation" onClick={(event) => event.stopPropagation()} role="dialog" aria-label={corp.name}>
+    <div className="corp-dossier" data-panel="corporation" data-corp-id={corp.id}>
         <div className="sheet-head">
           <div>
             <h2 className="corptitle">
@@ -252,6 +292,15 @@ export function CorpPanel(props: {
               {corp.name}
             </h2>
             <p className="activity">{phrase}</p>
+            {props.roles && props.roles.length > 0 && (
+              <p className="roles">
+                {props.roles.map((role) => (
+                  <span key={role} className={`role role-${role}`}>
+                    {role === "ai" ? "AI" : role}
+                  </span>
+                ))}
+              </p>
+            )}
           </div>
           <div className="head-actions">
             {props.controlling ? (
@@ -265,14 +314,11 @@ export function CorpPanel(props: {
               </>
             ) : (
               <button type="button" className="action inline" data-action="control-corp" onClick={props.onTakeControl}>
-                Control this corporation
+                Take control
               </button>
             )}
-            <button type="button" className="action inline" onClick={props.onConnect}>
+            <button type="button" className="action inline" data-action="connect-ai" onClick={props.onConnect}>
               Connect AI
-            </button>
-            <button type="button" className="textbtn" onClick={props.onClose}>
-              Close
             </button>
           </div>
         </div>
@@ -281,6 +327,8 @@ export function CorpPanel(props: {
         )}
         {props.controlError && <p className="warn">{props.controlError}</p>}
         {props.deal && (
+          <>
+          <p className="kicker">Deals</p>
           <DealDesk
             selfId={props.deal.selfId}
             names={props.deal.names}
@@ -296,19 +344,29 @@ export function CorpPanel(props: {
             onChanged={props.deal.onChanged}
             onRejected={props.deal.onRejected}
           />
+          </>
         )}
         <p className="stats">
           <b>{Math.round(credits).toLocaleString()}</b> credits · population {population.toLocaleString()} · {counted(shipCount, "ship", "ships")} · {counted(facilityCount, "facility", "facilities")}
-          {corp.legacy ? " · legacy agency" : ""}
+          {props.detail ? ` · ${counted(warehouseCount, "warehouse", "warehouses")}` : ""}
+          {corp.legacy && !props.roles ? " · legacy agency" : ""}
         </p>
         {props.error && <p className="warn">{props.error}</p>}
         {props.loading && !props.detail && <p className="muted">Loading assets…</p>}
+        {props.charts}
         <div className="corp-grid">
           <div>
             <p className="kicker">Assets</p>
             {props.detail && locations.length === 0 && <p className="muted">No facilities, warehouses, bays, or ships yet.</p>}
             {locations.map((location) => (
-              <LocationBlock key={location.key} location={location} onSelectShip={props.onSelectShip} onSelectAsset={props.onSelectAsset} />
+              <LocationBlock
+                key={location.key}
+                location={location}
+                onSelectShip={props.onSelectShip}
+                onSelectAsset={props.onSelectAsset}
+                onFrameShip={props.onFrameShip}
+                onFrameBody={props.onFrameBody}
+              />
             ))}
           </div>
           <div>
@@ -326,7 +384,6 @@ export function CorpPanel(props: {
             </ul>
           </div>
         </div>
-      </div>
     </div>
   );
 }
