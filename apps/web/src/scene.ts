@@ -210,34 +210,25 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     }
   };
 
-  const sampleCount = (focus: Focus, kind: "system" | "heliocentric" | "moon") => {
-    if (kind === "system") return 160;
-    if (kind === "heliocentric") return focus.level === "system" ? 160 : 96;
-    return 72;
-  };
-
   const rebuildDynamics = (t: number, focus: Focus) => {
     clearDynamic();
     if (focus.level === "system") {
       for (const body of BODIES) {
         if (!body.systemView || body.id === "sun") continue;
         const period = Math.min(orbitalPeriodS(body.id), 400 * 86400 * 365);
-        const count = sampleCount(focus, "system");
+        const count = 160;
         const points: THREE.Vector3[] = [];
         for (let i = 0; i <= count; i++) points.push(scenePosition(position(body.id, t + (period * i) / count), t, focus));
         dynamic.add(line(points, body.color, 0.35));
       }
     } else {
       const centerId = focus.level === "planet" ? focus.id : getBody(focus.id).parentId ?? focus.id;
-      const period = Math.min(orbitalPeriodS(centerId), 400 * 86400 * 365);
-      const orbitPts: THREE.Vector3[] = [];
-      const count = sampleCount(focus, "heliocentric");
-      for (let i = 0; i <= count; i++) orbitPts.push(scenePosition(position(centerId, t + (period * i) / count), t, focus));
-      dynamic.add(line(orbitPts, getBody(centerId).color, 0.28));
+      // The focus body's year-long heliocentric loop, drawn on the lunar
+      // distance scale, leaves this view as straight rays. Moon orbits stay.
       for (const moon of childBodies(centerId)) {
         const moonPeriod = orbitalPeriodS(moon.id);
         const pts: THREE.Vector3[] = [];
-        const moonCount = sampleCount(focus, "moon");
+        const moonCount = 72;
         const parentNow = position(centerId, t);
         for (let i = 0; i <= moonCount; i++) {
           const at = t + (moonPeriod * i) / moonCount;

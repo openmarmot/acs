@@ -20,15 +20,18 @@ export {
 } from "./bodies.js";
 export {
   circularVelocity,
+  conicRadiusBounds,
   eccentricAnomaly,
   keplerState,
   propagate,
   propellantForDeltaV,
   propellantForLoadedTank,
+  radiusOnConic,
   rotatePerifocal,
   stateFromMeanAnomaly,
   stumpffC,
   stumpffS,
+  type ConicRadii,
   type KeplerElements,
 } from "./kepler.js";
 export { lambert, type LambertSolution } from "./lambert.js";
@@ -57,6 +60,7 @@ export {
   type RouteOption,
 } from "./routes.js";
 export {
+  displayTangent,
   parentRelativeDisplayDistance,
   viewBodyRadius,
   viewOffset,

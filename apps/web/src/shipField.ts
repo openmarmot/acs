@@ -6,7 +6,7 @@ import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { reticleFloorScale, shownBodyRadius, systemHullWorldLength } from "./screenScale";
 import { displayColor, parkSlot } from "./shipShape";
 import { createShipModel, disposeShipFactory } from "./shipMesh";
-import { COAST_DRAW_RANGE, arcViewHelio, isCoasting, shipDrawHelio, trailInView } from "./transit";
+import { COAST_DRAW_RANGE, arcSampleInBounds, arcViewHelio, coastAhead, isCoasting, shipDrawHelio, trailInView } from "./transit";
 
 /**
  * System view draws every hull at Earth's diameter in that view, with an
@@ -395,40 +395,49 @@ export class ShipField {
       if (!trailInView(ship.flight, opts.focus)) continue;
       const arc = ship.flight;
       const span = Math.max(arc.arriveAt - arc.departAt, 1);
-      const points: THREE.Vector3[] = [];
+      const runs: Array<Array<{ point: THREE.Vector3; u: number }>> = [];
+      let run: Array<{ point: THREE.Vector3; u: number }> = [];
       for (let i = 0; i <= steps; i++) {
         const at = arc.departAt + (span * i) / steps;
-        points.push(opts.project(arcViewHelio(arc, at, opts.t), opts.t));
+        // A sample off the conic is a spike. Break the polyline instead of joining across it.
+        if (!arcSampleInBounds(arc, at)) {
+          if (run.length) runs.push(run);
+          run = [];
+          continue;
+        }
+        run.push({ point: opts.project(arcViewHelio(arc, at, opts.t), opts.t), u: i / steps });
       }
+      if (run.length) runs.push(run);
       const selected = ship.id === opts.highlight;
-      const flat: number[] = [];
-      const colors: number[] = [];
       const base = new THREE.Color(selected ? HIGHLIGHT : displayColor(ship.ownerColor));
-      for (let i = 0; i < points.length; i++) {
-        const point = points[i]!;
-        flat.push(point.x, point.y, point.z);
-        const u = i / Math.max(points.length - 1, 1);
-        // Gone at the departure point, a hairline by the time the arc reaches its destination.
-        const gain = 0.12 + 0.88 * u;
-        colors.push(base.r * gain, base.g * gain, base.b * gain);
+      for (const points of runs) {
+        if (points.length < 2) continue;
+        const flat: number[] = [];
+        const colors: number[] = [];
+        for (const sample of points) {
+          flat.push(sample.point.x, sample.point.y, sample.point.z);
+          // Gone at the departure point, a hairline by the time the arc reaches its destination.
+          const gain = 0.12 + 0.88 * sample.u;
+          colors.push(base.r * gain, base.g * gain, base.b * gain);
+        }
+        const geo = new LineGeometry();
+        geo.setPositions(flat);
+        geo.setColors(colors);
+        const mat = new LineMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          linewidth: 1,
+          transparent: true,
+          opacity: selected ? 0.8 : 0.62,
+          depthWrite: false,
+          depthTest: false,
+          worldUnits: false,
+        });
+        mat.resolution.copy(this.resolution);
+        const line = new Line2(geo, mat);
+        line.frustumCulled = false;
+        this.trails.add(line);
       }
-      const geo = new LineGeometry();
-      geo.setPositions(flat);
-      geo.setColors(colors);
-      const mat = new LineMaterial({
-        color: 0xffffff,
-        vertexColors: true,
-        linewidth: 1,
-        transparent: true,
-        opacity: selected ? 0.8 : 0.62,
-        depthWrite: false,
-        depthTest: false,
-        worldUnits: false,
-      });
-      mat.resolution.copy(this.resolution);
-      const line = new Line2(geo, mat);
-      line.frustumCulled = false;
-      this.trails.add(line);
     }
   }
 
@@ -498,9 +507,9 @@ export class ShipField {
         const arc = ship.flight;
         const at = Math.min(Math.max(opts.t, arc.departAt), arc.arriveAt);
         this.scratch.copy(opts.project(shipDrawHelio(ship, at, opts.t), opts.t));
-        const span = Math.max(arc.arriveAt - arc.departAt, 1);
-        const aheadAt = Math.min(arc.arriveAt, at + span * 0.004);
-        this.ahead.copy(opts.project(arcViewHelio(arc, aheadAt, opts.t), opts.t)).sub(this.scratch);
+        const ahead = coastAhead(arc, at, focus);
+        // scenePosition swaps ecliptic y/z into Three.js.
+        this.ahead.set(ahead.x, ahead.z, ahead.y);
         if (!local || this.scratch.length() <= COAST_DRAW_RANGE) showModel = true;
         // A planet-frame coast collapses onto that planet in the system map.
         // Park the hull just outside the disk so the planet stays clickable.

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   AU_KM,
   bodyState,
+  eccentricAnomaly,
+  getBody,
   lambert,
   MU_SUN,
   norm,
@@ -9,7 +11,10 @@ import {
   propagate,
   propellantForDeltaV,
   propellantForLoadedTank,
+  radiusOnConic,
   relativeState,
+  stateInFrame,
+  sub,
 } from "../src/index.js";
 
 describe("kepler", () => {
@@ -154,5 +159,81 @@ describe("planRoutes", () => {
     const options = planRoutes("io", "europa", 0);
     expect(options[0]!.frameId).toBe("jupiter");
     expect(options[0]!.deltaV).toBeLessThan(20);
+  });
+});
+
+/**
+ * Faster Earth→Moon ellipse quoted 10 days before 2026-01-20.
+ * Universal-variable Newton jumped past one revolution on this conic and
+ * returned positions of 10^15 km in a band of the coast.
+ */
+const HIGH_E = {
+  mu: 398_600.435507,
+  tof: 2.1014844480212087 * 86_400,
+  r0: { x: 4550.797932809654, y: -4877.048210896732, z: -82.94530320861455 },
+  v0: { x: 7.850224356488465, y: 7.51879498056897, z: -0.9675116240461141 },
+};
+
+describe("high-eccentricity transfer propagation", () => {
+  it("solves Kepler's equation near periapsis at e = 0.993", () => {
+    const e = 0.993;
+    const M = 0.0558;
+    const E = eccentricAnomaly(M, e);
+    expect(Math.abs(E - e * Math.sin(E) - M)).toBeLessThan(1e-12);
+  });
+
+  it("keeps every sample of the diverging Earth-Moon ellipse on the conic", () => {
+    let maxR = 0;
+    for (let i = 0; i <= 2000; i++) {
+      const dt = (HIGH_E.tof * i) / 2000;
+      const state = propagate(HIGH_E.r0, HIGH_E.v0, dt, HIGH_E.mu);
+      const rm = norm(state.r);
+      maxR = Math.max(maxR, rm);
+      expect(radiusOnConic(rm, HIGH_E.r0, HIGH_E.v0, HIGH_E.mu)).toBe(true);
+      expect(Number.isFinite(state.v.x)).toBe(true);
+    }
+    // The old failure at ~23.7 h was ~10^18 km. The coast itself ends near the Moon.
+    expect(maxR).toBeLessThan(2e6);
+    expect(maxR).toBeGreaterThan(3e5);
+    const pocket = propagate(HIGH_E.r0, HIGH_E.v0, 23.7 * 3600, HIGH_E.mu);
+    expect(norm(pocket.r)).toBeGreaterThan(1.5e5);
+    expect(norm(pocket.r)).toBeLessThan(4e5);
+  });
+
+  it("matches a subdivided step through the old divergent pocket", () => {
+    const steps = 80;
+    let stepped = { r: HIGH_E.r0, v: HIGH_E.v0 };
+    for (let i = 0; i < steps; i++) stepped = propagate(stepped.r, stepped.v, HIGH_E.tof / steps, HIGH_E.mu);
+    const direct = propagate(HIGH_E.r0, HIGH_E.v0, HIGH_E.tof, HIGH_E.mu);
+    expect(norm(sub(stepped.r, direct.r))).toBeLessThan(1);
+    expect(norm(sub(stepped.v, direct.v))).toBeLessThan(1e-6);
+  });
+
+  it("round-trips a negative time step", () => {
+    const forward = propagate(HIGH_E.r0, HIGH_E.v0, 6 * 3600, HIGH_E.mu);
+    const back = propagate(forward.r, forward.v, -6 * 3600, HIGH_E.mu);
+    expect(norm(sub(back.r, HIGH_E.r0))).toBeLessThan(1e-2);
+    expect(norm(sub(back.v, HIGH_E.v0))).toBeLessThan(1e-8);
+  });
+
+  it("rejects a spike radius and still reaches the Moon on the fast hyperbola", () => {
+    expect(radiusOnConic(1e15, HIGH_E.r0, HIGH_E.v0, HIGH_E.mu)).toBe(false);
+    expect(radiusOnConic(norm(HIGH_E.r0) / 2, HIGH_E.r0, HIGH_E.v0, HIGH_E.mu)).toBe(false);
+
+    const depart = (Date.UTC(2026, 0, 20, 0, 57, 16) - Date.UTC(2000, 0, 1, 12, 0, 0)) / 1000;
+    const opt = planRoutes("earth", "moon", depart).find((option) => option.kind === "faster");
+    expect(opt).toBeDefined();
+    expect(opt!.frameId).toBe("earth");
+    expect(opt!.mu).toBeCloseTo(getBody("earth").mu, 6);
+    const r0 = { x: opt!.r0[0], y: opt!.r0[1], z: opt!.r0[2] };
+    const v0 = { x: opt!.v0[0], y: opt!.v0[1], z: opt!.v0[2] };
+    const got = propagate(r0, v0, opt!.arriveAt - opt!.departAt, opt!.mu).r;
+    const moon = stateInFrame("moon", opt!.arriveAt, "earth").r;
+    expect(norm(sub(got, moon))).toBeLessThan(1);
+    for (let i = 0; i <= 56; i++) {
+      const dt = ((opt!.arriveAt - opt!.departAt) * i) / 56;
+      const rm = norm(propagate(r0, v0, dt, opt!.mu).r);
+      expect(radiusOnConic(rm, r0, v0, opt!.mu)).toBe(true);
+    }
   });
 });
