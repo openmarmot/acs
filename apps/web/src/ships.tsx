@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BarChart, ChartFrame } from "./charts";
 import { formatCredits } from "./control";
 import {
@@ -27,6 +27,7 @@ import {
 } from "./fleet";
 import { bodyLabel, formatGoods, formatTons, formatWhen, statusLabel } from "./format";
 import { FullPanel } from "./FullPanel";
+import { attachShipPreview, retainShipStage } from "./shipPreview";
 import { displayColor } from "./shipShape";
 
 const REFRESH_MS = 4000;
@@ -117,6 +118,32 @@ function Gauge(props: { ratio: number; text: string; label: string; tone: "tank"
   );
 }
 
+function ShipThumb(props: { ship: FleetShip; color: string; index: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [fallback, setFallback] = useState(false);
+  useLayoutEffect(() => {
+    const canvas = ref.current;
+    if (!canvas || fallback) return;
+    return attachShipPreview(
+      { shipId: props.ship.id, shipClass: props.ship.class, color: props.color, index: props.index },
+      canvas,
+      () => setFallback(true),
+    );
+  }, [props.ship.id, props.ship.class, props.color, props.index, fallback]);
+  if (fallback) {
+    return (
+      <span
+        className="ship-preview fallback"
+        data-ship-preview-fallback={props.ship.id}
+        data-ship-class={props.ship.class}
+        style={{ background: props.color }}
+        aria-hidden="true"
+      />
+    );
+  }
+  return <canvas ref={ref} className="ship-preview" data-ship-preview={props.ship.id} data-ship-class={props.ship.class} aria-hidden="true" />;
+}
+
 function PlaceCell(props: { ship: FleetShip; simTime: number }) {
   const ship = props.ship;
   const flight = ship.flight;
@@ -172,6 +199,7 @@ export function ShipsPanel(props: {
 }) {
   const loaded = useShipList();
   const simTime = useSceneClock(props.readSimTime, props.clockKey);
+  useLayoutEffect(() => retainShipStage(), []);
   const [query, setQuery] = useState<FleetQuery>(OPEN_FLEET_QUERY);
   const roster = useMemo(() => withCrew(loaded.ships ?? [], crewIndex(props.crew)), [loaded.ships, props.crew]);
   const summary = useMemo(() => fleetSummary(roster), [roster]);
@@ -186,7 +214,7 @@ export function ShipsPanel(props: {
   const lede =
     loaded.ships == null
       ? "Every hull in the system."
-      : `${summary.total} ${summary.total === 1 ? "hull" : "hulls"}. ${summary.orbiting} orbiting, ${summary.departing} waiting to depart, ${summary.inTransit} in transit. Choose a hull to frame it.`;
+      : `${summary.total} ${summary.total === 1 ? "hull" : "hulls"}. ${summary.orbiting} orbiting, ${summary.departing} waiting to depart, ${summary.inTransit} in transit. Choose a hull to frame it. Thumbnails show that hull in the owner's color.`;
 
   return (
     <FullPanel title="Ships" kicker="Fleet" lede={lede} esc={props.esc} onClose={props.onClose}>
@@ -334,24 +362,28 @@ export function ShipsPanel(props: {
                 </tr>
               </thead>
               <tbody>
-                {shown.map((ship) => {
+                {shown.map((ship, index) => {
                   const held = cargoTons(ship.cargo);
                   const tankRatio = fillRatio(ship.tankTons, ship.tankCapacity);
                   const cargo = formatGoods(ship.cargo);
+                  const color = displayColor(props.colors[ship.ownerId]);
                   return (
                     <tr key={ship.id} data-ship-id={ship.id} data-status={ship.status} onClick={() => props.onSelect(ship)}>
-                      <td>
-                        <button
-                          type="button"
-                          className="shipbtn"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            props.onSelect(ship);
-                          }}
-                        >
-                          <span>{ship.name}</span>
-                          <span className="id">{ship.id}</span>
-                        </button>
+                      <td className="ship-cell">
+                        <div className="ship-id-cell">
+                          <ShipThumb ship={ship} color={color} index={index} />
+                          <button
+                            type="button"
+                            className="shipbtn"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              props.onSelect(ship);
+                            }}
+                          >
+                            <span>{ship.name}</span>
+                            <span className="id">{ship.id}</span>
+                          </button>
+                        </div>
                       </td>
                       <td>{classLabel(ship.class)}</td>
                       <td>

@@ -305,6 +305,7 @@ th { color: var(--dim); font-weight: 500; }
   flex-direction: column;
   background: #0c0f16;
   overflow: auto;
+  min-width: 0;
 }
 .sheet-full-head {
   position: sticky;
@@ -330,7 +331,7 @@ th { color: var(--dim); font-weight: 500; }
 }
 .sheet-full-head .kicker { margin: 0 0 4px; }
 .sheet-full-head .muted { margin: 6px 0 0; max-width: 70ch; }
-.sheet-full-body { padding: 8px 20px 32px; }
+.sheet-full-body { padding: 8px 20px 32px; min-width: 0; }
 .summary-table td, .summary-table th { padding: 7px 8px; vertical-align: middle; }
 .summary-table tr.on td { background: rgba(230, 177, 90, 0.08); }
 .summary-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(280px, 0.9fr); gap: 8px 22px; align-items: start; }
@@ -729,7 +730,8 @@ th { color: var(--dim); font-weight: 500; }
 .fleet-toolbar input[type="search"]:focus,
 .fleet-toolbar select:focus { outline: 1px solid var(--amber); border-color: var(--amber); }
 .fleet-count { margin-left: auto; }
-.fleet-wrap { overflow: auto; max-height: min(62vh, 720px); }
+[data-screen="ships"] { min-width: 0; max-width: 100%; }
+.fleet-wrap { overflow: auto; max-height: min(62vh, 720px); min-width: 0; max-width: 100%; }
 .fleet-table { min-width: 1080px; }
 .fleet-table thead th {
   position: sticky;
@@ -741,6 +743,28 @@ th { color: var(--dim); font-weight: 500; }
 .fleet-table tbody tr { cursor: pointer; }
 .fleet-table tbody tr:hover td { background: rgba(126, 224, 255, 0.06); }
 .fleet-table .shipbtn { border: 0; padding: 0; margin: 0; width: auto; }
+.fleet-table td.ship-cell { vertical-align: middle; }
+.ship-id-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.ship-id-cell .shipbtn { min-width: 0; }
+.ship-preview {
+  width: 72px;
+  height: 72px;
+  flex: none;
+  display: block;
+  border-radius: 10px;
+  background: #0c0f16;
+  box-shadow: inset 0 0 0 1px rgba(231, 236, 243, 0.12);
+}
+.ship-preview.fallback {
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.28),
+    inset 0 -16px 18px rgba(0, 0, 0, 0.35);
+}
 .ownerlink {
   display: inline-flex;
   align-items: center;
@@ -864,6 +888,8 @@ th { color: var(--dim); font-weight: 500; }
   .body-grid { grid-template-columns: 1fr; }
   .body-card { grid-template-columns: 96px minmax(0, 1fr); }
   .body-globe { width: 96px; height: 96px; }
+  .ship-preview { width: 56px; height: 56px; border-radius: 8px; }
+  .ship-id-cell { gap: 8px; }
   .system-count, .markets-count, .corp-count, .fleet-count { margin-left: 0; }
   .markets-wrap, .corp-wrap, .fleet-wrap { max-height: 55vh; }
   .ticker { width: min(100% - 24px, 420px); }
