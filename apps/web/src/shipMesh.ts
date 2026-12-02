@@ -302,27 +302,35 @@ let glowMat: THREE.MeshBasicMaterial | null = null;
 let selectMat: THREE.LineBasicMaterial | null = null;
 
 /** Lit by the scene sun, like a planet. Emissive paint kept the night side bright. */
-function structureMaterial(): THREE.MeshStandardMaterial {
-  if (structureMat) return structureMat;
-  structureMat = new THREE.MeshStandardMaterial({
+function makeStructureMaterial(): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
     vertexColors: true,
     metalness: 0.46,
     roughness: 0.48,
   });
+}
+
+function structureMaterial(): THREE.MeshStandardMaterial {
+  if (structureMat) return structureMat;
+  structureMat = makeStructureMaterial();
   return structureMat;
 }
 
 /** Corporation stripe. A little emissive keeps the color readable on the night side. */
-function accentMaterial(hex: string): THREE.MeshStandardMaterial {
-  const cached = accentMats.get(hex);
-  if (cached) return cached;
-  const mat = new THREE.MeshStandardMaterial({
+function makeAccentMaterial(hex: string): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
     color: hex,
     metalness: 0.34,
     roughness: 0.4,
     emissive: new THREE.Color(hex),
     emissiveIntensity: 0.18,
   });
+}
+
+function accentMaterial(hex: string): THREE.MeshStandardMaterial {
+  const cached = accentMats.get(hex);
+  if (cached) return cached;
+  const mat = makeAccentMaterial(hex);
   accentMats.set(hex, mat);
   return mat;
 }
@@ -333,9 +341,8 @@ function selectionMaterial(): THREE.LineBasicMaterial {
   return selectMat;
 }
 
-function glowMaterial(): THREE.MeshBasicMaterial {
-  if (glowMat) return glowMat;
-  glowMat = new THREE.MeshBasicMaterial({
+function makeGlowMaterial(): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({
     color: 0xff9a3c,
     transparent: true,
     opacity: 0.85,
@@ -344,7 +351,67 @@ function glowMaterial(): THREE.MeshBasicMaterial {
     toneMapped: false,
     side: THREE.DoubleSide,
   });
+}
+
+function glowMaterial(): THREE.MeshBasicMaterial {
+  if (glowMat) return glowMat;
+  glowMat = makeGlowMaterial();
   return glowMat;
+}
+
+export interface HullMaterialSet {
+  structure: THREE.MeshStandardMaterial;
+  accent: THREE.MeshStandardMaterial;
+  glow: THREE.MeshBasicMaterial;
+}
+
+/** Fresh copies of the scene hull materials. The caller disposes them. */
+export function createPreviewMaterials(accentHex: string): HullMaterialSet {
+  return {
+    structure: makeStructureMaterial(),
+    accent: makeAccentMaterial(accentHex),
+    glow: makeGlowMaterial(),
+  };
+}
+
+/** Another corporation stripe, matching the scene accent. The caller disposes it. */
+export function createPreviewAccentMaterial(accentHex: string): THREE.MeshStandardMaterial {
+  return makeAccentMaterial(accentHex);
+}
+
+export interface FramedHull {
+  structure: THREE.BufferGeometry;
+  accent: THREE.BufferGeometry;
+  glow: THREE.BufferGeometry;
+}
+
+/**
+ * Unit-length copies of the hull the scene draws. The transform is baked in,
+ * so disposing these buffers does not touch the shared scene cache.
+ */
+export function cloneFramedHull(shipId: string, shipClass: string | undefined): FramedHull {
+  const source = variantGeos(hullParams(shipId, shipClass));
+  const structure = source.structure.clone();
+  const accent = source.accent.clone();
+  const glow = source.glow.clone();
+  const scratch = new THREE.MeshBasicMaterial();
+  const inner = new THREE.Group();
+  const structureMesh = new THREE.Mesh(structure, scratch);
+  const accentMesh = new THREE.Mesh(accent, scratch);
+  inner.add(structureMesh, accentMesh);
+  centerAndScale(inner);
+  inner.updateMatrixWorld(true);
+  structure.applyMatrix4(structureMesh.matrixWorld);
+  accent.applyMatrix4(accentMesh.matrixWorld);
+  const glowMesh = new THREE.Mesh(glow, scratch);
+  inner.add(glowMesh);
+  inner.updateMatrixWorld(true);
+  glow.applyMatrix4(glowMesh.matrixWorld);
+  scratch.dispose();
+  structure.computeBoundingSphere();
+  accent.computeBoundingSphere();
+  glow.computeBoundingSphere();
+  return { structure, accent, glow };
 }
 
 function centerAndScale(inner: THREE.Group): void {
