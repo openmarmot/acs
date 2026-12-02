@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { hullParams, variantKey, type HullParams } from "./shipShape";
+import { hullParams, variantKey, type HullParams } from "./shipShape.ts";
 
 /**
  * Procedural hulls from shared primitives. One merged mesh per variant for the
@@ -141,16 +141,35 @@ function addTruss(parts: Parts, x0: number, x1: number, halfW: number, halfH: nu
   }
 }
 
-function addEngine(parts: Parts, throatX: number, flare: number): void {
-  const throat = 0.05;
-  const exit = 0.155 * flare;
-  const bellLen = 0.24;
-  parts.structure.push(cylinder(SHIELD, [throatX + 0.11, 0, 0], 0.105, 0.03));
-  parts.structure.push(cylinder(ENGINE, [throatX + 0.045, 0, 0], 0.072, 0.1));
-  parts.structure.push(bell(ENGINE, [throatX - bellLen / 2, 0, 0], throat, exit, bellLen));
+function addEngineAt(parts: Parts, throatX: number, y: number, z: number, flare: number, scale = 1): void {
+  const throat = 0.05 * scale;
+  const exit = 0.155 * flare * scale;
+  const bellLen = 0.24 * scale;
+  parts.structure.push(cylinder(SHIELD, [throatX + 0.11 * scale, y, z], 0.105 * scale, 0.03 * scale));
+  parts.structure.push(cylinder(ENGINE, [throatX + 0.045 * scale, y, z], 0.072 * scale, 0.1 * scale));
+  parts.structure.push(bell(ENGINE, [throatX - bellLen / 2, y, z], throat, exit, bellLen));
   const exitX = throatX - bellLen;
   const glowLen = bellLen * 0.72;
-  parts.glow.push(bell("#ffb060", [exitX + glowLen * 0.28, 0, 0], throat * 0.35, exit * 0.82, glowLen));
+  parts.glow.push(bell("#ffb060", [exitX + glowLen * 0.28, y, z], throat * 0.35, exit * 0.82, glowLen));
+}
+
+function addEngine(parts: Parts, throatX: number, flare: number): void {
+  addEngineAt(parts, throatX, 0, 0, flare, 1);
+}
+
+/** Cone tip toward +X. `tipX` is the point, `length` runs back toward the engines. */
+function noseCone(hex: string, tipX: number, radius: number, length: number): THREE.BufferGeometry {
+  const geo = new THREE.ConeGeometry(radius, length, 16);
+  geo.applyMatrix4(compose(new THREE.Vector3(tipX - length / 2, 0, 0), axisX, new THREE.Vector3(1, 1, 1)));
+  return paint(geo, hex);
+}
+
+/** Ring standing in the YZ plane, hole facing the nose. */
+function ionRing(hex: string, x: number, radius: number, tube: number): THREE.BufferGeometry {
+  const geo = new THREE.TorusGeometry(radius, tube, 8, 20);
+  const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI / 2, 0));
+  geo.applyMatrix4(compose(new THREE.Vector3(x, 0, 0), rotation, new THREE.Vector3(1, 1, 1)));
+  return paint(geo, hex);
 }
 
 /** Vertical fins. The close-up camera looks along the ship's flanks, so the panel face points outward. */
@@ -258,10 +277,172 @@ function addUtility(parts: Parts, params: HullParams): void {
   else addGrapple(parts);
 }
 
+/**
+ * Stripped dinghy. Open floor and rails, two pebble tanks, one small bell.
+ * No enclosed hull, so it does not read as a tug.
+ */
+function addSkiff(parts: Parts, params: HullParams): void {
+  parts.structure.push(box(HULL_DARK, [0.02, -0.055, 0], [0.58, 0.028, 0.2]));
+  parts.structure.push(box(TRUSS, [0.02, 0.02, 0.1], [0.52, 0.016, 0.016]));
+  parts.structure.push(box(TRUSS, [0.02, 0.02, -0.1], [0.52, 0.016, 0.016]));
+  parts.structure.push(box(TRUSS, [0.28, 0.0, 0], [0.016, 0.08, 0.2]));
+  parts.structure.push(sphere(CREW, [0.2, 0.03, 0], 0.05));
+  parts.structure.push(box(WINDOW, [0.23, 0.05, 0], [0.03, 0.016, 0.05]));
+  parts.structure.push(sphere(TANK, [0.0, -0.01, 0.07], 0.042));
+  parts.structure.push(sphere(TANK, [-0.02, -0.01, -0.07], 0.038));
+  parts.accent.push(slab([0.02, -0.038, 0], [0.4, 0.01, 0.03]));
+  addEngine(parts, -0.3, params.bellFlare * 0.85);
+}
+
+/** Wide blunt box. The hold is the hull. One fat bell sits under a flat stern. */
+function addBarge(parts: Parts, params: HullParams): void {
+  parts.structure.push(box(POD, [0.04, 0.0, 0], [0.78, 0.24, 0.48]));
+  parts.structure.push(box(HULL_DARK, [0.04, -0.1, 0], [0.74, 0.04, 0.5]));
+  parts.structure.push(box(HULL, [0.44, 0.0, 0], [0.08, 0.2, 0.4]));
+  parts.structure.push(box(POD_BAND, [0.04, 0.0, 0], [0.04, 0.25, 0.49]));
+  parts.structure.push(box(WINDOW, [0.36, 0.1, 0], [0.06, 0.03, 0.16]));
+  for (const z of [-0.22, 0.22]) {
+    parts.structure.push(box(TRUSS, [-0.28, 0.08, z], [0.08, 0.16, 0.03]));
+  }
+  parts.accent.push(slab([0.04, 0.128, 0], [0.62, 0.012, 0.08]));
+  addEngine(parts, -0.4, params.bellFlare * 1.15);
+}
+
+/** Compact shuttle: a short fuselage, a delta wing, and a tail fin. */
+function addHopper(parts: Parts, params: HullParams): void {
+  parts.structure.push(cylinder(HULL, [0.04, 0.01, 0], 0.062, 0.46));
+  parts.structure.push(sphere(CREW, [0.26, 0.04, 0], 0.068));
+  parts.structure.push(box(WINDOW, [0.3, 0.07, 0], [0.05, 0.02, 0.07]));
+  const span = 0.36 * Math.min(Math.max(params.radiator, 0.9), 1.1);
+  parts.structure.push(box(RADIATOR, [0.0, -0.03, 0], [0.24, 0.014, span]));
+  parts.structure.push(box(RADIATOR_EDGE, [0.0, -0.03, 0], [0.22, 0.02, 0.02]));
+  parts.structure.push(box(HULL_DARK, [-0.16, 0.08, 0], [0.1, 0.14, 0.014]));
+  parts.structure.push(box(POD, [0.02, -0.07, 0], [0.2, 0.05, 0.12]));
+  parts.accent.push(slab([0.04, 0.08, 0], [0.28, 0.01, 0.02]));
+  addEngineAt(parts, -0.24, -0.01, 0.07, params.bellFlare, 0.62);
+  addEngineAt(parts, -0.24, -0.01, -0.07, params.bellFlare, 0.62);
+}
+
+/** Needle courier. A long thin body, a sharp nose, and one large bell. */
+function addClipper(parts: Parts, params: HullParams): void {
+  parts.structure.push(cylinder(HULL, [0.0, 0, 0], 0.036, 0.78));
+  parts.structure.push(noseCone(HULL, 0.52, 0.04, 0.24));
+  parts.structure.push(box(WINDOW, [0.22, 0.03, 0], [0.08, 0.012, 0.04]));
+  parts.structure.push(box(HULL_DARK, [0.12, 0, 0], [0.06, 0.012, 0.14]));
+  parts.structure.push(box(RADIATOR, [-0.18, 0, 0], [0.16, 0.01, 0.1 * params.radiator]));
+  parts.accent.push(slab([0.0, 0.042, 0], [0.7, 0.008, 0.012]));
+  addEngine(parts, -0.42, params.bellFlare * 1.2);
+}
+
+/** Pathfinder. A slim tank and a sensor dish on the nose. */
+function addScout(parts: Parts, params: HullParams): void {
+  parts.structure.push(cylinder(TANK, [-0.04, 0, 0], 0.058, 0.48));
+  parts.structure.push(cylinder(POD_BAND, [-0.04, 0, 0], 0.064, 0.03));
+  parts.structure.push(sphere(CREW, [0.22, 0.02, 0], 0.055));
+  parts.structure.push(cylinder(SHIELD, [0.36, 0, 0], 0.125, 0.016));
+  parts.structure.push(sphere(WINDOW, [0.34, 0, 0], 0.035));
+  parts.structure.push(box(TRUSS, [0.08, 0.1, 0], [0.012, 0.12 * params.radiator, 0.012]));
+  parts.structure.push(box(RADIATOR, [0.08, 0.15 * params.radiator, 0], [0.08, 0.012, 0.1]));
+  parts.accent.push(slab([-0.04, 0.066, 0], [0.36, 0.01, 0.016]));
+  addEngine(parts, -0.34, params.bellFlare);
+}
+
+/** Ore hauler. Cylindrical pods slung on both flanks, not stacked above a spine. */
+function addBulkFreighter(parts: Parts, params: HullParams): void {
+  addTruss(parts, -0.28, 0.3, 0.05, 0.04, 4);
+  parts.structure.push(cylinder(CREW, [0.38, 0.02, 0], 0.05, 0.12));
+  parts.structure.push(box(WINDOW, [0.4, 0.06, 0], [0.05, 0.016, 0.06]));
+  const xs = [-0.16, 0.02, 0.2];
+  for (const x of xs) {
+    for (const z of [-1, 1]) {
+      parts.structure.push(cylinder(POD, [x, -0.01, z * 0.12], 0.052, 0.15));
+      parts.structure.push(cylinder(POD_BAND, [x, -0.01, z * 0.12], 0.056, 0.02));
+      parts.accent.push(slab([x, 0.02, z * 0.12], [0.08, 0.01, 0.02]));
+    }
+  }
+  parts.structure.push(box(RADIATOR, [-0.2, 0, 0.16], [0.18 * params.radiator, 0.16, 0.01]));
+  parts.structure.push(box(RADIATOR, [-0.2, 0, -0.16], [0.18 * params.radiator, 0.16, 0.01]));
+  addEngineAt(parts, -0.34, 0, 0.07, params.bellFlare, 0.72);
+  addEngineAt(parts, -0.34, 0, -0.07, params.bellFlare, 0.72);
+}
+
+/** Tank train. Four fat cylinders in a line, not a cluster of side spheres. */
+function addSupertanker(parts: Parts, params: HullParams): void {
+  const xs = [-0.22, -0.02, 0.18, 0.38];
+  for (const x of xs) {
+    parts.structure.push(cylinder(TANK, [x, 0, 0], 0.09, 0.16));
+    parts.structure.push(cylinder(POD_BAND, [x, 0, 0], 0.096, 0.018));
+    parts.accent.push(band([x, 0, 0], 0.098, 0.012));
+  }
+  parts.structure.push(sphere(CREW, [0.52, 0.02, 0], 0.055));
+  parts.structure.push(box(WINDOW, [0.55, 0.04, 0], [0.03, 0.016, 0.06]));
+  parts.structure.push(box(RADIATOR, [-0.34, 0.04, 0.12], [0.12 * params.radiator, 0.14, 0.01]));
+  parts.structure.push(box(RADIATOR, [-0.34, 0.04, -0.12], [0.12 * params.radiator, 0.14, 0.01]));
+  for (const z of [-0.05, 0, 0.05]) addEngineAt(parts, -0.4, 0, z, params.bellFlare, 0.48);
+}
+
+/** Long spine, three ion rings, flank radiators, and a square of small bells. */
+function addIonFreighter(parts: Parts, params: HullParams): void {
+  parts.structure.push(box(TRUSS, [0.02, 0, 0], [0.86, 0.028, 0.028]));
+  for (const x of [-0.22, 0.04, 0.28]) parts.structure.push(ionRing(RADIATOR_EDGE, x, 0.1, 0.012));
+  const fin = 0.18 * params.radiator;
+  parts.structure.push(box(RADIATOR, [0.02, 0, 0.13], [0.62, fin, 0.01]));
+  parts.structure.push(box(RADIATOR, [0.02, 0, -0.13], [0.62, fin, 0.01]));
+  parts.structure.push(box(POD, [0.08, 0.06, 0], [0.16, 0.05, 0.07]));
+  parts.structure.push(box(POD, [0.08, -0.06, 0], [0.16, 0.05, 0.07]));
+  parts.structure.push(sphere(CREW, [0.42, 0.02, 0], 0.048));
+  parts.accent.push(slab([0.02, 0.02, 0], [0.7, 0.01, 0.016]));
+  for (const y of [-0.035, 0.035]) {
+    for (const z of [-0.035, 0.035]) addEngineAt(parts, -0.46, y, z, params.bellFlare, 0.38);
+  }
+}
+
+/** Twin spines with a heavy bay slung between them, and an engine on each spine. */
+function addSuperfreighter(parts: Parts, params: HullParams): void {
+  for (const z of [-0.13, 0.13]) {
+    parts.structure.push(box(TRUSS, [0.0, 0.06, z], [0.7, 0.02, 0.02]));
+    parts.structure.push(box(TRUSS, [0.0, -0.06, z], [0.7, 0.02, 0.02]));
+    parts.structure.push(box(TRUSS, [-0.32, 0, z], [0.02, 0.14, 0.02]));
+    parts.structure.push(box(TRUSS, [0.32, 0, z], [0.02, 0.14, 0.02]));
+    addEngineAt(parts, -0.4, 0, z, params.bellFlare, 0.58);
+  }
+  parts.structure.push(box(POD, [0.02, 0, 0], [0.52, 0.18, 0.22]));
+  parts.structure.push(box(POD_BAND, [0.02, 0, 0], [0.04, 0.19, 0.23]));
+  parts.structure.push(box(HULL, [0.36, 0.05, 0], [0.14, 0.08, 0.3]));
+  parts.structure.push(box(WINDOW, [0.4, 0.08, 0], [0.04, 0.02, 0.12]));
+  parts.structure.push(box(RADIATOR, [-0.16, 0.12, 0], [0.2 * params.radiator, 0.1, 0.012]));
+  parts.accent.push(slab([0.02, 0.098, 0], [0.4, 0.012, 0.06]));
+}
+
+/** Sleek flagship: a tapered hull, long low radiators, and a row of drive bells. */
+function addDeepLiner(parts: Parts, params: HullParams): void {
+  parts.structure.push(cylinder(HULL, [0.04, 0, 0], 0.05, 0.68));
+  parts.structure.push(noseCone(HULL, 0.5, 0.05, 0.22));
+  parts.structure.push(cylinder(CREW, [0.22, 0, 0], 0.058, 0.1));
+  parts.structure.push(box(WINDOW, [0.24, 0.04, 0], [0.1, 0.014, 0.07]));
+  const reach = 0.32 * Math.min(Math.max(params.radiator, 0.85), 1.2);
+  parts.structure.push(box(RADIATOR, [-0.02, 0, 0], [0.58, 0.012, reach]));
+  parts.structure.push(box(RADIATOR_EDGE, [-0.02, 0, reach / 2 - 0.01], [0.5, 0.02, 0.012]));
+  parts.structure.push(box(RADIATOR_EDGE, [-0.02, 0, -reach / 2 + 0.01], [0.5, 0.02, 0.012]));
+  parts.accent.push(slab([0.02, 0.058, 0], [0.62, 0.01, 0.014]));
+  for (const z of [-0.08, -0.04, 0, 0.04, 0.08]) addEngineAt(parts, -0.36, 0, z, params.bellFlare, 0.36);
+}
+
 function buildParts(params: HullParams): Parts {
   const parts: Parts = { structure: [], accent: [], glow: [] };
   if (params.role === "tanker") addTanker(parts, params);
   else if (params.role === "utility") addUtility(parts, params);
+  else if (params.role === "freighter") addFreighter(parts, params);
+  else if (params.role === "skiff") addSkiff(parts, params);
+  else if (params.role === "barge") addBarge(parts, params);
+  else if (params.role === "hopper") addHopper(parts, params);
+  else if (params.role === "clipper") addClipper(parts, params);
+  else if (params.role === "scout") addScout(parts, params);
+  else if (params.role === "bulk_freighter") addBulkFreighter(parts, params);
+  else if (params.role === "supertanker") addSupertanker(parts, params);
+  else if (params.role === "ion_freighter") addIonFreighter(parts, params);
+  else if (params.role === "superfreighter") addSuperfreighter(parts, params);
+  else if (params.role === "deep_liner") addDeepLiner(parts, params);
   else addFreighter(parts, params);
   return parts;
 }

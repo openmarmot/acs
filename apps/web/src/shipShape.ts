@@ -3,7 +3,37 @@
  * the same shape. Corporation color comes from the server.
  */
 
-export type ShipRole = "freighter" | "tanker" | "utility";
+export type ShipRole =
+  | "freighter"
+  | "tanker"
+  | "utility"
+  | "skiff"
+  | "barge"
+  | "hopper"
+  | "clipper"
+  | "scout"
+  | "bulk_freighter"
+  | "supertanker"
+  | "ion_freighter"
+  | "superfreighter"
+  | "deep_liner";
+
+/** Classes the server can build. Hauler, tanker, and tug keep their original hull roles. */
+export const PROCEDURAL_CLASSES = [
+  "skiff",
+  "barge",
+  "hopper",
+  "tug",
+  "hauler",
+  "tanker",
+  "clipper",
+  "scout",
+  "bulk_freighter",
+  "supertanker",
+  "ion_freighter",
+  "superfreighter",
+  "deep_liner",
+] as const;
 
 export interface HullParams {
   role: ShipRole;
@@ -51,15 +81,35 @@ function pick<T>(rng: () => number, values: readonly T[]): T {
 
 const warnedClasses = new Set<string>();
 
+const NAMED_ROLES: Record<string, ShipRole> = {
+  tanker: "tanker",
+  tug: "utility",
+  miner: "utility",
+  utility: "utility",
+  hauler: "freighter",
+  freighter: "freighter",
+  skiff: "skiff",
+  barge: "barge",
+  hopper: "hopper",
+  clipper: "clipper",
+  scout: "scout",
+  bulk_freighter: "bulk_freighter",
+  supertanker: "supertanker",
+  ion_freighter: "ion_freighter",
+  superfreighter: "superfreighter",
+  deep_liner: "deep_liner",
+};
+
 /**
  * Map a server class onto a hull. An unknown class still gets a real hull
  * (stable for that name) and warns once, instead of a placeholder square.
+ * Hauler, tanker, and tug keep the roles their existing meshes were built for.
  */
 export function roleForClass(shipClass: string | undefined): ShipRole {
   const key = (shipClass ?? "").trim().toLowerCase();
-  if (key === "tanker") return "tanker";
-  if (key === "tug" || key === "miner" || key === "utility") return "utility";
-  if (key === "hauler" || key === "freighter" || key === "") return "freighter";
+  if (key === "") return "freighter";
+  const named = NAMED_ROLES[key];
+  if (named) return named;
   if (!warnedClasses.has(key)) {
     warnedClasses.add(key);
     console.warn(`Unknown ship class "${shipClass}". Drawing a generated hull instead of a placeholder.`);
@@ -95,13 +145,24 @@ export function hullParams(shipId: string, shipClass: string | undefined): HullP
       bellFlare,
     };
   }
+  if (role === "freighter") {
+    return {
+      role: "freighter",
+      podCount: pick(rng, [4, 5, 6, 7, 8]),
+      tankCount: 0,
+      radiator,
+      tool: "grapple",
+      spineSegments: pick(rng, [5, 6, 7]),
+      bellFlare,
+    };
+  }
   return {
-    role: "freighter",
-    podCount: pick(rng, [4, 5, 6, 7, 8]),
+    role,
+    podCount: 0,
     tankCount: 0,
     radiator,
     tool: "grapple",
-    spineSegments: pick(rng, [5, 6, 7]),
+    spineSegments: 3,
     bellFlare,
   };
 }
@@ -110,7 +171,8 @@ export function hullParams(shipId: string, shipClass: string | undefined): HullP
 export function variantKey(params: HullParams): string {
   if (params.role === "tanker") return `tanker|${params.tankCount}|${params.radiator}|${params.spineSegments}|${params.bellFlare}`;
   if (params.role === "utility") return `utility|${params.tool}|${params.radiator}|${params.spineSegments}|${params.bellFlare}`;
-  return `freighter|${params.podCount}|${params.radiator}|${params.spineSegments}|${params.bellFlare}`;
+  if (params.role === "freighter") return `freighter|${params.podCount}|${params.radiator}|${params.spineSegments}|${params.bellFlare}`;
+  return `${params.role}|${params.radiator}|${params.bellFlare}`;
 }
 
 /**

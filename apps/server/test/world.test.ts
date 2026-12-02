@@ -8,7 +8,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ACTIVITY_GREEN_MS, ACTIVITY_WRITE_INTERVAL_MS, ACTIVITY_YELLOW_MS, activityBand } from "../src/activity.js";
 import {
   COMMODITIES,
+  DEFAULT_SPEED,
   REFERENCE_PRICES,
+  SEEDED_YARD_PRICES,
+  fixedBuildCredits,
+  isShipClass,
+  shipClassIds,
   TRANSFORMS,
   driftExchangeMid,
   exchangeAskPrice,
@@ -2588,7 +2593,7 @@ function badKeys(value: unknown, path = "$"): string[] {
   if (value && typeof value === "object") {
     return Object.entries(value as Record<string, unknown>).flatMap(([key, child]) => {
       const here = `${path}.${key}`;
-      const bad = key.includes("_") && !COMMODITY_KEYS.has(key) ? [here] : [];
+      const bad = key.includes("_") && !COMMODITY_KEYS.has(key) && !isShipClass(key) ? [here] : [];
       return [...bad, ...badKeys(child, here)];
     });
   }
@@ -4061,16 +4066,18 @@ describe("shipyard prices and build costs", () => {
       payload: { assetType: "facility", assetId: yard },
     });
     expect(sale.statusCode, sale.body).toBe(200);
-    const moved = ctx.sim.db.prepare("SELECT owner_corp_id, price_hauler, price_tanker, price_tug FROM facilities WHERE id = ?").get(yard) as {
+    const moved = ctx.sim.db.prepare("SELECT owner_corp_id, price_hauler, price_tanker, price_tug, prices_json FROM facilities WHERE id = ?").get(yard) as {
       owner_corp_id: string;
       price_hauler: number | null;
       price_tanker: number | null;
       price_tug: number | null;
+      prices_json: string | null;
     };
     expect(moved.owner_corp_id).toBe(buyer.id);
     expect(moved.price_hauler).toBeNull();
     expect(moved.price_tanker).toBeNull();
     expect(moved.price_tug).toBeNull();
+    expect(moved.prices_json).toBeNull();
   });
 
   it("returns ship materials on cancel and does not refund or mint credits", async () => {
@@ -4160,11 +4167,14 @@ describe("shipyard prices and build costs", () => {
     expect(missing.json().message).toMatch(/Mars/);
     expect(missing.json().message).toMatch(/Moon/);
     const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
-    expect(rules.json().shipyards.fixedBuildCredits).toEqual({ hauler: 20000, tanker: 28000, tug: 14000 });
+    expect(rules.json().shipyards.classes).toEqual(shipClassIds());
+    expect(rules.json().shipyards.fixedBuildCredits).toEqual(fixedBuildCredits());
+    expect(rules.json().shipyards.fixedBuildCredits).toMatchObject({ hauler: 20000, tanker: 28000, tug: 14000 });
     expect(rules.json().shipyards.seeded).toEqual([
-      { name: "Kourou Yard", bodyId: "earth", owner: "Terra Directorate", prices: { hauler: 25000, tanker: 35000, tug: 17500 } },
-      { name: "Mariner Yard", bodyId: "mars", owner: "Mars Authority", prices: { hauler: 25000, tanker: 35000, tug: 17500 } },
+      { name: "Kourou Yard", bodyId: "earth", owner: "Terra Directorate", prices: { ...SEEDED_YARD_PRICES } },
+      { name: "Mariner Yard", bodyId: "mars", owner: "Mars Authority", prices: { ...SEEDED_YARD_PRICES } },
     ]);
+    expect(ctx.sim.speed).toBe(DEFAULT_SPEED);
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
     expect(play.body).not.toMatch(/Luna/);
     expect(play.body).toMatch(/not refunded/);

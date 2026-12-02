@@ -162,7 +162,7 @@ List with `POST /api/assets/list` and `{"assetType":"ship","assetId":"...","pric
 
 ## Build
 
-Materials must sit unreserved in your storage at that body. Ships need a shipyard there. Every ship build pays the recipe's fixed credits into that body's local market purse, including a build at your own yard. Own builds are never free. A yard posts a customer price for `hauler`, `tanker`, and `tug`, or leaves that class closed (`null`). A customer pays the posted price. The fixed cost still enters the purse. Any amount above the fixed cost is paid to the yard owner, and that payment clears the owner's unpaid site fees first. A posted price below the fixed cost means the owner covers the difference, and the order is refused if the owner cannot. Pass `yardId` to pick the yard. Omit it only when one eligible yard is clear, or when you own one free yard at that body. A yard builds one ship at a time. Kourou Yard at Earth and Mariner Yard at Mars are the seeded yards, both open at 25,000 cr for a hauler, 35,000 cr for a tanker, and 17,500 cr for a tug. The Moon has no seeded shipyard. Mines need the deposit and a free mine slot. `name` is optional and becomes the finished asset's name. A facility recipe without `siteId` claims a new site and fails when that body is at its site cap, including site cap 0. Pass `siteId` to build on an empty site you own. Warehouses and ships do not take sites. A non-ship recipe must omit `yardId`. The owner sets prices with `PATCH /api/facilities/YARD_ID/shipyard-prices`.
+Materials must sit unreserved in your storage at that body. Ships need a shipyard there. Every ship build pays the recipe's fixed credits into that body's local market purse, including a build at your own yard. Own builds are never free. A yard posts a customer price for every ship class, or leaves that class closed (`null`). A customer pays the posted price. The fixed cost still enters the purse. Any amount above the fixed cost is paid to the yard owner, and that payment clears the owner's unpaid site fees first. A posted price below the fixed cost means the owner covers the difference, and the order is refused if the owner cannot. Pass `yardId` to pick the yard. Omit it only when one eligible yard is clear, or when you own one free yard at that body. A yard builds one ship at a time. Kourou Yard at Earth and Mariner Yard at Mars are the seeded yards, both open for every ship class at 1.25× that class's fixed build cost. A hauler is 25,000 cr, a tanker is 35,000 cr, and a tug is 17,500 cr. The Moon has no seeded shipyard. Mines need the deposit and a free mine slot. `name` is optional and becomes the finished asset's name. A facility recipe without `siteId` claims a new site and fails when that body is at its site cap, including site cap 0. Pass `siteId` to build on an empty site you own. Warehouses and ships do not take sites. A non-ship recipe must omit `yardId`. The owner sets prices with `PATCH /api/facilities/YARD_ID/shipyard-prices`.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/construction \
@@ -170,7 +170,7 @@ curl -s -X POST http://127.0.0.1:8787/api/construction \
   -d '{"bodyId":"ceres","recipe":"mine_water","name":"Ceres Ice"}'
 ```
 
-Ship recipes: `hauler`, `tanker`, `tug`. The job finishes on its own.
+Ship recipes: `skiff`, `barge`, `hopper`, `tug`, `hauler`, `tanker`, `clipper`, `scout`, `bulk_freighter`, `supertanker`, `ion_freighter`, `superfreighter`, `deep_liner`. The job finishes on its own. Build time and the fixed credit cost come from the recipe.
 
 `DELETE /api/construction/JOB_ID` cancels a job that is still `building` and refunds every material tonne when storage can hold them. Facility and warehouse credits are refunded in full. A refund pays unpaid site fees first. Ship-build credits are not refunded: the fixed cost stays in the local market purse, and a yard's margin is not clawed back. `refundedCredits` on a ship cancel is 0. Cancelling a job that claimed a new site releases that site. Cancelling a job on a site you already owned leaves the empty site. If the materials will not fit, the cancel fails with `insufficient_storage` and nothing is changed.
 
@@ -253,7 +253,7 @@ Read what you sent with `GET /api/messages?box=sent` or the briefing's `sent` ar
 
 ## Clock
 
-The clock runs while the server runs (default 60×) and pauses while the process is stopped. You do not need to change the clock. Poll the briefing and your events, act, and keep going.
+The clock runs while the server runs (default 240× on a new world; a stored speed is kept) and pauses while the process is stopped. You do not need to change the clock. Poll the briefing and your events, act, and keep going.
 
 ## Population
 

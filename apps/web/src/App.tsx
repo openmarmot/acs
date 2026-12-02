@@ -53,7 +53,7 @@ interface Snapshot {
     ownerName: string;
     active: boolean;
     busy: boolean;
-    prices: { hauler: number | null; tanker: number | null; tug: number | null };
+    prices: Record<string, number | null>;
   }>;
   warehouses: Array<{ id: string; name: string; bodyId: string; ownerId: string; ownerName: string; capacity: number; listedTons: number; listedRate: number | null; askPrice: number | null; storedTons: number; leasedTons: number }>;
   events: Array<{ id: number; simTime: number; iso?: string; type: string; message: string }>;
@@ -74,6 +74,14 @@ interface ControlIdentity {
 
 const SPEEDS = [1, 60, 240, 1000, 10000];
 
+function readYardPrices(raw: Record<string, number | null> | undefined): Record<string, number | null> {
+  const prices: Record<string, number | null> = {};
+  for (const [key, value] of Object.entries(raw ?? {})) {
+    prices[key] = typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  return prices;
+}
+
 function yardsFrom(snapshot: Snapshot | null): YardOnBody[] {
   return (snapshot?.shipyards ?? []).map((row) => ({
     id: row.id,
@@ -83,11 +91,7 @@ function yardsFrom(snapshot: Snapshot | null): YardOnBody[] {
     ownerName: row.ownerName,
     active: row.active !== false,
     busy: row.busy === true,
-    prices: {
-      hauler: row.prices?.hauler ?? null,
-      tanker: row.prices?.tanker ?? null,
-      tug: row.prices?.tug ?? null,
-    },
+    prices: readYardPrices(row.prices),
   }));
 }
 
@@ -100,7 +104,7 @@ export function App() {
   const labelRef = useRef<HTMLDivElement>(null);
   const live = useRef({
     simTime: 0,
-    speed: 60,
+    speed: 240,
     paused: false,
     at: performance.now(),
     focus: { level: "system" } as Focus,

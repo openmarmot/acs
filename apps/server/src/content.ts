@@ -114,7 +114,11 @@ export function driftExchangeMid(mid: number, target: number): number {
   return mid + EXCHANGE_DAILY_DRIFT * (target - mid);
 }
 export const GRACE_S = 5 * 86400;
-export const DEFAULT_SPEED = 60;
+/**
+ * Speed of a brand-new universe. A clock row already stored in the database
+ * is loaded as-is, so an existing world keeps the speed it was saved with.
+ */
+export const DEFAULT_SPEED = 240;
 /** Open offers expire this many sim-seconds after they are sent, unless the sender sets expiresAt. */
 export const DEFAULT_OFFER_TTL_S = 5 * 86400;
 /**
@@ -204,13 +208,38 @@ export interface ShipClass {
   cargo: number;
   isp: number;
   crew: number;
+  /** Short role line published with the class and shown in the observer. */
+  role: string;
 }
 
+/**
+ * Insertion order is the roster order: cheap beaters, then the original
+ * workhorses, then specialists and capital hulls. `shipClassIds()` follows it.
+ */
 export const SHIP_CLASSES: Record<string, ShipClass> = {
-  hauler: { dry: 40, tank: 160, cargo: 50, isp: 900, crew: 6 },
-  tanker: { dry: 55, tank: 280, cargo: 20, isp: 900, crew: 5 },
-  tug: { dry: 28, tank: 90, cargo: 12, isp: 900, crew: 4 },
+  skiff: { dry: 16, tank: 35, cargo: 8, isp: 500, crew: 2, role: "Dirt-cheap beater for local hops" },
+  barge: { dry: 55, tank: 95, cargo: 45, isp: 400, crew: 4, role: "Cheap hold with a brutal fuel burn" },
+  hopper: { dry: 24, tank: 55, cargo: 25, isp: 600, crew: 3, role: "Budget moon and orbit shuttle" },
+  tug: { dry: 28, tank: 90, cargo: 12, isp: 900, crew: 4, role: "Starter utility" },
+  hauler: { dry: 40, tank: 160, cargo: 50, isp: 900, crew: 6, role: "Mid-tier general freighter" },
+  tanker: { dry: 55, tank: 280, cargo: 20, isp: 900, crew: 5, role: "Mid-tier fuel mover" },
+  clipper: { dry: 22, tank: 140, cargo: 15, isp: 1000, crew: 3, role: "Fast courier for urgent cargo" },
+  scout: { dry: 18, tank: 180, cargo: 6, isp: 1400, crew: 2, role: "Long-range pathfinder" },
+  bulk_freighter: { dry: 110, tank: 380, cargo: 200, isp: 950, crew: 10, role: "Inner-system bulk hauler" },
+  supertanker: { dry: 120, tank: 650, cargo: 30, isp: 950, crew: 8, role: "Depot-to-depot fuel line" },
+  ion_freighter: { dry: 65, tank: 180, cargo: 90, isp: 2000, crew: 6, role: "Belt and outer-system hauler" },
+  superfreighter: { dry: 220, tank: 700, cargo: 450, isp: 1100, crew: 16, role: "Industrial bulk flagship" },
+  deep_liner: { dry: 140, tank: 450, cargo: 160, isp: 2800, crew: 12, role: "Outer-system flagship" },
 };
+
+/** Valid ship classes, in roster order. */
+export function shipClassIds(): string[] {
+  return Object.keys(SHIP_CLASSES);
+}
+
+export function isShipClass(value: string): boolean {
+  return Object.prototype.hasOwnProperty.call(SHIP_CLASSES, value);
+}
 
 export interface BuildRecipe {
   kind: "facility" | "ship" | "warehouse";
@@ -322,13 +351,34 @@ export const BUILD: Record<string, BuildRecipe> = {
   factory_electronics: { kind: "facility", facilityKind: "factory_electronics", days: 6, credits: 22000, materials: { refined_metals: 6, machinery_parts: 4, electronics: 2 }, capacity: 1.5 },
   shipyard: { kind: "facility", facilityKind: "shipyard", days: 8, credits: 40000, materials: { refined_metals: 30, machinery_parts: 12, electronics: 4 }, capacity: 1 },
   warehouse_small: { kind: "warehouse", days: 3, credits: 6000, materials: { refined_metals: 12, machinery_parts: 3 }, warehouseTons: 400 },
-  hauler: { kind: "ship", shipClass: "hauler", days: 5, credits: 20000, materials: { refined_metals: 25, machinery_parts: 10, electronics: 2 }, requiresShipyard: true },
-  tanker: { kind: "ship", shipClass: "tanker", days: 6, credits: 28000, materials: { refined_metals: 30, machinery_parts: 12, electronics: 2 }, requiresShipyard: true },
-  tug: { kind: "ship", shipClass: "tug", days: 3, credits: 14000, materials: { refined_metals: 14, machinery_parts: 6, electronics: 1 }, requiresShipyard: true },
+  skiff: { kind: "ship", shipClass: "skiff", days: 10, credits: 5000, materials: { refined_metals: 6, machinery_parts: 2 }, requiresShipyard: true },
+  barge: { kind: "ship", shipClass: "barge", days: 15, credits: 9000, materials: { refined_metals: 18, machinery_parts: 5 }, requiresShipyard: true },
+  hopper: { kind: "ship", shipClass: "hopper", days: 14, credits: 11000, materials: { refined_metals: 12, machinery_parts: 4, electronics: 1 }, requiresShipyard: true },
+  tug: { kind: "ship", shipClass: "tug", days: 15, credits: 14000, materials: { refined_metals: 14, machinery_parts: 6, electronics: 1 }, requiresShipyard: true },
+  hauler: { kind: "ship", shipClass: "hauler", days: 30, credits: 20000, materials: { refined_metals: 25, machinery_parts: 10, electronics: 2 }, requiresShipyard: true },
+  tanker: { kind: "ship", shipClass: "tanker", days: 35, credits: 28000, materials: { refined_metals: 30, machinery_parts: 12, electronics: 2 }, requiresShipyard: true },
+  clipper: { kind: "ship", shipClass: "clipper", days: 28, credits: 26000, materials: { refined_metals: 18, machinery_parts: 10, electronics: 4 }, requiresShipyard: true },
+  scout: { kind: "ship", shipClass: "scout", days: 35, credits: 32000, materials: { refined_metals: 14, machinery_parts: 8, electronics: 6 }, requiresShipyard: true },
+  bulk_freighter: { kind: "ship", shipClass: "bulk_freighter", days: 70, credits: 65000, materials: { refined_metals: 75, machinery_parts: 28, electronics: 6 }, requiresShipyard: true },
+  supertanker: { kind: "ship", shipClass: "supertanker", days: 75, credits: 75000, materials: { refined_metals: 80, machinery_parts: 30, electronics: 6 }, requiresShipyard: true },
+  ion_freighter: { kind: "ship", shipClass: "ion_freighter", days: 85, credits: 90000, materials: { refined_metals: 45, machinery_parts: 22, electronics: 14 }, requiresShipyard: true },
+  superfreighter: { kind: "ship", shipClass: "superfreighter", days: 140, credits: 160000, materials: { refined_metals: 160, machinery_parts: 60, electronics: 16 }, requiresShipyard: true },
+  deep_liner: { kind: "ship", shipClass: "deep_liner", days: 160, credits: 220000, materials: { refined_metals: 110, machinery_parts: 50, electronics: 30 }, requiresShipyard: true },
 };
 
-/** Posted customer prices on the two seeded yards. A new yard stays closed until its owner posts a price. */
-export const SEEDED_YARD_PRICES = { hauler: 25_000, tanker: 35_000, tug: 17_500 };
+/** Posted customer prices on the two seeded yards: 1.25× each class's fixed build cost. A new yard stays closed until its owner posts a price. */
+export const SEEDED_YARD_PRICES: Record<string, number> = Object.fromEntries(
+  shipClassIds().map((id) => [id, Math.round((BUILD[id]?.credits ?? 0) * 1.25)]),
+);
+
+export function fixedBuildCredits(): Record<string, number> {
+  const credits: Record<string, number> = {};
+  for (const id of shipClassIds()) {
+    const recipe = BUILD[id];
+    if (recipe?.kind === "ship") credits[id] = recipe.credits;
+  }
+  return credits;
+}
 
 export function isCommodity(value: string): value is Commodity {
   return (COMMODITIES as readonly string[]).includes(value);
@@ -355,6 +405,7 @@ export function worldRules(): Record<string, unknown> {
       fuelCapacity: spec.tank,
       cargoCapacity: spec.cargo,
       crew: spec.crew,
+      role: spec.role,
       note: id === "tanker" ? TANKER_NOTE : SHIP_NOTE,
     };
   }
@@ -429,14 +480,26 @@ export function worldRules(): Record<string, unknown> {
       "Deposits do not deplete. Mine output in tonnes per day is capacity * richness * condition. Richness 0, or a missing deposit, means that mine cannot be built on that body. GET /api/world/bodies lists richness and depositsDeplete: false.",
     shipClasses,
     production,
-    build: Object.entries(BUILD).map(([id, recipe]) => ({ id, ...recipe })),
+    build: Object.entries(BUILD).map(([id, recipe]) => {
+      const spec = recipe.shipClass ? SHIP_CLASSES[recipe.shipClass] : undefined;
+      return {
+        id,
+        ...recipe,
+        ...(spec
+          ? {
+              role: spec.role,
+              dryMassTons: spec.dry,
+              tankCapacity: spec.tank,
+              cargoCapacity: spec.cargo,
+              ispS: spec.isp,
+              crew: spec.crew,
+            }
+          : {}),
+      };
+    }),
     shipyards: {
-      classes: ["hauler", "tanker", "tug"],
-      fixedBuildCredits: {
-        hauler: BUILD.hauler?.credits ?? 0,
-        tanker: BUILD.tanker?.credits ?? 0,
-        tug: BUILD.tug?.credits ?? 0,
-      },
+      classes: shipClassIds(),
+      fixedBuildCredits: fixedBuildCredits(),
       seeded: [
         { name: "Kourou Yard", bodyId: "earth", owner: "Terra Directorate", prices: { ...SEEDED_YARD_PRICES } },
         { name: "Mariner Yard", bodyId: "mars", owner: "Mars Authority", prices: { ...SEEDED_YARD_PRICES } },

@@ -18,6 +18,16 @@ test("class selects the role, and an unknown class stays put", () => {
   assert.equal(roleForClass("freighter"), "freighter");
   assert.equal(roleForClass("tanker"), "tanker");
   assert.equal(hullParams("ship_t", "tanker").role, "tanker");
+  assert.equal(roleForClass("skiff"), "skiff");
+  assert.equal(roleForClass("barge"), "barge");
+  assert.equal(roleForClass("hopper"), "hopper");
+  assert.equal(roleForClass("clipper"), "clipper");
+  assert.equal(roleForClass("scout"), "scout");
+  assert.equal(roleForClass("bulk_freighter"), "bulk_freighter");
+  assert.equal(roleForClass("supertanker"), "supertanker");
+  assert.equal(roleForClass("ion_freighter"), "ion_freighter");
+  assert.equal(roleForClass("superfreighter"), "superfreighter");
+  assert.equal(roleForClass("deep_liner"), "deep_liner");
   assert.equal(roleForClass("tug"), "utility");
   assert.equal(roleForClass("miner"), "utility");
   assert.equal(roleForClass("utility"), "utility");

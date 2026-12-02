@@ -1,3 +1,5 @@
+import { DEFAULT_SPEED, SEEDED_YARD_PRICES } from "./content.js";
+
 export interface ApiRoute {
   method: string;
   path: string;
@@ -22,7 +24,7 @@ const routes: ApiRoute[] = [
     authRequired: false,
     summary: "Clock and a liveness flag. Public.",
     exampleRequest: null,
-    exampleResponse: { ok: true, simTime: 820454400, speed: 60, paused: false, iso: "2026-01-01T00:00:00.000Z" },
+    exampleResponse: { ok: true, simTime: 820454400, speed: DEFAULT_SPEED, paused: false, iso: "2026-01-01T00:00:00.000Z" },
   },
   {
     method: "GET",
@@ -65,10 +67,10 @@ const routes: ApiRoute[] = [
     summary: "Clock, ships, facilities, shipyards (posted prices and busy), warehouses, public events, leaderboard.",
     exampleRequest: null,
     exampleResponse: {
-      clock: { simTime: 820454400, speed: 60, paused: false, iso: "2026-01-01T00:00:00.000Z" },
+      clock: { simTime: 820454400, speed: DEFAULT_SPEED, paused: false, iso: "2026-01-01T00:00:00.000Z" },
       ships: [],
       facilities: [],
-      shipyards: [{ id: "fac_yard", name: "Kourou Yard", bodyId: "earth", ownerId: "corp_terra", ownerName: "Terra Directorate", active: true, busy: false, activeJobId: null, prices: { hauler: 25000, tanker: 35000, tug: 17500 } }],
+      shipyards: [{ id: "fac_yard", name: "Kourou Yard", bodyId: "earth", ownerId: "corp_terra", ownerName: "Terra Directorate", active: true, busy: false, activeJobId: null, prices: { ...SEEDED_YARD_PRICES } }],
       warehouses: [],
       events: [],
       leaderboard: [],
@@ -131,7 +133,7 @@ const routes: ApiRoute[] = [
       },
       space: { asks: [], bids: [] },
       assets: [],
-      shipyards: [{ id: "fac_yard", name: "Kourou Yard", bodyId: "earth", ownerId: "corp_terra", ownerName: "Terra Directorate", active: true, busy: false, activeJobId: null, prices: { hauler: 25000, tanker: 35000, tug: 17500 } }],
+      shipyards: [{ id: "fac_yard", name: "Kourou Yard", bodyId: "earth", ownerId: "corp_terra", ownerName: "Terra Directorate", active: true, busy: false, activeJobId: null, prices: { ...SEEDED_YARD_PRICES } }],
       facilitySites: { cap: 16, occupied: 6, unclaimed: 10 },
     },
   },
@@ -505,9 +507,9 @@ const routes: ApiRoute[] = [
     path: "/api/facilities/:id/shipyard-prices",
     authRequired: true,
     summary:
-      "Owner sets or clears customer build prices on a shipyard. A number >= 0 opens that class at that price. null closes it. Omitted classes stay as they are. A customer can order only a class with a posted price.",
-    exampleRequest: { path: { id: "fac_yard" }, headers: json, body: { hauler: 25000, tanker: null, tug: 17500 } },
-    exampleResponse: { id: "fac_yard", prices: { hauler: 25000, tanker: null, tug: 17500 } },
+      "Owner sets or clears customer build prices on a shipyard. Keys are the ship classes from the recipes. A number >= 0 opens that class at that price. null closes it. Omitted classes stay as they are. A customer can order only a class with a posted price.",
+    exampleRequest: { path: { id: "fac_yard" }, headers: json, body: { hauler: 25000, tanker: null, skiff: 6250 } },
+    exampleResponse: { id: "fac_yard", prices: { ...SEEDED_YARD_PRICES, tanker: null } },
   },
   {
     method: "POST",
@@ -612,6 +614,6 @@ const routes: ApiRoute[] = [
     authRequired: false,
     summary: "WebSocket. First message and later pushes are {type: world, snapshot}.",
     exampleRequest: null,
-    exampleResponse: { type: "world", snapshot: { clock: { simTime: 820454400, speed: 60, paused: false } } },
+    exampleResponse: { type: "world", snapshot: { clock: { simTime: 820454400, speed: DEFAULT_SPEED, paused: false } } },
   },
 ];

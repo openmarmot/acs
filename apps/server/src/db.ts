@@ -79,7 +79,8 @@ CREATE TABLE IF NOT EXISTS facilities (
   created_sim_time REAL NOT NULL,
   price_hauler REAL,
   price_tanker REAL,
-  price_tug REAL
+  price_tug REAL,
+  prices_json TEXT
 );
 CREATE TABLE IF NOT EXISTS ships (
   id TEXT PRIMARY KEY,
@@ -287,6 +288,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
   if (!hasColumn(db, "facilities", "price_hauler")) db.exec("ALTER TABLE facilities ADD COLUMN price_hauler REAL");
   if (!hasColumn(db, "facilities", "price_tanker")) db.exec("ALTER TABLE facilities ADD COLUMN price_tanker REAL");
   if (!hasColumn(db, "facilities", "price_tug")) db.exec("ALTER TABLE facilities ADD COLUMN price_tug REAL");
+  if (!hasColumn(db, "facilities", "prices_json")) db.exec("ALTER TABLE facilities ADD COLUMN prices_json TEXT");
   db.exec("CREATE INDEX IF NOT EXISTS idx_constructions_yard ON constructions(yard_id, status)");
   if (!hasColumn(db, "corporations", "unpaid_fees")) {
     db.exec("ALTER TABLE corporations ADD COLUMN unpaid_fees REAL NOT NULL DEFAULT 0");

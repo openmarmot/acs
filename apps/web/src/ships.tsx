@@ -385,7 +385,16 @@ export function ShipsPanel(props: {
                           </button>
                         </div>
                       </td>
-                      <td>{classLabel(ship.class)}</td>
+                      <td className="class-cell">
+                        <span>{classLabel(ship.class)}</span>
+                        {ship.role ? <span className="class-role">{ship.role}</span> : null}
+                        {ship.dryMass != null && (
+                          <span className="class-role">
+                            {formatTons(ship.dryMass)} t dry · {formatTons(ship.tankCapacity)} t tank · {formatTons(ship.cargoCapacity)} t hold
+                            {ship.ispS != null ? ` · ${Math.round(ship.ispS)} s` : ""}
+                          </span>
+                        )}
+                      </td>
                       <td>
                         <button
                           type="button"
