@@ -679,6 +679,103 @@ th { color: var(--dim); font-weight: 500; }
 .sortbtn.on { color: var(--amber-2); }
 .id { display: block; font-family: var(--mono); font-size: 10px; color: var(--dim); }
 .shipbtn .id { display: block; }
+.fleet-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+  gap: 10px;
+  margin: 4px 0 8px;
+}
+.fleet-kpi {
+  background: #12151c;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+.fleet-kpi span {
+  display: block;
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.fleet-kpi b {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--mono);
+  font-size: 18px;
+  font-weight: 600;
+}
+.fleet-kpi small { display: block; margin-top: 2px; color: var(--dim); font-size: 12px; }
+.fleet-charts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 16px;
+  align-items: start;
+}
+.fleet-charts .chart-card h3 { margin-top: 8px; }
+.fleet-toolbar label { font-size: 12px; color: var(--dim); display: inline-flex; align-items: center; gap: 6px; }
+.fleet-toolbar input[type="search"] {
+  width: 12rem;
+  max-width: 100%;
+  background: #0b0d12;
+  color: #e7ecf3;
+  -webkit-text-fill-color: #e7ecf3;
+  color-scheme: dark;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+.fleet-toolbar input[type="search"]:focus,
+.fleet-toolbar select:focus { outline: 1px solid var(--amber); border-color: var(--amber); }
+.fleet-count { margin-left: auto; }
+.fleet-wrap { overflow: auto; max-height: min(62vh, 720px); }
+.fleet-table { min-width: 1080px; }
+.fleet-table thead th {
+  position: sticky;
+  top: 0;
+  background: #0c0f16;
+  z-index: 1;
+}
+.fleet-table td { vertical-align: top; }
+.fleet-table tbody tr { cursor: pointer; }
+.fleet-table tbody tr:hover td { background: rgba(126, 224, 255, 0.06); }
+.fleet-table .shipbtn { border: 0; padding: 0; margin: 0; width: auto; }
+.ownerlink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.ownerlink:hover { color: #7ee0ff; }
+.gauge { display: grid; gap: 3px; min-width: 128px; }
+.meter {
+  display: block;
+  height: 8px;
+  background: rgba(231, 236, 243, 0.08);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.meter-fill { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--amber); }
+.meter.cargo .meter-fill { background: #7ec8e3; }
+.meter.transit .meter-fill { background: var(--good); }
+.meter.low .meter-fill { background: var(--bad); }
+.meter-read { font-family: var(--mono); font-size: 11px; color: var(--dim); }
+.cargo-line {
+  display: block;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+  font-size: 12px;
+}
+.route-line { font-size: 13px; }
 
 .corp-toolbar label, .metric-toggle { font-size: 12px; color: var(--dim); display: inline-flex; align-items: center; gap: 6px; }
 .corp-count { margin-left: auto; }
@@ -762,12 +859,13 @@ th { color: var(--dim); font-weight: 500; }
 .ticker.open .feed { margin-top: 8px; }
 
 @media (max-width: 800px) {
-  .corp-grid, .command-grid, .summary-grid, .markets-layout, .corp-charts { grid-template-columns: 1fr; }
+  .corp-grid, .command-grid, .summary-grid, .markets-layout, .corp-charts, .fleet-charts { grid-template-columns: 1fr; }
+  .fleet-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .body-grid { grid-template-columns: 1fr; }
   .body-card { grid-template-columns: 96px minmax(0, 1fr); }
   .body-globe { width: 96px; height: 96px; }
-  .system-count, .markets-count, .corp-count { margin-left: 0; }
-  .markets-wrap, .corp-wrap { max-height: 55vh; }
+  .system-count, .markets-count, .corp-count, .fleet-count { margin-left: 0; }
+  .markets-wrap, .corp-wrap, .fleet-wrap { max-height: 55vh; }
   .ticker { width: min(100% - 24px, 420px); }
   .sheet-back { padding: 8px; }
   .youare-name { max-width: 120px; }

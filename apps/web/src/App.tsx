@@ -23,6 +23,7 @@ import {
 import { BodyHoldings, type YardOnBody } from "./holdings";
 import { BodyMarket, type MarketView } from "./orders";
 import { EventTicker } from "./eventTicker";
+import { extrapolatedSim } from "./fleet";
 import { CorporationsOverview, MarketsOverview, SystemOverview } from "./overview";
 import { closedPanels, openCorpDossier, openPanel, showCorpList, toggleTopPanel, type PanelFlags } from "./panels";
 import { PromptModal } from "./PromptModal";
@@ -30,7 +31,7 @@ import { connectPrompt, createCorpPrompt } from "./prompts";
 import { mountScene, type Focus, type ShipView } from "./scene";
 import { ShipCard } from "./shipCard";
 import { displayColor } from "./shipShape";
-import { ShipsPanel, type ShipListRow } from "./ships";
+import { ShipsPanel } from "./ships";
 import { placeShip } from "./transit";
 
 interface Clock {
@@ -42,7 +43,7 @@ interface Clock {
 
 interface Snapshot {
   clock: Clock;
-  ships: Array<ShipView & { ownerName: string; ownerId: string }>;
+  ships: Array<ShipView & { ownerName: string; ownerId: string; crew?: number }>;
   facilities: Array<{ id: string; name: string; kind: string; bodyId: string; ownerId: string; ownerName: string; askPrice: number | null; condition: number; active: boolean }>;
   shipyards?: Array<{
     id: string;
@@ -121,9 +122,6 @@ export function App() {
   const [modal, setModal] = useState<Modal>(null);
   const [now, setNow] = useState(() => Date.now());
   const [panels, setPanels] = useState<PanelFlags>(() => closedPanels());
-  const [shipRows, setShipRows] = useState<ShipListRow[]>([]);
-  const [shipsLoading, setShipsLoading] = useState(false);
-  const [shipsError, setShipsError] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const showShipRef = useRef<(id: string) => void>(() => {});
   const [asset, setAsset] = useState<AssetRef | null>(null);
@@ -354,39 +352,6 @@ export function App() {
     };
   }, [control, tradeEpoch]);
 
-  const shipSig = (snapshot?.ships ?? [])
-    .map((ship) => `${ship.id}:${ship.state}:${ship.ownerId}:${ship.bodyId}:${ship.flight?.departAt ?? ""}:${ship.flight?.toBodyId ?? ""}`)
-    .join("|");
-
-  useEffect(() => {
-    if (!panels.ships) return;
-    let cancel = false;
-    const load = async () => {
-      try {
-        const res = await fetch("/api/ships");
-        const body = (await res.json().catch(() => null)) as { ships?: ShipListRow[]; message?: string } | null;
-        if (cancel) return;
-        if (!res.ok || !body || !Array.isArray(body.ships)) {
-          setShipsError(body?.message ?? "Could not load ships.");
-          setShipsLoading(false);
-          return;
-        }
-        setShipRows(body.ships);
-        setShipsError(null);
-        setShipsLoading(false);
-      } catch (err) {
-        if (cancel) return;
-        setShipsError(err instanceof Error ? err.message : "Could not load ships.");
-        setShipsLoading(false);
-      }
-    };
-    setShipsLoading(shipRows.length === 0);
-    void load();
-    return () => {
-      cancel = true;
-    };
-  }, [panels.ships, shipSig]);
-
   const forgetControl = (notice: string | null) => {
     controlEpoch.current += 1;
     controlToken.current = null;
@@ -517,8 +482,7 @@ export function App() {
 
   const simNow = () => {
     const clock = live.current;
-    if (clock.paused) return clock.simTime;
-    return clock.simTime + ((performance.now() - clock.at) / 1000) * clock.speed;
+    return extrapolatedSim(clock.simTime, clock.speed, clock.paused, clock.at, performance.now());
   };
 
   const lookAtShip = (ship: { id: string; state: string; bodyId: string }) => {
@@ -779,13 +743,14 @@ export function App() {
       </div>
       {panels.ships && (
         <ShipsPanel
-          ships={shipRows}
+          esc={modal == null}
+          readSimTime={simNow}
+          clockKey={snapshot?.clock.simTime ?? 0}
           colors={corpColors}
-          loading={shipsLoading}
-          error={shipsError}
-          highlightId={highlightId}
+          crew={snapshot?.ships ?? []}
           onClose={() => present(closedPanels())}
           onSelect={showShip}
+          onOpenOwner={(ownerId) => present(openCorpDossier(ownerId))}
         />
       )}
       {panels.command && control && (
