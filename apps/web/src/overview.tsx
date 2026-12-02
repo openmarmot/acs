@@ -4,8 +4,9 @@ import { activityBand, activityPhrase } from "./activity";
 import { BarChart, ChartFrame, DepthChart, LineChart, Sparkline } from "./charts";
 import { COMMODITIES, commodityLabel, formatCredits } from "./control";
 import { FullPanel } from "./FullPanel";
-import { bodyLabel } from "./format";
 import { displayColor } from "./shipShape";
+
+export { SystemOverview } from "./solarSystemPanel";
 
 interface LeaderRow {
   id: string;
@@ -60,14 +61,6 @@ interface HistoryPoint {
 interface BookLevel {
   price: number;
   qty: number;
-}
-
-interface BodyRow {
-  id: string;
-  name: string;
-  kind: string;
-  parentId: string | null;
-  facilitySites?: { cap?: number; occupied?: number };
 }
 
 function usePoll<T>(url: string | null, parse: (body: unknown) => T | null, deps: readonly unknown[]): { data: T | null; error: string | null } {
@@ -304,53 +297,3 @@ export function MarketsOverview(props: { esc: boolean; onClose: () => void }) {
   );
 }
 
-function isBodies(body: unknown): BodyRow[] | null {
-  if (Array.isArray(body)) return body as BodyRow[];
-  const wrapped = (body as { bodies?: BodyRow[] } | null)?.bodies;
-  return Array.isArray(wrapped) ? wrapped : null;
-}
-
-export function SystemOverview(props: { esc: boolean; onClose: () => void; onFocus: (id: string) => void }) {
-  const loaded = usePoll("/api/world/bodies", isBodies, []);
-  const bodies = loaded.data ?? [];
-  const exchanges = bodies.filter((body) => (body.facilitySites?.cap ?? 0) > 0);
-  const groups = new Map<string, BodyRow[]>();
-  for (const body of bodies) {
-    const list = groups.get(body.kind) ?? [];
-    list.push(body);
-    groups.set(body.kind, list);
-  }
-  return (
-    <FullPanel
-      title="Solar System"
-      kicker="Bodies"
-      lede={bodies.length > 0 ? `${bodies.length} bodies. ${exchanges.length} have a local exchange. Choose one to frame it.` : "Loading bodies."}
-      esc={props.esc}
-      onClose={props.onClose}
-    >
-      {loaded.error && <p className="warn">{loaded.error}</p>}
-      {[...groups.entries()].map(([kind, rows]) => (
-        <section key={kind}>
-          <h3 className="kicker">
-            {kind} · {rows.length}
-          </h3>
-          <div className="body-list">
-            {rows.map((body) => {
-              const cap = body.facilitySites?.cap ?? 0;
-              const where = body.parentId ? bodyLabel(body.parentId) : null;
-              return (
-                <button key={body.id} type="button" className="rowbtn bodybtn" onClick={() => props.onFocus(body.id)}>
-                  <span>
-                    {body.name}
-                    {where ? <span className="muted"> · {where}</span> : null}
-                  </span>
-                  <span className="num">{cap > 0 ? `${body.facilitySites?.occupied ?? 0}/${cap} sites` : body.kind}</span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      ))}
-    </FullPanel>
-  );
-}

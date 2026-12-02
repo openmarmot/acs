@@ -1,0 +1,393 @@
+import { BODIES } from "@acs/astro";
+
+/** Scan groups for the 28 catalog bodies. Pluto rides with the outer group. */
+export const BODY_GROUPS = [
+  {
+    id: "inner",
+    label: "Inner System",
+    ids: ["sun", "mercury", "venus", "earth", "moon", "mars", "phobos", "deimos"],
+  },
+  {
+    id: "belt",
+    label: "Belt",
+    ids: ["ceres", "vesta", "pallas", "psyche"],
+  },
+  {
+    id: "outer",
+    label: "Gas/Ice Giants & Moons",
+    ids: [
+      "jupiter",
+      "io",
+      "europa",
+      "ganymede",
+      "callisto",
+      "saturn",
+      "enceladus",
+      "rhea",
+      "titan",
+      "iapetus",
+      "uranus",
+      "titania",
+      "oberon",
+      "neptune",
+      "triton",
+      "pluto",
+    ],
+  },
+] as const;
+
+export type BodyGroupId = (typeof BODY_GROUPS)[number]["id"];
+
+export const BODY_KINDS = ["star", "planet", "moon", "dwarf", "asteroid"] as const;
+
+export const BODY_SORTS = [
+  { id: "catalog", label: "Catalog" },
+  { id: "name", label: "Name" },
+  { id: "radius", label: "Radius" },
+  { id: "sites", label: "Site occupancy" },
+  { id: "facilities", label: "Facilities" },
+  { id: "ships", label: "Orbiting ships" },
+  { id: "purse", label: "Exchange purse" },
+] as const;
+
+export type BodySort = (typeof BODY_SORTS)[number]["id"];
+
+export interface BodyFilter {
+  search: string;
+  group: BodyGroupId | "all";
+  kind: string | "all";
+  exchangeOnly: boolean;
+  sort: BodySort;
+}
+
+export const OPEN_BODY_FILTER: BodyFilter = {
+  search: "",
+  group: "all",
+  kind: "all",
+  exchangeOnly: false,
+  sort: "catalog",
+};
+
+const GROUP_BY_ID = new Map<string, BodyGroupId>();
+const CATALOG_INDEX = new Map<string, number>();
+for (const group of BODY_GROUPS) {
+  for (const id of group.ids) {
+    if (GROUP_BY_ID.has(id)) throw new Error(`Body ${id} is in more than one solar-system group.`);
+    GROUP_BY_ID.set(id, group.id);
+    CATALOG_INDEX.set(id, CATALOG_INDEX.size);
+  }
+}
+
+/** Approximate sidereal day, seconds. Negative is retrograde. */
+const SIDEREAL_S: Record<string, number> = {
+  sun: 25.05 * 86400,
+  mercury: 58.65 * 86400,
+  venus: -243.02 * 86400,
+  earth: 86164,
+  mars: 88642,
+  jupiter: 35730,
+  saturn: 38054,
+  uranus: -62064,
+  neptune: 57996,
+  moon: 27.322 * 86400,
+};
+
+export function bodyGroup(id: string): BodyGroupId {
+  const group = GROUP_BY_ID.get(id);
+  if (!group) throw new Error(`No solar-system group for "${id}".`);
+  return group;
+}
+
+export function catalogIndex(id: string): number {
+  return CATALOG_INDEX.get(id) ?? Number.MAX_SAFE_INTEGER;
+}
+
+/**
+ * Wall-clock spin for a card preview. Real days would not move, so the period
+ * is compressed into a few seconds. Retrograde bodies keep their sign.
+ */
+export function previewSpinRadians(id: string, nowMs: number): number {
+  const period = SIDEREAL_S[id] ?? 1.4 * 86400;
+  const sign = period < 0 ? -1 : 1;
+  const days = Math.min(243, Math.abs(period) / 86400);
+  const seconds = 7 + 9 * (Math.log10(days + 0.4) / Math.log10(243.4));
+  return sign * ((nowMs / 1000) / seconds) * Math.PI * 2;
+}
+
+export function kindLabel(kind: string): string {
+  if (kind === "star") return "Star";
+  if (kind === "planet") return "Planet";
+  if (kind === "moon") return "Moon";
+  if (kind === "dwarf") return "Dwarf planet";
+  if (kind === "asteroid") return "Asteroid";
+  return kind;
+}
+
+export function parentName(parentId: string | null): string | null {
+  if (!parentId) return null;
+  return BODIES.find((body) => body.id === parentId)?.name ?? parentId;
+}
+
+export function placeLine(kind: string, parentId: string | null): string {
+  const label = kindLabel(kind);
+  const parent = parentName(parentId);
+  if (kind === "moon" && parent) return `${label} of ${parent}`;
+  return label;
+}
+
+export interface LiveBody {
+  id: string;
+  name: string;
+  kind: string;
+  parentId: string | null;
+  radiusKm: number;
+  deposits: Record<string, number>;
+  siteCap: number;
+  siteOccupied: number;
+}
+
+export interface MarketBrief {
+  bodyId: string;
+  active: boolean;
+  purse: number;
+}
+
+export interface SnapshotCounts {
+  ships: Array<{ bodyId: string; state: string }>;
+  facilities: Array<{ bodyId: string }>;
+}
+
+export interface DepositStat {
+  commodity: string;
+  richness: number;
+}
+
+export interface BodyCard {
+  id: string;
+  name: string;
+  kind: string;
+  parentId: string | null;
+  radiusKm: number;
+  color: string;
+  group: BodyGroupId;
+  catalog: number;
+  deposits: DepositStat[];
+  siteCap: number;
+  siteOccupied: number;
+  facilityCount: number;
+  orbitingShips: number;
+  bodiesReady: boolean;
+  snapshotReady: boolean;
+  exchangeKnown: boolean;
+  exchangeActive: boolean;
+  exchangePurse: number | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function num(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+export function parseBodiesPayload(body: unknown): LiveBody[] | null {
+  const rows = Array.isArray(body) ? body : isRecord(body) && Array.isArray(body.bodies) ? body.bodies : null;
+  if (!rows) return null;
+  const out: LiveBody[] = [];
+  for (const row of rows) {
+    if (!isRecord(row) || typeof row.id !== "string" || row.id === "") continue;
+    const sites = isRecord(row.facilitySites) ? row.facilitySites : {};
+    const deposits: Record<string, number> = {};
+    if (isRecord(row.deposits)) {
+      for (const [commodity, richness] of Object.entries(row.deposits)) {
+        const value = num(richness);
+        if (value != null && value > 0) deposits[commodity] = value;
+      }
+    }
+    out.push({
+      id: row.id,
+      name: typeof row.name === "string" && row.name !== "" ? row.name : row.id,
+      kind: typeof row.kind === "string" && row.kind !== "" ? row.kind : "planet",
+      parentId: typeof row.parentId === "string" && row.parentId !== "" ? row.parentId : null,
+      radiusKm: num(row.radiusKm) ?? 0,
+      deposits,
+      siteCap: Math.max(0, num(sites.cap) ?? 0),
+      siteOccupied: Math.max(0, num(sites.occupied) ?? 0),
+    });
+  }
+  return out;
+}
+
+export function parseMarketsPayload(body: unknown): MarketBrief[] | null {
+  if (!isRecord(body) || !Array.isArray(body.markets)) return null;
+  const out: MarketBrief[] = [];
+  for (const row of body.markets) {
+    if (!isRecord(row) || typeof row.bodyId !== "string" || row.bodyId === "") continue;
+    const exchange = isRecord(row.localExchange) ? row.localExchange : {};
+    out.push({
+      bodyId: row.bodyId,
+      active: exchange.active === true,
+      purse: num(exchange.purse) ?? 0,
+    });
+  }
+  return out;
+}
+
+export function parseSnapshotPayload(body: unknown): SnapshotCounts | null {
+  if (!isRecord(body) || !Array.isArray(body.ships) || !Array.isArray(body.facilities)) return null;
+  const ships: SnapshotCounts["ships"] = [];
+  for (const row of body.ships) {
+    if (!isRecord(row) || typeof row.bodyId !== "string" || row.bodyId === "") continue;
+    ships.push({ bodyId: row.bodyId, state: typeof row.state === "string" ? row.state : "" });
+  }
+  const facilities: SnapshotCounts["facilities"] = [];
+  for (const row of body.facilities) {
+    if (!isRecord(row) || typeof row.bodyId !== "string" || row.bodyId === "") continue;
+    facilities.push({ bodyId: row.bodyId });
+  }
+  return { ships, facilities };
+}
+
+function depositStats(deposits: Record<string, number>): DepositStat[] {
+  return Object.entries(deposits)
+    .filter(([, richness]) => richness > 0)
+    .map(([commodity, richness]) => ({ commodity, richness }))
+    .sort((a, b) => b.richness - a.richness || a.commodity.localeCompare(b.commodity));
+}
+
+/** One card per catalog body. Live payloads fill stats; unknown ids are ignored. */
+export function assembleBodyCards(sources: {
+  bodies: LiveBody[] | null;
+  markets: MarketBrief[] | null;
+  snapshot: SnapshotCounts | null;
+}): BodyCard[] {
+  const live = new Map((sources.bodies ?? []).map((row) => [row.id, row]));
+  const markets = new Map((sources.markets ?? []).map((row) => [row.bodyId, row]));
+  const facilities = new Map<string, number>();
+  const ships = new Map<string, number>();
+  if (sources.snapshot) {
+    for (const row of sources.snapshot.facilities) {
+      facilities.set(row.bodyId, (facilities.get(row.bodyId) ?? 0) + 1);
+    }
+    for (const row of sources.snapshot.ships) {
+      if (row.state !== "orbiting") continue;
+      ships.set(row.bodyId, (ships.get(row.bodyId) ?? 0) + 1);
+    }
+  }
+  return BODIES.map((body) => {
+    const row = live.get(body.id);
+    const market = markets.get(body.id) ?? null;
+    return {
+      id: body.id,
+      name: row?.name ?? body.name,
+      kind: row?.kind ?? body.kind,
+      parentId: row ? row.parentId : body.parentId,
+      radiusKm: row?.radiusKm ?? body.radiusKm,
+      color: body.color,
+      group: bodyGroup(body.id),
+      catalog: catalogIndex(body.id),
+      deposits: depositStats(row?.deposits ?? {}),
+      siteCap: row?.siteCap ?? 0,
+      siteOccupied: row?.siteOccupied ?? 0,
+      facilityCount: facilities.get(body.id) ?? 0,
+      orbitingShips: ships.get(body.id) ?? 0,
+      bodiesReady: sources.bodies != null,
+      snapshotReady: sources.snapshot != null,
+      exchangeKnown: sources.markets != null,
+      exchangeActive: market?.active ?? false,
+      exchangePurse: market ? market.purse : null,
+    };
+  });
+}
+
+function matchesSearch(card: BodyCard, query: string): boolean {
+  if (!query) return true;
+  const name = card.name.toLowerCase();
+  const id = card.id.toLowerCase();
+  if (name.startsWith(query) || id.startsWith(query)) return true;
+  const parent = parentName(card.parentId)?.toLowerCase() ?? "";
+  if (parent.startsWith(query)) return true;
+  return card.deposits.some((deposit) => {
+    const label = deposit.commodity.replaceAll("_", " ");
+    return (
+      label.startsWith(query) ||
+      deposit.commodity.startsWith(query) ||
+      label.split(" ").some((word) => word.startsWith(query))
+    );
+  });
+}
+
+function compareCards(a: BodyCard, b: BodyCard, sort: BodySort): number {
+  switch (sort) {
+    case "name":
+      return a.name.localeCompare(b.name) || a.catalog - b.catalog;
+    case "radius":
+      return b.radiusKm - a.radiusKm || a.catalog - b.catalog;
+    case "sites":
+      return b.siteOccupied - a.siteOccupied || b.siteCap - a.siteCap || a.catalog - b.catalog;
+    case "facilities":
+      return b.facilityCount - a.facilityCount || a.catalog - b.catalog;
+    case "ships":
+      return b.orbitingShips - a.orbitingShips || a.catalog - b.catalog;
+    case "purse": {
+      const purse = (card: BodyCard) => (card.exchangePurse == null ? Number.NEGATIVE_INFINITY : card.exchangePurse);
+      return purse(b) - purse(a) || a.catalog - b.catalog;
+    }
+    default:
+      return a.catalog - b.catalog;
+  }
+}
+
+export function selectBodyCards(cards: readonly BodyCard[], filter: BodyFilter): BodyCard[] {
+  const query = filter.search.trim().toLowerCase();
+  const matched = cards.filter((card) => {
+    if (filter.group !== "all" && card.group !== filter.group) return false;
+    if (filter.kind !== "all" && card.kind !== filter.kind) return false;
+    if (filter.exchangeOnly && card.exchangeKnown && !card.exchangeActive) return false;
+    return matchesSearch(card, query);
+  });
+  return [...matched].sort((a, b) => compareCards(a, b, filter.sort));
+}
+
+export function groupSelected(cards: readonly BodyCard[]): Array<{ id: BodyGroupId; label: string; cards: BodyCard[] }> {
+  return BODY_GROUPS.map((group) => ({
+    id: group.id,
+    label: group.label,
+    cards: cards.filter((card) => card.group === group.id),
+  })).filter((group) => group.cards.length > 0);
+}
+
+export function depositLine(deposits: readonly DepositStat[], ready: boolean): string {
+  if (!ready) return "Deposits …";
+  if (deposits.length === 0) return "No surface deposits";
+  return deposits.map((row) => `${row.commodity.replaceAll("_", " ")} ${row.richness.toFixed(2)}`).join(", ");
+}
+
+export function siteLine(occupied: number, cap: number, ready: boolean): string {
+  if (!ready) return "Sites …";
+  if (cap <= 0) return "No facility sites";
+  return `Sites ${occupied}/${cap}`;
+}
+
+export function facilityLine(count: number, ready: boolean): string {
+  if (!ready) return "Facilities …";
+  if (count === 0) return "No facilities";
+  return count === 1 ? "1 facility" : `${count} facilities`;
+}
+
+export function shipLine(count: number, ready: boolean): string {
+  if (!ready) return "Ships …";
+  if (count === 0) return "No ships orbiting";
+  return count === 1 ? "1 ship orbiting" : `${count} ships orbiting`;
+}
+
+export function exchangeLine(
+  card: Pick<BodyCard, "exchangeKnown" | "exchangeActive" | "exchangePurse">,
+  formatPurse: (value: number) => string,
+): string {
+  if (!card.exchangeKnown) return "Exchange …";
+  if (card.exchangePurse == null) return "No local exchange";
+  const state = card.exchangeActive ? "open" : "closed";
+  return `Exchange ${state} · purse ${formatPurse(card.exchangePurse)}`;
+}
