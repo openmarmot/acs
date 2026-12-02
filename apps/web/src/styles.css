@@ -522,6 +522,60 @@ th { color: var(--dim); font-weight: 500; }
   border-radius: 8px;
   padding: 4px 8px;
 }
+.system-toolbar label {
+  font-size: 12px;
+  color: var(--dim);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.system-toolbar input[type="search"] {
+  width: 12rem;
+  max-width: 100%;
+  background: #0b0d12;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+.system-toolbar input[type="search"]:focus,
+.system-toolbar select:focus { outline: 1px solid var(--amber); border-color: var(--amber); }
+.system-count { margin-left: auto; }
+.system-group { margin-top: 6px; }
+.system-empty { margin: 18px 0; }
+.body-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+.body-card {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 10px;
+  background: #12151c;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: inherit;
+  text-align: left;
+}
+.body-card:hover { border-color: rgba(230, 177, 90, 0.7); }
+.body-card:focus-visible { outline: 1px solid var(--amber); outline-offset: 2px; }
+.body-globe {
+  width: 132px;
+  height: 132px;
+  display: block;
+  background: radial-gradient(circle at 40% 35%, rgba(255, 255, 255, 0.05), transparent 68%);
+}
+.body-globe.fallback {
+  border-radius: 50%;
+  box-shadow: inset -14px -10px 18px rgba(0, 0, 0, 0.45);
+}
+.body-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.body-name { font-size: 16px; font-weight: 650; letter-spacing: 0.01em; }
+.body-stat { font-size: 12px; line-height: 1.35; color: var(--dim); }
+.exchange-open { color: var(--good); }
 .ship-table td { vertical-align: top; }
 .ship-table th:nth-child(3),
 .ship-table td:nth-child(3) { white-space: nowrap; }
@@ -547,6 +601,10 @@ th { color: var(--dim); font-weight: 500; }
 
 @media (max-width: 800px) {
   .corp-grid, .command-grid, .summary-grid { grid-template-columns: 1fr; }
+  .body-grid { grid-template-columns: 1fr; }
+  .body-card { grid-template-columns: 96px minmax(0, 1fr); }
+  .body-globe { width: 96px; height: 96px; }
+  .system-count { margin-left: 0; }
   .sheet-back { padding: 8px; }
   .youare-name { max-width: 120px; }
   .sheet-full-head, .sheet-full-body { padding-left: 12px; padding-right: 12px; }
