@@ -1,6 +1,6 @@
 import { childBodies, getBody, position } from "./bodies.js";
 import { AU_KM } from "./constants.js";
-import { norm, scale, type Vec3 } from "./math.js";
+import { dot, norm, scale, sub, type Vec3 } from "./math.js";
 
 /**
  * Display transform for the observer. Kepler states stay in kilometers; this
@@ -187,4 +187,20 @@ export function viewOffset(helioKm: Vec3, t: number, focus: ViewFocus): Vec3 {
   if (!(dist > 0) || !(visual > 0)) return { x: 0, y: 0, z: 0 };
   const s = visual / dist;
   return { x: dx * s, y: dy * s, z: dz * s };
+}
+
+/**
+ * Direction of motion in the same ecliptic frame as `viewOffset`.
+ * `offsetKm` is the vector that view scales: heliocentric in the system view,
+ * parent-relative otherwise. `velocityKmS` is that vector's rate.
+ * A radial map multiplies the radial part of the velocity by the exponent
+ * and leaves the tangential part alone, which is the tangent of the drawn trail.
+ */
+export function displayTangent(offsetKm: Vec3, velocityKmS: Vec3, focus: ViewFocus): Vec3 {
+  const r = norm(offsetKm);
+  if (!(r > 0)) return velocityKmS;
+  const vr = dot(offsetKm, velocityKmS) / r;
+  const radial = scale(offsetKm, vr / r);
+  const exponent = focus.level === "system" ? SYSTEM_DISTANCE_EXPONENT : radialExponent(centerId(focus));
+  return sub(velocityKmS, scale(radial, 1 - exponent));
 }

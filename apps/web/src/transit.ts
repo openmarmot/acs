@@ -1,9 +1,14 @@
 import {
   add,
   arcPosition,
+  arcVelocity,
   bodyState,
+  displayTangent,
   getBody,
+  norm,
   position,
+  propagate,
+  radiusOnConic,
   sub,
   type FlightArc,
   type Vec3,
@@ -57,13 +62,50 @@ export function isCoasting(ship: ShipFix, t: number): boolean {
  * the frame body at `viewTime` keeps a Moon–Earth coast on the Earth map.
  * When `at` and `viewTime` match, this is `arcPosition`.
  */
+function tuple(p: [number, number, number]): Vec3 {
+  return { x: p[0], y: p[1], z: p[2] };
+}
+
+function sampleAt(arc: FlightArc, at: number): number {
+  return Math.min(Math.max(at, arc.departAt), arc.arriveAt);
+}
+
 export function arcViewHelio(arc: FlightArc, at: number, viewTime: number): Vec3 {
-  const sampleAt = Math.min(Math.max(at, arc.departAt), arc.arriveAt);
-  const helio = arcPosition(arc, sampleAt);
+  const atSample = sampleAt(arc, at);
+  const helio = arcPosition(arc, atSample);
   if (arc.frameId === "sun") return helio;
-  const then = bodyState(arc.frameId, sampleAt).r;
+  const then = bodyState(arc.frameId, atSample).r;
   const now = bodyState(arc.frameId, viewTime).r;
   return add(now, sub(helio, then));
+}
+
+/** Frame-relative state on the arc. This is what the conic bounds apply to. */
+function arcRelative(arc: FlightArc, at: number): Vec3 {
+  const atSample = sampleAt(arc, at);
+  return propagate(tuple(arc.r0), tuple(arc.v0), atSample - arc.departAt, arc.mu).r;
+}
+
+/**
+ * A trail vertex is kept only while it sits on the solved conic.
+ * A diverged Kepler step is 10^12 km or more and would be a ray off the screen.
+ */
+export function arcSampleInBounds(arc: FlightArc, at: number): boolean {
+  return radiusOnConic(norm(arcRelative(arc, at)), tuple(arc.r0), tuple(arc.v0), arc.mu);
+}
+
+/**
+ * Ecliptic display-space tangent at `t`.
+ * The nose follows `arcVelocity` through the same radial map as the trail,
+ * so a bad finite-difference chord cannot yaw the hull.
+ */
+export function coastAhead(arc: FlightArc, t: number, focus: ViewFocus): Vec3 {
+  const at = sampleAt(arc, t);
+  const helioV = arcVelocity(arc, at);
+  if (focus.level === "system") return displayTangent(arcViewHelio(arc, at, at), helioV, focus);
+  const parent = viewCenterId(focus);
+  const relP = sub(arcViewHelio(arc, at, at), position(parent, at));
+  const relV = sub(helioV, bodyState(parent, at).v);
+  return displayTangent(relP, relV, focus);
 }
 
 /** Where to draw the hull. Parked ships, including future departures, use the body. */

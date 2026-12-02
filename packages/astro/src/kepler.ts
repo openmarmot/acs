@@ -1,5 +1,5 @@
 import { G0_KM_S2, REFERENCE_ISP_S } from "./constants.js";
-import { add, cross, dot, norm, normalize, scale, type Vec3, wrapPi } from "./math.js";
+import { add, clamp, cross, dot, norm, normalize, scale, type Vec3, wrapPi } from "./math.js";
 
 export interface KeplerElements {
   /** Gravitational parameter of the central body, km^3/s^2. */
@@ -106,14 +106,123 @@ export function stumpffS(z: number): number {
   return 1 / 6 - z / 120 + (z * z) / 5040 - (z * z * z) / 362880;
 }
 
+const TAU = Math.PI * 2;
+
+/** Open conics have no apoapsis. A transfer in this catalogue stays well inside this multiple of periapsis. */
+const OPEN_RADIUS_FACTOR = 1e4;
+
+interface OrbitSlice {
+  alpha: number;
+  e: number;
+  periapsisKm: number;
+  apoapsisKm: number | null;
+}
+
+export interface ConicRadii {
+  periapsisKm: number;
+  /** Null for parabolas and hyperbolas. */
+  apoapsisKm: number | null;
+}
+
+function finiteState(r: Vec3, v: Vec3): boolean {
+  return [r.x, r.y, r.z, v.x, v.y, v.z].every((n) => Number.isFinite(n));
+}
+
+function orbitSlice(r0: Vec3, v0: Vec3, mu: number): OrbitSlice | null {
+  const r0m = norm(r0);
+  if (!(r0m > 0) || !(mu > 0)) return null;
+  const v0m = norm(v0);
+  const alpha = 2 / r0m - (v0m * v0m) / mu;
+  const h = cross(r0, v0);
+  const h2 = dot(h, h);
+  const energy = (v0m * v0m) / 2 - mu / r0m;
+  const e = Math.sqrt(Math.max(0, 1 + (2 * energy * h2) / (mu * mu)));
+  if (alpha > 1e-8) {
+    const a = 1 / alpha;
+    return { alpha, e, periapsisKm: a * (1 - e), apoapsisKm: a * (1 + e) };
+  }
+  if (alpha < -1e-8) {
+    const semi = -1 / alpha;
+    return { alpha, e, periapsisKm: semi * Math.max(0, e - 1), apoapsisKm: null };
+  }
+  return { alpha, e, periapsisKm: h2 / (2 * mu), apoapsisKm: null };
+}
+
+/** Periapsis and, for an ellipse, apoapsis of the conic through `r0`, `v0`. */
+export function conicRadiusBounds(r0: Vec3, v0: Vec3, mu: number): ConicRadii | null {
+  const slice = orbitSlice(r0, v0, mu);
+  if (!slice) return null;
+  return { periapsisKm: slice.periapsisKm, apoapsisKm: slice.apoapsisKm };
+}
+
 /**
- * Universal-variable Kepler propagation. Handles ellipses, parabolas, and hyperbolas,
- * which is what transfer arcs need. `dt` is seconds.
+ * True when `radiusKm` lies on that conic.
+ * Ellipses must sit between periapsis and apoapsis. Open conics reject the
+ * 10^15 km samples a diverged universal-variable step used to emit.
  */
-export function propagate(r0: Vec3, v0: Vec3, dt: number, mu: number): { r: Vec3; v: Vec3 } {
-  if (Math.abs(dt) < 1e-6) return { r: { ...r0 }, v: { ...v0 } };
+export function radiusOnConic(radiusKm: number, r0: Vec3, v0: Vec3, mu: number): boolean {
+  const slice = orbitSlice(r0, v0, mu);
+  if (!slice || !Number.isFinite(radiusKm)) return false;
+  const floorPad = Math.max(1, slice.periapsisKm * 1e-4);
+  if (radiusKm < slice.periapsisKm - floorPad) return false;
+  if (slice.apoapsisKm == null) {
+    const scaleRef = Math.max(slice.periapsisKm, norm(r0), 1);
+    return radiusKm <= scaleRef * OPEN_RADIUS_FACTOR;
+  }
+  const capPad = Math.max(1, slice.apoapsisKm * 1e-4);
+  return radiusKm <= slice.apoapsisKm + capPad;
+}
+
+/** Eccentric anomaly for an unwrapped mean anomaly, so a negative `dt` stays on the same branch. */
+function unwrappedEccentric(meanAnomaly: number, e: number): number {
+  const turns = Math.floor(meanAnomaly / TAU);
+  return eccentricAnomaly(meanAnomaly, e) + turns * TAU;
+}
+
+/**
+ * Elliptical step via Kepler's equation and the Lagrange coefficients.
+ * The universal-variable Newton step starts at `sqrt(a) * ΔM`. On a fast
+ * Earth–Moon ellipse (`e ≈ 0.993`) `ΔE` is much larger, and the first
+ * correction jumps past one revolution (`chi = 2π√a`), where the time
+ * equation is singular. The iteration then runs away to 10^15 km.
+ */
+function propagateEllipse(r0: Vec3, v0: Vec3, dt: number, mu: number): { r: Vec3; v: Vec3 } | null {
+  const slice = orbitSlice(r0, v0, mu);
+  if (!slice || slice.apoapsisKm == null || !(slice.e < 1)) return null;
+  const a = 1 / slice.alpha;
+  const r0m = norm(r0);
+  const n = Math.sqrt(mu / (a * a * a));
+  const e = slice.e;
+  let dE: number;
+  if (e < 1e-8) {
+    dE = n * dt;
+  } else {
+    const sqrtMua = Math.sqrt(mu * a);
+    const sinE = clamp(dot(r0, v0) / (e * sqrtMua), -1, 1);
+    const cosE = clamp((1 - r0m / a) / e, -1, 1);
+    const E0 = wrapPi(Math.atan2(sinE, cosE));
+    const M0 = E0 - e * Math.sin(E0);
+    dE = unwrappedEccentric(M0 + n * dt, e) - E0;
+  }
+  const cosd = Math.cos(dE);
+  const sind = Math.sin(dE);
+  const f = 1 - (a / r0m) * (1 - cosd);
+  const g = dt - Math.sqrt((a * a * a) / mu) * (dE - sind);
+  const r = add(scale(r0, f), scale(v0, g));
+  const rm = norm(r);
+  if (!(rm > 0)) return null;
+  const fdot = (-sind * Math.sqrt(mu * a)) / (rm * r0m);
+  const gdot = 1 - (a / rm) * (1 - cosd);
+  const v = add(scale(r0, fdot), scale(v0, gdot));
+  if (!finiteState(r, v) || !radiusOnConic(rm, r0, v0, mu)) return null;
+  return { r, v };
+}
+
+/** Parabolas and hyperbolas. A step that does not converge is rejected. */
+function propagateUniversal(r0: Vec3, v0: Vec3, dt: number, mu: number): { r: Vec3; v: Vec3 } | null {
   const r0m = norm(r0);
   const v0m = norm(v0);
+  if (!(r0m > 0)) return null;
   const vr0 = dot(r0, v0) / r0m;
   const alpha = 2 / r0m - (v0m * v0m) / mu;
   const sqrtMu = Math.sqrt(mu);
@@ -132,10 +241,12 @@ export function propagate(r0: Vec3, v0: Vec3, dt: number, mu: number): { r: Vec3
   }
   if (!Number.isFinite(chi) || chi === 0) chi = sqrtMu * dt / r0m;
 
+  let residual = Number.POSITIVE_INFINITY;
   for (let k = 0; k < 60; k++) {
     const z = alpha * chi * chi;
     const C = stumpffC(z);
     const S = stumpffS(z);
+    if (!Number.isFinite(C) || !Number.isFinite(S)) return null;
     const F =
       (r0m * vr0) / sqrtMu * chi * chi * C +
       (1 - alpha * r0m) * chi * chi * chi * S +
@@ -145,11 +256,16 @@ export function propagate(r0: Vec3, v0: Vec3, dt: number, mu: number): { r: Vec3
       (r0m * vr0) / sqrtMu * chi * (1 - alpha * chi * chi * S) +
       (1 - alpha * r0m) * chi * chi * C +
       r0m;
-    if (Math.abs(dF) < 1e-14) break;
+    residual = F;
+    if (!Number.isFinite(F) || !Number.isFinite(dF) || Math.abs(dF) < 1e-14) break;
     const dChi = F / dF;
+    if (!Number.isFinite(dChi)) return null;
     chi -= dChi;
     if (Math.abs(dChi) < 1e-10) break;
   }
+
+  // A healthy transfer residual is ~10^-5 km. A diverged step is 10^20.
+  if (!Number.isFinite(residual) || Math.abs(residual) > 1 || !Number.isFinite(chi)) return null;
 
   const z = alpha * chi * chi;
   const C = stumpffC(z);
@@ -158,10 +274,36 @@ export function propagate(r0: Vec3, v0: Vec3, dt: number, mu: number): { r: Vec3
   const g = dt - (chi * chi * chi) / sqrtMu * S;
   const r = add(scale(r0, f), scale(v0, g));
   const rm = norm(r);
+  if (!(rm > 0) || !radiusOnConic(rm, r0, v0, mu)) return null;
   const fdot = (sqrtMu / (rm * r0m)) * chi * (z * S - 1);
   const gdot = 1 - (chi * chi) / rm * C;
   const vel = add(scale(r0, fdot), scale(v0, gdot));
+  if (!finiteState(r, vel)) return null;
   return { r, v: vel };
+}
+
+function propagateResolved(r0: Vec3, v0: Vec3, dt: number, mu: number, depth: number): { r: Vec3; v: Vec3 } {
+  const alpha = 2 / norm(r0) - (norm(v0) * norm(v0)) / mu;
+  if (alpha > 1e-8) {
+    const elliptic = propagateEllipse(r0, v0, dt, mu);
+    if (elliptic) return elliptic;
+  }
+  const universal = propagateUniversal(r0, v0, dt, mu);
+  if (universal) return universal;
+  if (depth >= 8) return { r: { ...r0 }, v: { ...v0 } };
+  const mid = propagateResolved(r0, v0, dt / 2, mu, depth + 1);
+  return propagateResolved(mid.r, mid.v, dt / 2, mu, depth + 1);
+}
+
+/**
+ * Kepler propagation for transfer arcs. Ellipses use the classical equation.
+ * Parabolas and hyperbolas use universal variables, and a step that fails its
+ * residual or leaves the conic is split until it converges. `dt` is seconds.
+ */
+export function propagate(r0: Vec3, v0: Vec3, dt: number, mu: number): { r: Vec3; v: Vec3 } {
+  if (!finiteState(r0, v0) || !(mu > 0) || !(norm(r0) > 0)) return { r: { ...r0 }, v: { ...v0 } };
+  if (Math.abs(dt) < 1e-6) return { r: { ...r0 }, v: { ...v0 } };
+  return propagateResolved(r0, v0, dt, mu, 0);
 }
 
 export function propellantForDeltaV(

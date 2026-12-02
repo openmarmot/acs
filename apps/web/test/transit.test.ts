@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { arcPosition, getBody, position, viewBodyRadius, viewOffset, type FlightArc } from "@acs/astro";
+import { arcPosition, dot, getBody, norm, position, sub, viewBodyRadius, viewOffset, type FlightArc, type Vec3 } from "@acs/astro";
 import {
   COAST_DRAW_RANGE,
+  arcSampleInBounds,
   arcViewHelio,
+  coastAhead,
   isCoasting,
   placeShip,
   shipDrawHelio,
@@ -120,4 +122,66 @@ test("a heliocentric coast is framed in the system view on the propagated arc", 
   assert.equal(trailInView(sunFlight, { level: "system" }), true);
   assert.equal(trailInView(sunFlight, { level: "planet", id: "earth" }), false);
   assert.equal(trailInView(sunFlight, { level: "planet", id: "mars" }), false);
+});
+
+/** Same high-e Earth→Moon ellipse that used to throw trail vertices to 10^15 km. */
+const HIGH_E: FlightArc = {
+  frameId: "earth",
+  mu: getBody("earth").mu,
+  departAt: 0,
+  arriveAt: 2.1014844480212087 * 86_400,
+  r0: [4550.797932809654, -4877.048210896732, -82.94530320861455],
+  v0: [7.850224356488465, 7.51879498056897, -0.9675116240461141],
+};
+
+function angleDeg(a: Vec3, b: Vec3): number {
+  const na = Math.hypot(a.x, a.y, a.z);
+  const nb = Math.hypot(b.x, b.y, b.z);
+  const c = Math.min(1, Math.max(-1, dot(a, b) / (na * nb)));
+  return (Math.acos(c) * 180) / Math.PI;
+}
+
+test("a high-eccentricity Earth-Moon trail stays on the Earth and solar maps", () => {
+  const earthFocus = { level: "planet" as const, id: "earth" };
+  const system = { level: "system" as const };
+  const span = HIGH_E.arriveAt - HIGH_E.departAt;
+  const earth = position("earth", HIGH_E.departAt);
+  for (let i = 0; i <= 56; i++) {
+    const at = HIGH_E.departAt + (span * i) / 56;
+    assert.equal(arcSampleInBounds(HIGH_E, at), true);
+    const shown = viewOffset(arcViewHelio(HIGH_E, at, HIGH_E.departAt), HIGH_E.departAt, earthFocus);
+    assert.ok(norm(shown) < 80, `Earth-view sample ${i} radius ${norm(shown)}`);
+    const sys = viewOffset(arcViewHelio(HIGH_E, at, HIGH_E.departAt), HIGH_E.departAt, system);
+    const earthSys = viewOffset(earth, HIGH_E.departAt, system);
+    assert.ok(dist(sys, earthSys) < 1, `solar trail left Earth by ${dist(sys, earthSys)}`);
+  }
+});
+
+test("the display tangent does not flip across the old divergent pocket", () => {
+  const focus = { level: "planet" as const, id: "earth" };
+  const span = HIGH_E.arriveAt - HIGH_E.departAt;
+  let prev: Vec3 | null = null;
+  let maxJump = 0;
+  for (let t = HIGH_E.departAt; t <= HIGH_E.arriveAt; t += 30) {
+    const ahead = coastAhead(HIGH_E, t, focus);
+    assert.ok(Number.isFinite(ahead.x) && norm(ahead) > 0);
+    if (prev) {
+      const jump = angleDeg(prev, ahead);
+      if (jump > maxJump) maxJump = jump;
+    }
+    prev = ahead;
+  }
+  assert.ok(maxJump < 15, `heading jumped ${maxJump} deg in 30s`);
+
+  const t = HIGH_E.departAt + span * 0.4;
+  const ahead = coastAhead(HIGH_E, t, focus);
+  const p0 = viewOffset(arcPosition(HIGH_E, t), t, focus);
+  const p1 = viewOffset(arcPosition(HIGH_E, t + 2), t + 2, focus);
+  assert.ok(angleDeg(ahead, sub(p1, p0)) < 2, "tangent should match a 2s display chord");
+});
+
+test("Earth's heliocentric path is far outside a planet focus", () => {
+  const focus = { level: "planet" as const, id: "earth" };
+  const later = viewOffset(position("earth", T + 30 * 86_400), T, focus);
+  assert.ok(norm(later) > 100, `a month of Earth's orbit is ${norm(later)} display units`);
 });
