@@ -3,6 +3,8 @@ import {
   AU_KM,
   bodyState,
   eccentricAnomaly,
+  semiMajorAxisAu,
+  sunDistanceAu,
   getBody,
   lambert,
   MU_SUN,
@@ -70,6 +72,35 @@ describe("kepler", () => {
     expect(q.r.y / AU_KM).toBeCloseTo(1, 2);
     expect(q.v.x).toBeCloseTo(-speed, 1);
     expect(Math.abs(q.v.y)).toBeLessThan(0.05);
+  });
+});
+
+describe("heliocentric distance", () => {
+  it("reports the Sun at 0 and Earth near 1 AU", () => {
+    expect(sunDistanceAu("sun", 0)).toBe(0);
+    expect(semiMajorAxisAu("sun", 0)).toBe(0);
+    const earth = bodyState("earth", 0).r;
+    expect(sunDistanceAu("earth", 0)).toBeCloseTo(Math.hypot(earth.x, earth.y, earth.z) / AU_KM, 10);
+    expect(sunDistanceAu("earth", 0)).toBeGreaterThan(0.97);
+    expect(sunDistanceAu("earth", 0)).toBeLessThan(1.02);
+    expect(semiMajorAxisAu("earth", 0)).toBeCloseTo(1, 2);
+  });
+
+  it("uses the parent's semi-major axis for moons and the orbit's axis for outer bodies", () => {
+    expect(Math.abs(sunDistanceAu("moon", 0) - sunDistanceAu("earth", 0))).toBeLessThan(0.01);
+    expect(semiMajorAxisAu("moon", 0)).toBeCloseTo(semiMajorAxisAu("earth", 0), 8);
+    expect(semiMajorAxisAu("moon", 0)).toBeGreaterThan(0.5);
+    expect(semiMajorAxisAu("io", 0)).toBeCloseTo(semiMajorAxisAu("jupiter", 0), 8);
+    expect(semiMajorAxisAu("ceres", 0)).toBeCloseTo(2.7658, 4);
+    expect(semiMajorAxisAu("pluto", 0)).toBeCloseTo(39.482, 3);
+    expect(semiMajorAxisAu("jupiter", 0)).toBeGreaterThan(5);
+    expect(semiMajorAxisAu("jupiter", 0)).toBeLessThan(5.5);
+    expect(semiMajorAxisAu("neptune", 0)).toBeGreaterThan(29);
+    expect(semiMajorAxisAu("neptune", 0)).toBeLessThan(31);
+    const neptune = bodyState("neptune", 0).r;
+    expect(sunDistanceAu("neptune", 0)).toBeCloseTo(Math.hypot(neptune.x, neptune.y, neptune.z) / AU_KM, 10);
+    expect(sunDistanceAu("neptune", 0)).toBeGreaterThan(29);
+    expect(sunDistanceAu("neptune", 0)).toBeLessThan(31);
   });
 });
 

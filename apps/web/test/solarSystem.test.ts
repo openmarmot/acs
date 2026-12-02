@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BODIES } from "@acs/astro";
+import { BODIES, DEFAULT_EPOCH_S, semiMajorAxisAu, sunDistanceAu } from "@acs/astro";
 import {
   BODY_GROUPS,
+  BODY_SORTS,
   OPEN_BODY_FILTER,
   assembleBodyCards,
   bodyGroup,
   depositLine,
   exchangeLine,
   facilityLine,
+  formatSunDistance,
   groupSelected,
   parseBodiesPayload,
   parseMarketsPayload,
@@ -35,6 +37,8 @@ function live(partial: Partial<LiveBody> & { id: string }): LiveBody {
     kind: "planet",
     parentId: "sun",
     radiusKm: 100,
+    sunDistanceAu: null,
+    semiMajorAxisAu: null,
     deposits: {},
     siteCap: 0,
     siteOccupied: 0,
@@ -204,13 +208,20 @@ test("payload parsers accept the live endpoints and skip broken rows", () => {
         kind: "planet",
         parentId: "sun",
         radiusKm: 6371,
+        sunDistanceAu: 0.983,
+        semiMajorAxisAu: 1,
         deposits: { metal_ore: 0.55, water_ice: 0 },
         facilitySites: { cap: 16, occupied: 3 },
       },
+      { id: "mars", name: "Mars", sunDistanceAu: "1.5", semiMajorAxisAu: Number.NaN },
     ],
   });
-  assert.equal(bodies?.length, 1);
+  assert.equal(bodies?.length, 2);
   assert.equal(bodies?.[0]?.siteOccupied, 3);
+  assert.equal(bodies?.[0]?.sunDistanceAu, 0.983);
+  assert.equal(bodies?.[0]?.semiMajorAxisAu, 1);
+  assert.equal(bodies?.[1]?.sunDistanceAu, null);
+  assert.equal(bodies?.[1]?.semiMajorAxisAu, null);
   assert.deepEqual(bodies?.[0]?.deposits, { metal_ore: 0.55 });
   const markets = parseMarketsPayload({
     markets: [{ bodyId: "earth", localExchange: { active: true, purse: 12 } }, { name: "missing id" }],
@@ -224,6 +235,86 @@ test("payload parsers accept the live endpoints and skip broken rows", () => {
     ships: [{ bodyId: "io", state: "orbiting" }],
     facilities: [{ bodyId: "io" }],
   });
+});
+
+test("AU lines keep a single value when live and average match, and show both when they do not", () => {
+  assert.equal(formatSunDistance(1, 1), "1.00 AU");
+  assert.equal(formatSunDistance(1.001, 1.004), "1.00 AU");
+  assert.equal(formatSunDistance(0.983, 1), "0.98 AU");
+  assert.equal(formatSunDistance(1.44, 1.5234), "1.44 AU (1.52 AU avg)");
+  assert.equal(formatSunDistance(1.429, 1.524), "1.43 AU (1.52 AU avg)");
+  assert.equal(formatSunDistance(5.203, 5.202), "5.20 AU");
+  assert.equal(formatSunDistance(0, 0), null);
+  assert.equal(formatSunDistance(0.001, 0), null);
+  assert.equal(formatSunDistance(Number.NaN, 1), null);
+
+  const t = DEFAULT_EPOCH_S;
+  assert.equal(formatSunDistance(sunDistanceAu("sun", t), semiMajorAxisAu("sun", t)), null);
+
+  for (const id of ["venus", "earth"]) {
+    const line = formatSunDistance(sunDistanceAu(id, t), semiMajorAxisAu(id, t));
+    assert.equal(line, `${sunDistanceAu(id, t).toFixed(2)} AU`);
+    assert.equal(line?.includes("avg"), false);
+  }
+
+  for (const id of ["mercury", "mars", "ceres", "pallas", "psyche", "pluto"]) {
+    const live = sunDistanceAu(id, t);
+    const mean = semiMajorAxisAu(id, t);
+    assert.equal(formatSunDistance(live, mean), `${live.toFixed(2)} AU (${mean.toFixed(2)} AU avg)`);
+  }
+
+  const moonLine = formatSunDistance(sunDistanceAu("moon", t), semiMajorAxisAu("moon", t));
+  assert.equal(semiMajorAxisAu("moon", t).toFixed(2), semiMajorAxisAu("earth", t).toFixed(2));
+  assert.ok(Math.abs(sunDistanceAu("moon", t) - sunDistanceAu("earth", t)) < 0.01);
+  assert.equal(moonLine, `${sunDistanceAu("moon", t).toFixed(2)} AU`);
+
+  const phobosLine = formatSunDistance(sunDistanceAu("phobos", t), semiMajorAxisAu("phobos", t));
+  assert.equal(semiMajorAxisAu("phobos", t).toFixed(2), semiMajorAxisAu("mars", t).toFixed(2));
+  assert.equal(
+    phobosLine,
+    `${sunDistanceAu("phobos", t).toFixed(2)} AU (${semiMajorAxisAu("phobos", t).toFixed(2)} AU avg)`,
+  );
+});
+
+test("Distance from Sun sort places nearer bodies first", () => {
+  assert.equal(
+    BODY_SORTS.some((sort) => sort.id === "distance" && sort.label === "Distance from Sun"),
+    true,
+  );
+  const cards = assembleBodyCards({
+    bodies: [
+      live({ id: "sun", name: "Sun", kind: "star", parentId: null, sunDistanceAu: 0, semiMajorAxisAu: 0 }),
+      live({ id: "mercury", name: "Mercury", sunDistanceAu: 0.387, semiMajorAxisAu: 0.387 }),
+      live({ id: "venus", name: "Venus", sunDistanceAu: 0.72, semiMajorAxisAu: 0.723 }),
+      live({ id: "earth", name: "Earth", sunDistanceAu: 1.016, semiMajorAxisAu: 1 }),
+      live({ id: "moon", name: "Moon", kind: "moon", parentId: "earth", sunDistanceAu: 1.017, semiMajorAxisAu: 1 }),
+      live({ id: "ceres", name: "Ceres", kind: "dwarf", sunDistanceAu: 2.55, semiMajorAxisAu: 2.766 }),
+      live({ id: "pluto", name: "Pluto", kind: "dwarf", sunDistanceAu: 34.2, semiMajorAxisAu: 39.482 }),
+    ],
+    markets: null,
+    snapshot: null,
+  });
+  const order = selectBodyCards(cards, filter({ sort: "distance" })).map((card) => card.id);
+  const at = (id: string) => order.indexOf(id);
+  assert.ok(at("sun") < at("mercury"));
+  assert.ok(at("mercury") < at("venus"));
+  assert.ok(at("venus") < at("earth"));
+  assert.ok(at("earth") < at("moon"));
+  assert.ok(at("moon") < at("ceres"));
+  assert.ok(at("ceres") < at("pluto"));
+  assert.ok(at("pluto") < at("jupiter"));
+  const tied = selectBodyCards(
+    assembleBodyCards({
+      bodies: [
+        live({ id: "venus", sunDistanceAu: 1, semiMajorAxisAu: 0.723 }),
+        live({ id: "earth", sunDistanceAu: 1, semiMajorAxisAu: 1 }),
+      ],
+      markets: null,
+      snapshot: null,
+    }),
+    filter({ sort: "distance", group: "inner" }),
+  ).map((card) => card.id);
+  assert.ok(tied.indexOf("venus") < tied.indexOf("earth"));
 });
 
 test("preview spin keeps retrograde bodies turning the other way and gas giants faster", () => {

@@ -43,6 +43,7 @@ export const BODY_KINDS = ["star", "planet", "moon", "dwarf", "asteroid"] as con
 export const BODY_SORTS = [
   { id: "catalog", label: "Catalog" },
   { id: "name", label: "Name" },
+  { id: "distance", label: "Distance from Sun" },
   { id: "radius", label: "Radius" },
   { id: "sites", label: "Site occupancy" },
   { id: "facilities", label: "Facilities" },
@@ -141,6 +142,10 @@ export interface LiveBody {
   kind: string;
   parentId: string | null;
   radiusKm: number;
+  /** Live heliocentric distance from the Sun, AU. Null until the bodies list loads. */
+  sunDistanceAu: number | null;
+  /** Mean heliocentric distance, AU. Null until the bodies list loads. */
+  semiMajorAxisAu: number | null;
   deposits: Record<string, number>;
   siteCap: number;
   siteOccupied: number;
@@ -168,6 +173,8 @@ export interface BodyCard {
   kind: string;
   parentId: string | null;
   radiusKm: number;
+  sunDistanceAu: number | null;
+  semiMajorAxisAu: number | null;
   color: string;
   group: BodyGroupId;
   catalog: number;
@@ -211,6 +218,8 @@ export function parseBodiesPayload(body: unknown): LiveBody[] | null {
       kind: typeof row.kind === "string" && row.kind !== "" ? row.kind : "planet",
       parentId: typeof row.parentId === "string" && row.parentId !== "" ? row.parentId : null,
       radiusKm: num(row.radiusKm) ?? 0,
+      sunDistanceAu: num(row.sunDistanceAu),
+      semiMajorAxisAu: num(row.semiMajorAxisAu),
       deposits,
       siteCap: Math.max(0, num(sites.cap) ?? 0),
       siteOccupied: Math.max(0, num(sites.occupied) ?? 0),
@@ -284,6 +293,8 @@ export function assembleBodyCards(sources: {
       kind: row?.kind ?? body.kind,
       parentId: row ? row.parentId : body.parentId,
       radiusKm: row?.radiusKm ?? body.radiusKm,
+      sunDistanceAu: row?.sunDistanceAu ?? null,
+      semiMajorAxisAu: row?.semiMajorAxisAu ?? null,
       color: body.color,
       group: bodyGroup(body.id),
       catalog: catalogIndex(body.id),
@@ -324,6 +335,10 @@ function compareCards(a: BodyCard, b: BodyCard, sort: BodySort): number {
       return a.name.localeCompare(b.name) || a.catalog - b.catalog;
     case "radius":
       return b.radiusKm - a.radiusKm || a.catalog - b.catalog;
+    case "distance": {
+      const dist = (card: BodyCard) => card.sunDistanceAu ?? Number.POSITIVE_INFINITY;
+      return dist(a) - dist(b) || a.catalog - b.catalog;
+    }
     case "sites":
       return b.siteOccupied - a.siteOccupied || b.siteCap - a.siteCap || a.catalog - b.catalog;
     case "facilities":
@@ -356,6 +371,27 @@ export function groupSelected(cards: readonly BodyCard[]): Array<{ id: BodyGroup
     label: group.label,
     cards: cards.filter((card) => card.group === group.id),
   })).filter((group) => group.cards.length > 0);
+}
+
+/**
+ * Relative gap at which the mean is worth showing beside the live distance.
+ * Below this, Venus, Earth, and the giants read as one number. Mercury, Mars,
+ * the eccentric asteroids, and Pluto still show the average.
+ */
+const MEAN_DISTANCE_GAP = 0.03;
+
+/**
+ * Live AU from the Sun. When the live distance differs meaningfully from the mean, both are shown.
+ * The Sun (0.00 AU live and mean) is omitted.
+ */
+export function formatSunDistance(liveAu: number, meanAu: number): string | null {
+  if (!Number.isFinite(liveAu) || !Number.isFinite(meanAu)) return null;
+  const live = liveAu.toFixed(2);
+  const mean = meanAu.toFixed(2);
+  if (live === "0.00" && mean === "0.00") return null;
+  const scale = Math.max(Math.abs(liveAu), Math.abs(meanAu), 1e-6);
+  if (live === mean || Math.abs(liveAu - meanAu) / scale < MEAN_DISTANCE_GAP) return `${live} AU`;
+  return `${live} AU (${mean} AU avg)`;
 }
 
 export function depositLine(deposits: readonly DepositStat[], ready: boolean): string {

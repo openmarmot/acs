@@ -46,13 +46,16 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/world/bodies",
     authRequired: false,
-    summary: "Bodies, deposits, depositsDeplete: false, and facilitySites (cap, occupied, unclaimed, mine caps and counts).",
+    summary:
+      "Bodies, deposits, depositsDeplete: false, facilitySites (cap, occupied, unclaimed, mine caps and counts), sunDistanceAu (live heliocentric distance from the Sun, AU), and semiMajorAxisAu (mean heliocentric distance, AU: 0 for the Sun, the semi-major axis for Sun-orbiting bodies, the parent planet's semi-major axis for moons).",
     exampleRequest: null,
     exampleResponse: {
       bodies: [
         {
           id: "earth",
           name: "Earth",
+          sunDistanceAu: 0.983,
+          semiMajorAxisAu: 1,
           deposits: { metal_ore: 0.55 },
           depositsDeplete: false,
           facilitySites: { cap: 16, occupied: 6, unclaimed: 10, mineCaps: { water_ice: 2, metal_ore: 4, rare_minerals: null }, mineCounts: { water_ice: 0, metal_ore: 1, rare_minerals: 0 } },

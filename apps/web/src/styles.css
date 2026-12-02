@@ -659,6 +659,10 @@ th { color: var(--dim); font-weight: 500; }
   align-items: center;
   gap: 6px;
 }
+.system-toolbar select,
+.system-toolbar input[type="search"] {
+  max-width: 100%;
+}
 .system-toolbar input[type="search"] {
   width: 12rem;
   max-width: 100%;
@@ -704,7 +708,7 @@ th { color: var(--dim); font-weight: 500; }
 }
 .body-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .body-name { font-size: 16px; font-weight: 650; letter-spacing: 0.01em; }
-.body-stat { font-size: 12px; line-height: 1.35; color: var(--dim); }
+.body-stat { font-size: 12px; line-height: 1.35; color: var(--dim); overflow-wrap: break-word; }
 .exchange-open { color: var(--good); }
 .ship-table td { vertical-align: top; }
 .ship-table th:nth-child(3),

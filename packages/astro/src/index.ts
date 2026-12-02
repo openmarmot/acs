@@ -7,6 +7,8 @@ export {
   childBodies,
   distanceKm,
   getBody,
+  semiMajorAxisAu,
+  sunDistanceAu,
   isAncestor,
   orbitalPeriodS,
   parkingRadiusKm,

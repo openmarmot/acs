@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { getBody } from "@acs/astro";
+import { getBody, semiMajorAxisAu, sunDistanceAu } from "@acs/astro";
 import { AssetPanel, type AssetRef } from "./asset";
 import { CommandCenter } from "./command";
 import { CreateCorpForm } from "./createCorp";
@@ -29,6 +29,7 @@ import { closedPanels, openCorpDossier, openPanel, showCorpList, toggleTopPanel,
 import { PromptModal } from "./PromptModal";
 import { connectPrompt, createCorpPrompt } from "./prompts";
 import { mountScene, type Focus, type ShipView } from "./scene";
+import { formatSunDistance } from "./solarSystem";
 import { ShipCard } from "./shipCard";
 import { displayColor } from "./shipShape";
 import { ShipsPanel } from "./ships";
@@ -565,13 +566,16 @@ export function App() {
   const bodyFacilities = snapshot?.facilities.filter((row) => row.bodyId === selected) ?? [];
   const bodyShips = snapshot?.ships.filter((row) => row.state === "orbiting" && row.bodyId === selected) ?? [];
   const bodyWarehouses = snapshot?.warehouses.filter((row) => row.bodyId === selected) ?? [];
+  const sunLine = snapshot
+    ? formatSunDistance(sunDistanceAu(selected, snapshot.clock.simTime), semiMajorAxisAu(selected, snapshot.clock.simTime))
+    : null;
   const connectPromptText =
     modal?.kind === "connect" && modal.token
       ? connectPrompt({ name: modal.name, id: modal.corpId, base: location.origin, token: modal.token })
       : null;
 
   return (
-    <div className="app">
+    <div className="app show-inspector">
       <header className="topbar">
         <div className="brand">
           <b>ACS</b>
@@ -682,6 +686,11 @@ export function App() {
             {getBody(selected).kind}
             {getBody(selected).parentId ? ` of ${getBody(getBody(selected).parentId!).name}` : ""}. Click a body to focus its orbit.
           </p>
+          {sunLine && (
+            <p className="muted" data-stat="sun-distance">
+              {sunLine}
+            </p>
+          )}
           <h2>Market</h2>
           <BodyMarket
             market={market}

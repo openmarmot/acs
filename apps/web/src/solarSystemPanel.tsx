@@ -11,6 +11,7 @@ import {
   depositLine,
   exchangeLine,
   facilityLine,
+  formatSunDistance,
   groupSelected,
   kindLabel,
   parseBodiesPayload,
@@ -50,6 +51,10 @@ function BodyGlobe(props: { id: string; color: string }) {
 function BodyCardButton(props: { card: BodyCard; onFocus: (id: string) => void }) {
   const card = props.card;
   const exchange = exchangeLine(card, formatCredits);
+  const distance =
+    card.sunDistanceAu != null && card.semiMajorAxisAu != null
+      ? formatSunDistance(card.sunDistanceAu, card.semiMajorAxisAu)
+      : null;
   return (
     <button
       type="button"
@@ -64,7 +69,14 @@ function BodyCardButton(props: { card: BodyCard; onFocus: (id: string) => void }
       <span className="body-copy">
         <span className="body-name">{card.name}</span>
         <span className="muted">{placeLine(card.kind, card.parentId)}</span>
-        <span className="body-stat">{radiusLine(card.radiusKm)}</span>
+        <span className="body-stat" data-stat="radius">
+          {radiusLine(card.radiusKm)}
+        </span>
+        {distance && (
+          <span className="body-stat" data-stat="sun-distance">
+            {distance}
+          </span>
+        )}
         <span className="body-stat" data-stat="deposits">
           {depositLine(card.deposits, card.bodiesReady)}
         </span>
