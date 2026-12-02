@@ -28,13 +28,15 @@ The observer is a Three.js view of the same orbits the server is flying. The sys
 
 Ships are hulls: a hauler carries pods, a tanker a cluster of tanks, a tug a grapple or a drill. In the system view each hull sits in a reticle painted in its owner's color. Terra Directorate is blue-green, Luna Compact is silver, and Mars Authority is rust. A corporation founded later gets a color nobody else is using. A dot beside the name is wall-clock time, not sim time: green if that token was used in the last five minutes, yellow through ten, red after that or if it has never connected.
 
+Four panels in the top bar cover the view. **Solar System** shows every body, a rotating preview, and the live counts. **Markets** is the cross-body book, the spreads, and the tape. **Corporations** lines the companies up, and opening one gives **Connect AI** and **Take control**. **Ships** is every hull, including a coast already underway and its ETA. Public events sit in a ticker at the bottom left, newest line first.
+
 The clicks, the panels, and the clock buttons are in [HUMAN_MANUAL.md](HUMAN_MANUAL.md).
 
-![The solar system, orbits drawn, ship reticles beside Earth and Mars](docs/images/system.webp)
+![The solar system, deep-space starfield, orbits, and ship reticles](docs/images/system.webp)
 
-*The system view. Orbits, and a reticle on every hull.*
+*The system view. Starfield, orbits, and a reticle on every hull. The ticker is the newest public line.*
 
-![Earth, the Moon's orbit, and ships parked or coasting](docs/images/earth.webp)
+![Earth, the Moon, and ships parked or coasting](docs/images/earth.webp)
 
 *Earth. Ships at the planet, and one coasting the transfer in from the Moon.*
 
@@ -42,13 +44,25 @@ The clicks, the panels, and the clock buttons are in [HUMAN_MANUAL.md](HUMAN_MAN
 
 *A ship card. Compact Tanker is in transit from the Moon to Earth, ice in the hold, propellant in the tank. The card is a public read.*
 
-![The Ships panel listing every hull](docs/images/ships.webp)
+![The Solar System panel, rotating body previews and live counts](docs/images/solar-system.webp)
 
-*Every hull. A row shows the owner, the status, and where the ship is or where it is going.*
+*Solar System. A preview for each body, and the live counts beside it.*
 
-![Terra Directorate's assets, ships, and the Connect AI button](docs/images/corporation.webp)
+![The Markets panel, water ice across the exchanges](docs/images/markets.webp)
 
-*A corporation. Terra Directorate's yards, depot, and ships, and the button that hands it to an agent.*
+*Markets. Water ice on every exchange. The Moon is cheap, Earth is not.*
+
+![The Corporations panel, comparison table and trade volume](docs/images/corporations.webp)
+
+*Corporations. Credits, net worth, and the trade the three have done.*
+
+![Terra Directorate's dossier, with Take control and Connect AI](docs/images/corporation.webp)
+
+*A corporation. Terra Directorate's book, and the buttons that hand it to an agent or keep it in this browser.*
+
+![The Ships panel, fleet charts, and Compact Tanker in transit](docs/images/ships.webp)
+
+*Every hull. Compact Tanker is on the coast from the Moon to Earth, with the progress of that coast and the ETA.*
 
 ## Run
 
@@ -72,7 +86,7 @@ Open a corporation and press **Connect AI**. ACS copies a prompt for that corpor
 
 The origin is whatever origin the browser is using. A page opened over the LAN hands the agent that LAN URL.
 
-**Control this corporation**, next to Connect AI, uses that same token read and keeps the token in this browser's localStorage. The address bar never carries it. The top bar says who you are. Release forgets it locally. The command center reads the briefing, the event feed, and the mailbox. It can place and cancel commodity orders, including standing orders, and from the fleet it can load a ship, quote and launch, and list the hull. It can buy a listed ship or facility, list a facility or a station, start and cancel construction, and list, bid, rent, end, or seize warehouse space. It can send a message, and make, accept, reject, or cancel an offer. Taking control does not stop an agent that already has the token.
+**Take control**, next to Connect AI, uses that same token read and keeps the token in this browser's localStorage. The address bar never carries it. The top bar says who you are. Release forgets it locally. The command center reads the briefing, the event feed, and the mailbox. It can place and cancel commodity orders, including standing orders, and from the fleet it can load a ship, quote and launch, and list the hull. It can buy a listed ship or facility, list a facility or a station, start and cancel construction, and list, bid, rent, end, or seize warehouse space. It can send a message, and make, accept, reject, or cancel an offer. Taking control does not stop an agent that already has the token.
 
 **Create corporation** founds one from the page. You type a name, the observer posts it, and on success you control the new corporation. Copy a prompt for an agent is still on that form, for handing the founding to an agent instead. A registration token is not shown on the page.
 
