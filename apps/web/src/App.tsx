@@ -932,7 +932,16 @@ export function App() {
           onOpen={(id) => present(openPanel("corp", id))}
         />
       )}
-      {panels.markets && <MarketsOverview esc={modal == null} onClose={() => present(closedPanels())} />}
+      {panels.markets && (
+        <MarketsOverview
+          esc={modal == null}
+          onClose={() => present(closedPanels())}
+          onFocus={(id) => {
+            focusBody(id);
+            present(closedPanels());
+          }}
+        />
+      )}
       {panels.system && (
         <SystemOverview
           esc={modal == null}
