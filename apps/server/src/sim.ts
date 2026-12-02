@@ -33,6 +33,8 @@ import {
   REFERENCE_PRICES,
   SEEDED_YARD_PRICES,
   SHIP_CLASSES,
+  isShipClass,
+  shipClassIds,
   STARTING_CREDITS,
   TRANSFORMS,
   WORKERS,
@@ -121,6 +123,7 @@ interface Facility {
   price_hauler: number | null;
   price_tanker: number | null;
   price_tug: number | null;
+  prices_json: string | null;
 }
 
 interface Warehouse {
@@ -218,6 +221,7 @@ interface ObserverShip {
   fuelCapacity: number;
   cargoCapacity: number;
   cargo: Record<string, number>;
+  role: string | null;
   askPrice: number | null;
   forSale: { askPrice: number } | null;
   flight: ObserverFlight | null;
@@ -405,7 +409,7 @@ export class Simulation {
     return this.mutate(() => {
       if (input.speed !== undefined) {
         if (!Number.isFinite(input.speed) || input.speed < 0 || input.speed > 1_000_000) {
-          throw new ApiError(400, "bad_speed", "speed must be a number from 0 to 1000000. Examples: 1 (real-time), 60, 240, 10000.");
+          throw new ApiError(400, "bad_speed", "speed must be a number from 0 to 1000000. Examples: 1 (real-time), 240 (default for a new world), 60, 10000.");
         }
         this.speed = input.speed;
       }
@@ -1699,7 +1703,7 @@ export class Simulation {
     } else if (assetType === "facility") {
       run(
         this.db,
-        "UPDATE facilities SET owner_corp_id = ?, ask_price = NULL, price_hauler = NULL, price_tanker = NULL, price_tug = NULL WHERE id = ?",
+        "UPDATE facilities SET owner_corp_id = ?, ask_price = NULL, price_hauler = NULL, price_tanker = NULL, price_tug = NULL, prices_json = NULL WHERE id = ?",
         corpId,
         assetId,
       );
@@ -1743,18 +1747,51 @@ export class Simulation {
     return get<{ id: string }>(this.db, "SELECT id FROM constructions WHERE yard_id = ? AND status = 'building' LIMIT 1", yardId);
   }
 
-  private postedPrice(yard: Facility, shipClass: string): number | null {
-    const raw = shipClass === "hauler" ? yard.price_hauler : shipClass === "tanker" ? yard.price_tanker : shipClass === "tug" ? yard.price_tug : null;
-    if (raw == null) return null;
-    return tons(raw);
+  /**
+   * Posted prices for every current class. A `prices_json` object is the
+   * source of truth when present: a missing key is closed, so a saved map
+   * that only names hauler, tanker, and tug leaves the newer classes closed.
+   * A null JSON falls back to the three legacy columns and closes the rest.
+   */
+  private yardPrices(yard: Facility): Record<string, number | null> {
+    const stored = this.parseStoredPrices(yard.prices_json);
+    const prices: Record<string, number | null> = {};
+    for (const id of shipClassIds()) {
+      if (stored) {
+        prices[id] = Object.prototype.hasOwnProperty.call(stored, id) ? stored[id]! : null;
+        continue;
+      }
+      const legacy = id === "hauler" ? yard.price_hauler : id === "tanker" ? yard.price_tanker : id === "tug" ? yard.price_tug : null;
+      prices[id] = legacy == null ? null : tons(legacy);
+    }
+    return prices;
   }
 
-  private priceView(yard: Facility): { hauler: number | null; tanker: number | null; tug: number | null } {
-    return {
-      hauler: this.postedPrice(yard, "hauler"),
-      tanker: this.postedPrice(yard, "tanker"),
-      tug: this.postedPrice(yard, "tug"),
-    };
+  private parseStoredPrices(raw: string | null): Record<string, number | null> | null {
+    if (!raw) return null;
+    let value: unknown;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const stored: Record<string, number | null> = {};
+    for (const [key, price] of Object.entries(value)) {
+      if (!isShipClass(key)) continue;
+      if (price === null) stored[key] = null;
+      else if (typeof price === "number" && Number.isFinite(price) && price >= 0) stored[key] = tons(price);
+    }
+    return stored;
+  }
+
+  private postedPrice(yard: Facility, shipClass: string): number | null {
+    const raw = this.yardPrices(yard)[shipClass];
+    return raw == null ? null : raw;
+  }
+
+  private priceView(yard: Facility): Record<string, number | null> {
+    return this.yardPrices(yard);
   }
 
   private describeYard(yard: Facility, shipClass: string): string {
@@ -1775,7 +1812,7 @@ export class Simulation {
     active: boolean;
     busy: boolean;
     activeJobId: string | null;
-    prices: { hauler: number | null; tanker: number | null; tug: number | null };
+    prices: Record<string, number | null>;
   }> {
     const rows = bodyId
       ? all<Facility>(this.db, "SELECT * FROM facilities WHERE kind = 'shipyard' AND body_id = ? ORDER BY name, id", bodyId)
@@ -4483,6 +4520,7 @@ export class Simulation {
       fuelCapacity: ship.tank_capacity,
       cargoCapacity: ship.cargo_capacity,
       cargo: this.zeroFill(this.holdInventory(this.hold(ship.id).id)),
+      role: SHIP_CLASSES[ship.class]?.role ?? null,
       askPrice: ship.ask_price,
       forSale: ship.ask_price == null ? null : { askPrice: ship.ask_price },
       flight: this.flightFields(ship, plan),
@@ -4997,7 +5035,7 @@ export class Simulation {
     capacity: number;
     tonnesPerDay: number | null;
     output: string | null;
-    prices?: { hauler: number | null; tanker: number | null; tug: number | null };
+    prices?: Record<string, number | null>;
     busy?: boolean;
   } {
     const production = this.facilityProduction(fac);
@@ -5238,15 +5276,24 @@ export class Simulation {
     );
   }
 
-  private postYardPrices(facilityId: string, prices: { hauler: number; tanker: number; tug: number }): void {
+  private writeYardPrices(facilityId: string, prices: Record<string, number | null>): void {
+    const full: Record<string, number | null> = {};
+    for (const id of shipClassIds()) full[id] = prices[id] ?? null;
     run(
       this.db,
-      "UPDATE facilities SET price_hauler = ?, price_tanker = ?, price_tug = ? WHERE id = ?",
-      prices.hauler,
-      prices.tanker,
-      prices.tug,
+      "UPDATE facilities SET price_hauler = ?, price_tanker = ?, price_tug = ?, prices_json = ? WHERE id = ?",
+      full.hauler ?? null,
+      full.tanker ?? null,
+      full.tug ?? null,
+      JSON.stringify(full),
       facilityId,
     );
+  }
+
+  private postYardPrices(facilityId: string, prices: Record<string, number>): void {
+    const full: Record<string, number | null> = {};
+    for (const id of shipClassIds()) full[id] = prices[id] ?? null;
+    this.writeYardPrices(facilityId, full);
   }
 
   private seedFacility(corpId: string, bodyId: string, kind: string, name: string, capacity: number, ask: number | null): string {
@@ -5267,17 +5314,17 @@ export class Simulation {
   setShipyardPrices(
     corpId: string,
     facilityId: string,
-    patch: Partial<Record<"hauler" | "tanker" | "tug", unknown>>,
-  ): { id: string; prices: { hauler: number | null; tanker: number | null; tug: number | null } } {
+    patch: Partial<Record<string, unknown>>,
+  ): { id: string; prices: Record<string, number | null> } {
     const fac = this.facility(facilityId);
     if (fac.owner_corp_id !== corpId) throw new ApiError(403, "not_owner", "You can only set prices on a shipyard you own.");
     if (fac.kind !== "shipyard") throw new ApiError(400, "not_shipyard", `${fac.name} is a ${fac.kind}, not a shipyard.`);
-    const keys = ["hauler", "tanker", "tug"] as const;
+    const keys = shipClassIds();
     const present = keys.filter((key) => Object.prototype.hasOwnProperty.call(patch, key));
     if (present.length === 0) {
-      throw new ApiError(400, "bad_price", "Send hauler, tanker, and/or tug. A number >= 0 opens that class. null closes it.");
+      throw new ApiError(400, "bad_price", `Send one or more of ${keys.join(", ")}. A number >= 0 opens that class. null closes it.`);
     }
-    const next = { hauler: fac.price_hauler, tanker: fac.price_tanker, tug: fac.price_tug };
+    const next = this.yardPrices(fac);
     for (const key of present) {
       const value = patch[key];
       if (value === null) {
@@ -5289,15 +5336,15 @@ export class Simulation {
       }
       next[key] = tons(value);
     }
-    run(this.db, "UPDATE facilities SET price_hauler = ?, price_tanker = ?, price_tug = ? WHERE id = ?", next.hauler, next.tanker, next.tug, fac.id);
+    this.writeYardPrices(fac.id, next);
     const owner = this.requireCorp(corpId);
     const posted = keys.map((key) => (next[key] == null ? `${key} closed` : `${key} ${next[key]} cr`)).join(", ");
     this.log("shipyard_prices", `${owner.name} posted customer prices at ${fac.name}: ${posted}.`, {
       corpId,
       public: true,
-      payload: { facilityId: fac.id, prices: { hauler: next.hauler, tanker: next.tanker, tug: next.tug } },
+      payload: { facilityId: fac.id, prices: next },
     });
-    return { id: fac.id, prices: { hauler: next.hauler, tanker: next.tanker, tug: next.tug } };
+    return { id: fac.id, prices: next };
   }
 
   scrapFacility(corpId: string, facilityId: string): { id: string; siteId: string; mineRight: string | null } {

@@ -44,6 +44,9 @@ function hull(partial: Partial<FleetShip> & Pick<FleetShip, "id" | "name">): Fle
     tankCapacity: 160,
     cargoCapacity: 50,
     cargo: {},
+    dryMass: null,
+    ispS: null,
+    role: null,
     crew: 6,
     askPrice: null,
     flight: null,
@@ -217,7 +220,7 @@ test("filters match owner, class, status, sale, and every search token", () => {
     [],
   );
   assert.deepEqual(ownerChoices(ships).map((row) => row.name), ["Luna Compact", "Terra Directorate"]);
-  assert.deepEqual(classChoices(ships), ["hauler", "tanker", "tug"]);
+  assert.deepEqual(classChoices(ships), ["tug", "hauler", "tanker"]);
 });
 
 test("sort columns flip, and missing crew or ask stays last", () => {
@@ -318,9 +321,9 @@ test("fleet totals and breakdowns count hulls, cargo, and listings", () => {
   assert.deepEqual(
     classBreakdown(ships).map((row) => [row.id, row.value]),
     [
+      ["tug", 1],
       ["hauler", 3],
       ["tanker", 1],
-      ["tug", 1],
     ],
   );
   assert.deepEqual(

@@ -42,6 +42,9 @@ export interface FleetShip {
   tankCapacity: number;
   cargoCapacity: number;
   cargo: Record<string, number>;
+  dryMass: number | null;
+  ispS: number | null;
+  role: string | null;
   crew: number | null;
   askPrice: number | null;
   flight: ShipFlight | null;
@@ -99,9 +102,19 @@ export interface TransitView {
 }
 
 const CLASS_RANK = new Map<string, number>([
-  ["hauler", 0],
-  ["tanker", 1],
-  ["tug", 2],
+  ["skiff", 0],
+  ["barge", 1],
+  ["hopper", 2],
+  ["tug", 3],
+  ["hauler", 4],
+  ["tanker", 5],
+  ["clipper", 6],
+  ["scout", 7],
+  ["bulk_freighter", 8],
+  ["supertanker", 9],
+  ["ion_freighter", 10],
+  ["superfreighter", 11],
+  ["deep_liner", 12],
 ]);
 
 const DEFAULT_DIR: Record<FleetSort, SortDir> = {
@@ -211,6 +224,9 @@ function parseShip(value: unknown): FleetShip | null {
     tankCapacity: tonsField(value, ["tankCapacity", "fuelCapacity"]),
     cargoCapacity: tonsField(value, ["cargoCapacity"]),
     cargo: parseCargo(value.cargo),
+    dryMass: num(value.dryMassTons),
+    ispS: num(value.ispS),
+    role: text(value.role),
     crew: crewOf(value.crew),
     askPrice: askOf(value),
     flight,
@@ -360,7 +376,7 @@ export function ownerChoices(ships: readonly FleetShip[]): Array<{ id: string; n
 
 export function classChoices(ships: readonly FleetShip[]): string[] {
   return [...new Set(ships.map((ship) => ship.class))].sort(
-    (a, b) => (CLASS_RANK.get(a) ?? 9) - (CLASS_RANK.get(b) ?? 9) || classLabel(a).localeCompare(classLabel(b)) || a.localeCompare(b),
+    (a, b) => (CLASS_RANK.get(a) ?? 100) - (CLASS_RANK.get(b) ?? 100) || classLabel(a).localeCompare(classLabel(b)) || a.localeCompare(b),
   );
 }
 
@@ -454,7 +470,7 @@ export function classBreakdown(ships: readonly FleetShip[]): FleetSlice[] {
   for (const ship of ships) counts.set(ship.class, (counts.get(ship.class) ?? 0) + 1);
   return [...counts.entries()]
     .map(([id, value]) => ({ id, label: classLabel(id), value }))
-    .sort((a, b) => (CLASS_RANK.get(a.id) ?? 9) - (CLASS_RANK.get(b.id) ?? 9) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+    .sort((a, b) => (CLASS_RANK.get(a.id) ?? 100) - (CLASS_RANK.get(b.id) ?? 100) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
 }
 
 export function statusBreakdown(ships: readonly FleetShip[]): FleetSlice[] {

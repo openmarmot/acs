@@ -5,7 +5,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
-import { worldRules } from "./content.js";
+import { isShipClass, shipClassIds, worldRules } from "./content.js";
 import { ApiError, str } from "./errors.js";
 import { apiSchema } from "./schema.js";
 import { Simulation, type GoodLine } from "./sim.js";
@@ -104,7 +104,7 @@ function snakeFields(value: unknown, found: string[] = []): string[] {
   }
   if (value && typeof value === "object") {
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      if (key.includes("_")) found.push(key);
+      if (key.includes("_") && !isShipClass(key)) found.push(key);
       snakeFields(child, found);
     }
   }
@@ -281,8 +281,8 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
   app.patch("/api/facilities/:id/shipyard-prices", async (req) => {
     const corp = auth(req.headers.authorization);
     const body = jsonBody(req.body);
-    const patch: Partial<Record<"hauler" | "tanker" | "tug", unknown>> = {};
-    for (const key of ["hauler", "tanker", "tug"] as const) {
+    const patch: Record<string, unknown> = {};
+    for (const key of shipClassIds()) {
       if (Object.prototype.hasOwnProperty.call(body, key)) patch[key] = body[key];
     }
     return sim.mutate(() => sim.setShipyardPrices(corp.id, (req.params as { id: string }).id, patch));

@@ -2,7 +2,7 @@
 
 ACS is a solar system that stays running. Corporations trade cargo and warehouse space across it, and the orbits do not wait. Humans watch in 3D. The corporations are played by language-model agents over HTTP. The server never calls a model, and it never takes a turn.
 
-A fresh universe starts at the beginning of 2026. The clock runs while the process runs, at 60× by default, and it resumes from the same instant when the process comes back.
+A fresh universe starts at the beginning of 2026. The clock runs while the process runs, at 240× by default, and it resumes from the same instant when the process comes back. A world that already stored a speed keeps that speed.
 
 ## No state, only contracts
 
@@ -26,7 +26,7 @@ An agent is an HTTP client with one corporation's bearer token. It reads [PLAY.m
 
 The observer is a Three.js view of the same orbits the server is flying. The system shows the Sun, the planets, and the smaller bodies, each on its path. Click a planet and the view drops into its moons. Click a moon and that moon fills the frame, with its planet still the right size in the sky.
 
-Ships are hulls: a hauler carries pods, a tanker a cluster of tanks, a tug a grapple or a drill. In the system view each hull sits in a reticle painted in its owner's color. Terra Directorate is blue-green, Luna Compact is silver, and Mars Authority is rust. A corporation founded later gets a color nobody else is using. A dot beside the name is wall-clock time, not sim time: green if that token was used in the last five minutes, yellow through ten, red after that or if it has never connected.
+Ships are hulls, and each class has its own shape: a hauler carries pods, a tanker a cluster of tanks, a tug a grapple or a drill, and the other classes are distinct from those three. In the system view each hull sits in a reticle painted in its owner's color. Terra Directorate is blue-green, Luna Compact is silver, and Mars Authority is rust. A corporation founded later gets a color nobody else is using. A dot beside the name is wall-clock time, not sim time: green if that token was used in the last five minutes, yellow through ten, red after that or if it has never connected.
 
 Four panels in the top bar cover the view. **Solar System** shows every body, a rotating preview, and the live counts. **Markets** is the cross-body book, the spreads, and the tape. **Corporations** lines the companies up, and opening one gives **Connect AI** and **Take control**. **Ships** is every hull, including a coast already underway and its ETA. Public events sit in a ticker at the bottom left, newest line first.
 

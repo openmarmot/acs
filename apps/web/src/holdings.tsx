@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { BODIES, simTimeToIso } from "@acs/astro";
 import type { AssetRef } from "./asset";
+import { classLabel } from "./fleet";
 import { bodyLabel, formatGoods, formatTons, formatWhen } from "./format";
 import {
   CANCEL_CONSTRUCT_NOTE,
@@ -345,26 +346,56 @@ function UnlistAssetTicket(props: Auth & { assetType: "facility" | "warehouse" |
   );
 }
 
+function priceKeys(prices: ShipPrices): string[] {
+  return Object.keys(prices);
+}
+
+function shipSpecItems(recipe: RecipeView): Array<{ label: string; value: string }> {
+  const items: Array<{ label: string; value: string }> = [];
+  if (recipe.role) items.push({ label: "Role", value: recipe.role });
+  if (recipe.dryMassTons != null) items.push({ label: "Dry", value: `${formatAmount(recipe.dryMassTons)} t` });
+  if (recipe.tankCapacity != null) items.push({ label: "Tank", value: `${formatAmount(recipe.tankCapacity)} t` });
+  if (recipe.cargoCapacity != null) items.push({ label: "Hold", value: `${formatAmount(recipe.cargoCapacity)} t` });
+  if (recipe.ispS != null) items.push({ label: "Isp", value: `${formatAmount(recipe.ispS)} s` });
+  if (recipe.crew != null) items.push({ label: "Crew", value: formatAmount(recipe.crew) });
+  items.push({ label: "Build", value: `${formatAmount(recipe.days)} d` });
+  items.push({ label: "Fixed cost", value: `${formatCredits(recipe.credits)} cr` });
+  return items;
+}
+
 function ShipyardPricesTicket(props: Auth & { yard: YardOnBody; onDone: (note: string) => void; onDismiss: () => void }) {
   const uid = useId();
-  const [hauler, setHauler] = useState(props.yard.prices.hauler == null ? "" : String(props.yard.prices.hauler));
-  const [tanker, setTanker] = useState(props.yard.prices.tanker == null ? "" : String(props.yard.prices.tanker));
-  const [tug, setTug] = useState(props.yard.prices.tug == null ? "" : String(props.yard.prices.tug));
+  const classes = priceKeys(props.yard.prices);
+  const [draft, setDraft] = useState<Record<string, string>>(() =>
+    Object.fromEntries(classes.map((key) => [key, props.yard.prices[key] == null ? "" : String(props.yard.prices[key])])),
+  );
+  const [specs, setSpecs] = useState<Map<string, RecipeView>>(new Map());
   const { pending, error, setError, run } = useAuth(props);
-  const fields = [
-    ["hauler", hauler, setHauler],
-    ["tanker", tanker, setTanker],
-    ["tug", tug, setTug],
-  ] as const;
+  useEffect(() => {
+    let cancel = false;
+    void loadRecipes()
+      .then((recipes) => {
+        if (cancel) return;
+        const next = new Map<string, RecipeView>();
+        for (const recipe of recipes) {
+          if (recipe.requiresShipyard) next.set(recipe.id, recipe);
+        }
+        setSpecs(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancel = true;
+    };
+  }, []);
   return (
     <form
       className="ticket"
       data-ticket="shipyard-prices"
       onSubmit={(event) => {
         event.preventDefault();
-        const next: ShipPrices = { hauler: null, tanker: null, tug: null };
-        for (const [key, raw] of fields) {
-          const parsed = parsePostedPrice(raw, key);
+        const next: ShipPrices = {};
+        for (const key of classes) {
+          const parsed = parsePostedPrice(draft[key] ?? "", classLabel(key));
           if (!parsed.ok) {
             setError(parsed.error);
             return;
@@ -373,8 +404,8 @@ function ShipyardPricesTicket(props: Auth & { yard: YardOnBody; onDone: (note: s
         }
         void run(async (token) => {
           const result = await setShipyardPrices(token, props.yard.id, next);
-          const text = (["hauler", "tanker", "tug"] as const)
-            .map((key) => (result.prices[key] == null ? `${key} closed` : `${key} ${formatCredits(result.prices[key] ?? 0)} cr`))
+          const text = priceKeys(result.prices)
+            .map((key) => (result.prices[key] == null ? `${classLabel(key)} closed` : `${classLabel(key)} ${formatCredits(result.prices[key] ?? 0)} cr`))
             .join(", ");
           props.onDone(`${props.yard.name}: ${text}.`);
         });
@@ -382,12 +413,29 @@ function ShipyardPricesTicket(props: Auth & { yard: YardOnBody; onDone: (note: s
     >
       <h3>Customer prices</h3>
       <p className="muted">A number opens that class at that price. Leave a class blank to close it. Your own builds still pay the fixed cost.</p>
-      {fields.map(([key, value, setValue]) => (
-        <label key={key} htmlFor={`${uid}-${key}`}>
-          {key}
-          <input id={`${uid}-${key}`} value={value} inputMode="decimal" autoComplete="off" disabled={pending} onChange={(event) => setValue(event.target.value)} />
-        </label>
-      ))}
+      <div className="price-grid">
+        {classes.map((key) => {
+          const spec = specs.get(key);
+          const hint = spec
+            ? `${spec.role ?? classLabel(key)} · ${formatAmount(spec.dryMassTons ?? 0)} t dry · ${formatAmount(spec.tankCapacity ?? 0)} t tank · ${formatAmount(spec.cargoCapacity ?? 0)} t hold · ${formatAmount(spec.ispS ?? 0)} s · ${formatAmount(spec.days)} d · fixed ${formatCredits(spec.credits)} cr`
+            : classLabel(key);
+          return (
+            <label key={key} htmlFor={`${uid}-${key}`}>
+              {classLabel(key)}
+              <span className="price-hint">{hint}</span>
+              <input
+                id={`${uid}-${key}`}
+                aria-label={`${classLabel(key)} price`}
+                value={draft[key] ?? ""}
+                inputMode="decimal"
+                autoComplete="off"
+                disabled={pending}
+                onChange={(event) => setDraft((current) => ({ ...current, [key]: event.target.value }))}
+              />
+            </label>
+          );
+        })}
+      </div>
       <TicketError error={error} />
       <div className="ticket-actions">
         <button type="button" className="textbtn" onClick={props.onDismiss} disabled={pending}>
@@ -548,7 +596,7 @@ export function ConstructForm(props: Auth & { corpId: string | null; sites: read
             <select id={`${uid}-recipe`} value={recipeId} disabled={pending} onChange={(event) => setRecipeId(event.target.value)}>
               {recipes.map((row) => (
                 <option key={row.id} value={row.id}>
-                  {row.id.replaceAll("_", " ")} · {row.kind}
+                  {classLabel(row.id)} · {row.kind.replaceAll("_", " ")} · {formatAmount(row.days)} d · {formatCredits(row.credits)} cr
                 </option>
               ))}
             </select>
@@ -585,6 +633,16 @@ export function ConstructForm(props: Auth & { corpId: string | null; sites: read
             <input id={`${uid}-name`} value={name} autoComplete="off" disabled={pending} onChange={(event) => setName(event.target.value)} />
           </label>
         </>
+      )}
+      {recipe?.requiresShipyard && recipe.dryMassTons != null && (
+        <dl className="ship-spec">
+          {shipSpecItems(recipe).map((item) => (
+            <div key={item.label}>
+              <dt>{item.label}</dt>
+              <dd>{item.value}</dd>
+            </div>
+          ))}
+        </dl>
       )}
       {recipe && (
         <>
@@ -1108,11 +1166,17 @@ function ScrapTicket(props: Auth & { facilityId: string; name: string; onDone: (
   );
 }
 
-function yardPricesFact(yard: YardFact): string {
-  const prices = (["hauler", "tanker", "tug"] as const)
-    .map((key) => (yard.prices[key] == null ? `${key} closed` : `${key} ${formatCredits(yard.prices[key] ?? 0)} cr`))
-    .join(", ");
-  return `${yard.busy ? "busy" : "free"} · ${prices}`;
+function YardPriceList(props: { yard: YardFact }) {
+  return (
+    <ul className="yard-prices" data-yard-prices={props.yard.id}>
+      <li>{props.yard.busy ? "busy" : "free"}</li>
+      {priceKeys(props.yard.prices).map((key) => (
+        <li key={key} data-class={key}>
+          {classLabel(key)} {props.yard.prices[key] == null ? "closed" : `${formatCredits(props.yard.prices[key] ?? 0)} cr`}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyView[]; yards: readonly YardOnBody[]; onChanged: () => void }) {
@@ -1146,8 +1210,8 @@ export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyV
               · {site.id} · {bodyLabel(site.bodyId)} · {site.empty ? "empty" : (site.facilityKind ?? "plant").replaceAll("_", " ")}
               {site.mineRight ? ` · mine right ${site.mineRight}` : ""} · {formatCredits(site.dailyFee)} cr/day
               {site.askPrice != null ? ` · listed ${formatCredits(site.askPrice)} cr` : ""}
-              {yard ? ` · ${yardPricesFact(yard)}` : ""}
             </span>
+            {yard && <YardPriceList yard={yard} />}
             <div className="order-actions">
               {yard && (
                 <button type="button" className="textbtn" data-action="open-shipyard-prices" data-facility-id={yard.id} onClick={() => setOpen(open === `prices:${site.id}` ? null : `prices:${site.id}`)}>
@@ -1417,10 +1481,10 @@ export function BodyHoldings(props: {
                 {" "}
                 · {row.kind.replaceAll("_", " ")} · {row.ownerName}
                 {row.askPrice != null ? ` · listed ${formatCredits(row.askPrice)} cr` : ""}
-                {yard ? ` · ${yardPricesFact(yard)}` : ""}
                 {row.active ? "" : " · idle"}
               </span>
             </button>
+            {yard && <YardPriceList yard={yard} />}
             {own && (
               <div className="inline-actions">
                 {yard && (

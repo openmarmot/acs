@@ -77,4 +77,27 @@ test("preview cache identity follows the hull variant and the owner color", () =
   assert.match(terra.variant, /^freighter\|/);
   assert.match(previewAppearance("ship_t", "tanker", "#d5e2ee").variant, /^tanker\|/);
   assert.match(previewAppearance("ship_u", "tug", "#a84b2c").variant, /^utility\|/);
+
+  const prefixes: Record<string, string> = {
+    skiff: "skiff",
+    barge: "barge",
+    hopper: "hopper",
+    tug: "utility",
+    hauler: "freighter",
+    tanker: "tanker",
+    clipper: "clipper",
+    scout: "scout",
+    bulk_freighter: "bulk_freighter",
+    supertanker: "supertanker",
+    ion_freighter: "ion_freighter",
+    superfreighter: "superfreighter",
+    deep_liner: "deep_liner",
+  };
+  const variants = new Set<string>();
+  for (const [shipClass, prefix] of Object.entries(prefixes)) {
+    const appearance = previewAppearance(`preview_${shipClass}`, shipClass, "#2a9aaa");
+    assert.match(appearance.variant, new RegExp(`^${prefix}\\|`));
+    variants.add(appearance.variant);
+  }
+  assert.equal(variants.size, Object.keys(prefixes).length);
 });

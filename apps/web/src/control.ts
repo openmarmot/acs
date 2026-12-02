@@ -1833,13 +1833,16 @@ export interface RecipeView {
   materials: RecipeMaterial[];
   requiresDeposit: string | null;
   requiresShipyard: boolean;
+  role?: string | null;
+  dryMassTons?: number | null;
+  tankCapacity?: number | null;
+  cargoCapacity?: number | null;
+  ispS?: number | null;
+  crew?: number | null;
 }
 
-export interface ShipPrices {
-  hauler: number | null;
-  tanker: number | null;
-  tug: number | null;
-}
+/** Posted price per ship class. A missing key, or null, means that class is closed. */
+export type ShipPrices = Record<string, number | null>;
 
 export interface YardFact {
   id: string;
@@ -2069,6 +2072,12 @@ export function parseRecipes(value: unknown): RecipeView[] {
       materials,
       requiresDeposit: asString(row.requiresDeposit),
       requiresShipyard: row.requiresShipyard === true,
+      role: asString(row.role),
+      dryMassTons: asNumber(row.dryMassTons),
+      tankCapacity: asNumber(row.tankCapacity),
+      cargoCapacity: asNumber(row.cargoCapacity),
+      ispS: asNumber(row.ispS),
+      crew: asNumber(row.crew),
     });
   }
   return recipes;
@@ -2103,8 +2112,8 @@ export function materialLines(recipe: RecipeView, site: SiteView | null, place: 
 }
 
 export function priceForClass(prices: ShipPrices, recipeId: string): number | null {
-  if (recipeId === "hauler" || recipeId === "tanker" || recipeId === "tug") return prices[recipeId];
-  return null;
+  const value = prices[recipeId];
+  return typeof value === "number" ? value : null;
 }
 
 /** What the builder pays. Null means that class is closed at someone else's yard. */
@@ -2117,8 +2126,8 @@ export function shipBuildCharge(recipe: RecipeView, yard: YardFact, corpId: stri
 export function yardOptionLabel(yard: YardFact, recipeId: string): string {
   const state = !yard.active ? "inactive" : yard.busy ? "busy" : "free";
   const price = priceForClass(yard.prices, recipeId);
-  const posted = price == null ? `${recipeId} closed` : `${recipeId} ${formatCredits(price)} cr`;
-  return `${yard.name} · ${yard.ownerName} · ${state} · ${posted}`;
+  const posted = price == null ? "closed" : `${formatCredits(price)} cr`;
+  return `${yard.name} · ${state} · ${posted}`;
 }
 
 export function shipCostLine(recipe: RecipeView, yard: YardFact | null, corpId: string | null): string {
@@ -2160,7 +2169,7 @@ export function constructionGate(input: { recipe: RecipeView; place: string; dep
     const active = input.shipyards.filter((yard) => yard.active);
     if (active.length === 0) return `Ships are built at a shipyard. ${input.place} has none in the snapshot. Kourou Yard is at Earth and Mariner Yard is at Mars. The Moon has no seeded yard.`;
     const lines = active.map((yard) => {
-      const prices = (["hauler", "tanker", "tug"] as const)
+      const prices = Object.keys(yard.prices)
         .map((cls) => (yard.prices[cls] == null ? `${cls} closed` : `${cls} ${formatCredits(yard.prices[cls] ?? 0)} cr`))
         .join(", ");
       return `${yard.name} (${yard.ownerName}, ${yard.busy ? "busy" : "free"}): ${prices}`;
@@ -2252,13 +2261,22 @@ export function parsePostedPrice(raw: string, label: string): { ok: true; value:
 
 export function parseShipPrices(value: unknown): ShipPrices | null {
   const row = asRecord(value);
-  if (!row || !("hauler" in row) || !("tanker" in row) || !("tug" in row)) return null;
-  const read = (key: "hauler" | "tanker" | "tug"): number | null => {
-    if (row[key] == null) return null;
-    const amount = asNumber(row[key]);
-    return amount == null || amount < 0 ? null : amount;
-  };
-  return { hauler: read("hauler"), tanker: read("tanker"), tug: read("tug") };
+  if (!row) return null;
+  const prices: ShipPrices = {};
+  let saw = false;
+  for (const [key, raw] of Object.entries(row)) {
+    if (!/^[a-z][a-z0-9_]*$/.test(key)) continue;
+    if (raw == null) {
+      prices[key] = null;
+      saw = true;
+      continue;
+    }
+    const amount = asNumber(raw);
+    if (amount == null || amount < 0) continue;
+    prices[key] = amount;
+    saw = true;
+  }
+  return saw ? prices : null;
 }
 
 export function parseNonNegative(raw: string, label: string): { ok: true; value: number } | { ok: false; error: string } {

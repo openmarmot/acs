@@ -470,7 +470,55 @@ th { color: var(--dim); font-weight: 500; }
   color: var(--amber-2);
   font-weight: 650;
 }
-.ticket label { display: block; margin-top: 8px; font-size: 12px; color: var(--dim); }
+.ticket label { display: block; margin-top: 8px; font-size: 12px; color: var(--dim); min-width: 0; }
+.price-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px 10px;
+  margin-top: 8px;
+}
+.price-grid label { margin-top: 0; }
+.price-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.ship-spec {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 6px 10px;
+  margin: 8px 0;
+}
+.ship-spec div { min-width: 0; }
+.ship-spec dt {
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.ship-spec dd {
+  margin: 1px 0 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.yard-prices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+  max-width: 100%;
+}
+.yard-prices li {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
 .ticket input,
 .ticket select,
 .ticket textarea {
@@ -740,6 +788,15 @@ th { color: var(--dim); font-weight: 500; }
   z-index: 1;
 }
 .fleet-table td { vertical-align: top; }
+.fleet-table td.class-cell { min-width: 8.5rem; max-width: 16rem; white-space: normal; }
+.class-role {
+  display: block;
+  margin-top: 2px;
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 .fleet-table tbody tr { cursor: pointer; }
 .fleet-table tbody tr:hover td { background: rgba(126, 224, 255, 0.06); }
 .fleet-table .shipbtn { border: 0; padding: 0; margin: 0; width: auto; }

@@ -4,8 +4,8 @@ import { displayColor, hashString, hullParams, variantKey } from "./shipShape.ts
  * Pure framing, turntable, and cache identity for the Ships panel thumbnails.
  * The shared renderer in shipPreview.ts is the only WebGL user of these.
  *
- * A framed hull is centered and about one unit long on X. Measured across
- * hauler, tanker, and tug variants, the bounding sphere stays under 0.62.
+ * A framed hull is centered and about one unit long on X. The bounding
+ * sphere of every class, including the engine glow, stays inside 0.66.
  */
 
 /** Covers the largest measured hull sphere, plus the engine glow. */
