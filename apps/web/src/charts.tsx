@@ -176,7 +176,7 @@ export function LineChart(props: {
           <div className="chart-tip" style={{ left: `${Math.min(82, Math.max(8, ((LINE_PAD.left + xOf(hoverPoint.x)) / width) * 100))}%` }}>
             <div>{xFormat(hoverPoint.x)}</div>
             {props.series.map((series, index) => {
-              const point = series.points[hover] ?? nearestPoint(series.points, hoverPoint.x);
+              const point = nearestPoint(series.points, hoverPoint.x);
               if (!point) return null;
               return (
                 <div key={series.id}>

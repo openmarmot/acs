@@ -1,11 +1,11 @@
-import { simTimeToIso } from "@acs/astro";
 import { useEffect, useMemo, useState } from "react";
 import { activityBand, activityPhrase } from "./activity";
-import { BarChart, ChartFrame, DepthChart, LineChart, Sparkline } from "./charts";
-import { COMMODITIES, commodityLabel, formatCredits } from "./control";
+import { Sparkline } from "./charts";
+import { formatCredits } from "./control";
 import { FullPanel } from "./FullPanel";
 import { displayColor } from "./shipShape";
 
+export { MarketsOverview } from "./marketsPanel";
 export { SystemOverview } from "./solarSystemPanel";
 
 interface LeaderRow {
@@ -24,43 +24,6 @@ interface CorpHistoryPoint {
   corpId: string;
   credits: number;
   netWorth: number;
-}
-
-interface MarketCommodity {
-  commodity: string;
-  referencePrice: number;
-  midPrice: number | null;
-  exchangeStock: number;
-  bestBid: number | null;
-  bestAsk: number | null;
-  spread: number | null;
-  bidDepth: number;
-  askDepth: number;
-}
-
-interface MarketSummary {
-  bodyId: string;
-  name: string;
-  localExchange: { name: string; active: boolean; purse: number };
-  commodities: MarketCommodity[];
-}
-
-interface MarketsPayload {
-  simTime: number;
-  fee: number;
-  markets: MarketSummary[];
-}
-
-interface HistoryPoint {
-  simTime: number;
-  iso?: string;
-  midPrice: number;
-  exchangeStock: number;
-}
-
-interface BookLevel {
-  price: number;
-  qty: number;
 }
 
 function usePoll<T>(url: string | null, parse: (body: unknown) => T | null, deps: readonly unknown[]): { data: T | null; error: string | null } {
@@ -165,135 +128,3 @@ export function CorporationsOverview(props: { rows: LeaderRow[]; now: number; es
     </FullPanel>
   );
 }
-
-function isMarkets(body: unknown): MarketsPayload | null {
-  const record = body as MarketsPayload | null;
-  if (!record || !Array.isArray(record.markets) || typeof record.fee !== "number") return null;
-  return record;
-}
-
-function isHistory(body: unknown): HistoryPoint[] | null {
-  const points = (body as { points?: HistoryPoint[] } | null)?.points;
-  return Array.isArray(points) ? points : null;
-}
-
-export function MarketsOverview(props: { esc: boolean; onClose: () => void }) {
-  const [commodity, setCommodity] = useState("water_ice");
-  const [bodyId, setBodyId] = useState("earth");
-  const overview = usePoll("/api/markets", isMarkets, []);
-  const history = usePoll(
-    `/api/history/markets?bodyId=${encodeURIComponent(bodyId)}&commodity=${encodeURIComponent(commodity)}&limit=400`,
-    isHistory,
-    [bodyId, commodity],
-  );
-  const book = usePoll(
-    `/api/markets/${encodeURIComponent(bodyId)}`,
-    (body) => {
-      const record = body as { commodities?: Record<string, { bids?: BookLevel[]; asks?: BookLevel[] }> } | null;
-      const row = record?.commodities?.[commodity];
-      if (!row) return null;
-      return { bids: Array.isArray(row.bids) ? row.bids : [], asks: Array.isArray(row.asks) ? row.asks : [] };
-    },
-    [bodyId, commodity],
-  );
-  const markets = overview.data?.markets ?? [];
-  const selected = markets.find((market) => market.bodyId === bodyId) ?? markets[0];
-  const quote = (market: MarketSummary) => market.commodities.find((row) => row.commodity === commodity);
-  return (
-    <FullPanel
-      title="Markets"
-      kicker="Local exchanges"
-      lede={
-        overview.data
-          ? `${markets.length} exchanges. Fee ${(overview.data.fee * 100).toFixed(0)}% on the buyer, destroyed. Mid, stock, and the best bid and ask.`
-          : "Loading exchanges."
-      }
-      esc={props.esc}
-      onClose={props.onClose}
-    >
-      {overview.error && <p className="warn">{overview.error}</p>}
-      <div className="toolbar">
-        <label>
-          Commodity{" "}
-          <select aria-label="Commodity" value={commodity} onChange={(event) => setCommodity(event.target.value)}>
-            {COMMODITIES.map((id) => (
-              <option key={id} value={id}>
-                {commodityLabel(id)}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <table className="summary-table">
-        <thead>
-          <tr>
-            <th>Body</th>
-            <th>Purse</th>
-            <th>Mid</th>
-            <th>Bid</th>
-            <th>Ask</th>
-            <th>Spread</th>
-            <th>Depth</th>
-          </tr>
-        </thead>
-        <tbody>
-          {markets.map((market) => {
-            const row = quote(market);
-            const on = (selected?.bodyId ?? bodyId) === market.bodyId;
-            return (
-              <tr key={market.bodyId} className={on ? "on" : ""}>
-                <td>
-                  <button type="button" className="rowbtn namebtn" onClick={() => setBodyId(market.bodyId)}>
-                    {market.name}
-                    {!market.localExchange.active && <span className="muted"> closed</span>}
-                  </button>
-                </td>
-                <td className="num">{formatCredits(market.localExchange.purse)}</td>
-                <td className="num">{row?.midPrice == null ? "—" : formatCredits(row.midPrice)}</td>
-                <td className="num">{row?.bestBid == null ? "—" : formatCredits(row.bestBid)}</td>
-                <td className="num">{row?.bestAsk == null ? "—" : formatCredits(row.bestAsk)}</td>
-                <td className="num">{row?.spread == null ? "—" : formatCredits(row.spread)}</td>
-                <td className="num">
-                  {row ? `${formatCredits(row.bidDepth)} / ${formatCredits(row.askDepth)}` : "—"}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {selected && (
-        <div className="summary-grid">
-          <ChartFrame title={`${selected.name} ${commodityLabel(commodity)} mid`} note="One sample each sim day.">
-            <LineChart
-              ariaLabel={`${selected.name} ${commodity} mid price`}
-              series={[
-                {
-                  id: "mid",
-                  label: "Mid",
-                  fill: true,
-                  points: (history.data ?? []).map((point) => ({ x: point.simTime, y: point.midPrice })),
-                },
-              ]}
-              xFormat={(value) => simTimeToIso(value).slice(0, 10)}
-            />
-          </ChartFrame>
-          <ChartFrame title={`${selected.name} mids`} note="Credits per tonne, against the reference scale.">
-            <BarChart
-              orientation="horizontal"
-              ariaLabel={`${selected.name} commodity mids`}
-              bars={selected.commodities.map((row) => ({
-                id: row.commodity,
-                label: commodityLabel(row.commodity),
-                value: row.midPrice ?? row.referencePrice,
-              }))}
-            />
-          </ChartFrame>
-          <ChartFrame title={`${selected.name} ${commodityLabel(commodity)} depth`} note="Cumulative tonnes on the open book.">
-            <DepthChart bids={book.data?.bids ?? []} asks={book.data?.asks ?? []} ariaLabel={`${selected.name} ${commodity} depth`} />
-          </ChartFrame>
-        </div>
-      )}
-    </FullPanel>
-  );
-}
-
