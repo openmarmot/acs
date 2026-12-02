@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { getBody } from "@acs/astro";
-import { activityBand, activityPhrase } from "./activity";
 import { AssetPanel, type AssetRef } from "./asset";
 import { CommandCenter } from "./command";
 import { CreateCorpForm } from "./createCorp";
@@ -23,9 +22,9 @@ import {
 } from "./control";
 import { BodyHoldings, type YardOnBody } from "./holdings";
 import { BodyMarket, type MarketView } from "./orders";
+import { EventTicker } from "./eventTicker";
 import { CorporationsOverview, MarketsOverview, SystemOverview } from "./overview";
-import { closedPanels, openPanel, toggleCorp, toggleTopPanel, type PanelFlags } from "./panels";
-import { CorpPanel, type CorpDetail, type CorpEvent, type CorpShip } from "./corporation";
+import { closedPanels, openCorpDossier, openPanel, showCorpList, toggleTopPanel, type PanelFlags } from "./panels";
 import { PromptModal } from "./PromptModal";
 import { connectPrompt, createCorpPrompt } from "./prompts";
 import { mountScene, type Focus, type ShipView } from "./scene";
@@ -127,10 +126,6 @@ export function App() {
   const [shipsError, setShipsError] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const showShipRef = useRef<(id: string) => void>(() => {});
-  const [corpDetail, setCorpDetail] = useState<CorpDetail | null>(null);
-  const [corpEvents, setCorpEvents] = useState<CorpEvent[]>([]);
-  const [corpLoading, setCorpLoading] = useState(false);
-  const [corpError, setCorpError] = useState<string | null>(null);
   const [asset, setAsset] = useState<AssetRef | null>(null);
   const connectSeq = useRef(0);
   const controlToken = useRef<string | null>(null);
@@ -392,46 +387,6 @@ export function App() {
     };
   }, [panels.ships, shipSig]);
 
-  useEffect(() => {
-    const corpId = panels.corpId;
-    if (!corpId) return;
-    let cancel = false;
-    const load = async () => {
-      try {
-        const [detailRes, eventsRes] = await Promise.all([
-          fetch(`/api/corporations/${encodeURIComponent(corpId)}`),
-          fetch(`/api/corporations/${encodeURIComponent(corpId)}/events?limit=40`),
-        ]);
-        const detailBody = (await detailRes.json().catch(() => null)) as (CorpDetail & { message?: string }) | null;
-        const eventsBody = (await eventsRes.json().catch(() => null)) as { events?: CorpEvent[]; message?: string } | null;
-        if (cancel) return;
-        if (!detailRes.ok || !detailBody || !Array.isArray(detailBody.locations)) {
-          setCorpError(detailBody?.message ?? "Could not load this corporation.");
-          setCorpDetail(null);
-          setCorpLoading(false);
-          return;
-        }
-        setCorpDetail(detailBody);
-        setCorpEvents(eventsRes.ok && eventsBody && Array.isArray(eventsBody.events) ? eventsBody.events : []);
-        setCorpError(null);
-        setCorpLoading(false);
-      } catch (err) {
-        if (cancel) return;
-        setCorpError(err instanceof Error ? err.message : "Could not load this corporation.");
-        setCorpLoading(false);
-      }
-    };
-    setCorpLoading(true);
-    setCorpDetail(null);
-    setCorpEvents([]);
-    void load();
-    const timer = setInterval(() => void load(), 3000);
-    return () => {
-      cancel = true;
-      clearInterval(timer);
-    };
-  }, [panels.corpId]);
-
   const forgetControl = (notice: string | null) => {
     controlEpoch.current += 1;
     controlToken.current = null;
@@ -566,7 +521,7 @@ export function App() {
     return clock.simTime + ((performance.now() - clock.at) / 1000) * clock.speed;
   };
 
-  const showShip = (ship: { id: string; state: string; bodyId: string }) => {
+  const lookAtShip = (ship: { id: string; state: string; bodyId: string }) => {
     const drawn = live.current.ships.find((row) => row.id === ship.id);
     const placement = placeShip(
       {
@@ -581,9 +536,16 @@ export function App() {
     live.current.frameRequest += 1;
     live.current.callout = null;
     setHighlightId(ship.id);
-    present(openPanel("ship", ship.id));
     setFocus(placement.focus);
     setSelected(placement.selectedId);
+  };
+  const showShip = (ship: { id: string; state: string; bodyId: string }) => {
+    lookAtShip(ship);
+    present(openPanel("ship", ship.id));
+  };
+  const frameShip = (ship: { id: string; state: string; bodyId: string }) => {
+    present(closedPanels());
+    lookAtShip(ship);
   };
   showShipRef.current = (id) => {
     const drawn = live.current.ships.find((row) => row.id === id);
@@ -632,7 +594,6 @@ export function App() {
   const corpColors = Object.fromEntries((snapshot?.leaderboard ?? []).map((row) => [row.id, row.color]));
 
   const planetId = focus.level === "planet" ? focus.id : focus.level === "moon" ? parentOf(focus.id) : null;
-  const corp = snapshot?.leaderboard.find((row) => row.id === panels.corpId) ?? null;
   const bodyFacilities = snapshot?.facilities.filter((row) => row.bodyId === selected) ?? [];
   const bodyShips = snapshot?.ships.filter((row) => row.state === "orbiting" && row.bodyId === selected) ?? [];
   const bodyWarehouses = snapshot?.warehouses.filter((row) => row.bodyId === selected) ?? [];
@@ -746,43 +707,7 @@ export function App() {
             </>
           )}
         </nav>
-        <aside className="dock left">
-          <h2>Corporations</h2>
-          <p className="muted">Green is the last 5 minutes, yellow the last 10, red if quiet.</p>
-          <button type="button" className="action" onClick={() => setModal({ kind: "create" })}>
-            Create corporation
-          </button>
-          {(snapshot?.leaderboard ?? []).map((row) => {
-            const phrase = activityPhrase(row.lastActiveMs, now);
-            const band = activityBand(row.lastActiveMs, now);
-            return (
-              <button
-                key={row.id}
-                type="button"
-                className={["rowbtn", row.id === panels.corpId ? "on" : "", control?.id === row.id ? "you" : ""].filter(Boolean).join(" ")}
-                data-corp-id={row.id}
-                onClick={() => present(toggleCorp(panels, row.id))}
-              >
-                <span className="corpname">
-                  <span className="swatch" data-corp-color={row.color ?? ""} style={{ background: displayColor(row.color) }} />
-                  <span className={`dot ${band}`} data-activity={band} title={phrase} role="img" aria-label={phrase} />
-                  <span>{row.name}</span>
-                  {control?.id === row.id && <span className="you-tag">you</span>}
-                </span>
-                <span className="num">{Math.round(row.credits).toLocaleString()}</span>
-              </button>
-            );
-          })}
-          <h2>Events</h2>
-          <ul className="feed">
-            {(snapshot?.events ?? []).slice(-12).reverse().map((event) => (
-              <li key={event.id}>
-                <time>{event.type.replaceAll("_", " ")}</time>
-                {event.message}
-              </li>
-            ))}
-          </ul>
-        </aside>
+        <EventTicker events={snapshot?.events ?? []} />
         <aside className="dock right">
           <h2>{getBody(selected).name}</h2>
           <p className="muted">
@@ -846,7 +771,7 @@ export function App() {
             sites={ownedBriefing?.sites ?? []}
             getToken={() => controlToken.current}
             onClose={() => present(closedPanels())}
-            onOpenOwner={(ownerId) => present(openPanel("corp", ownerId))}
+            onOpenOwner={(ownerId) => present(openCorpDossier(ownerId))}
             onRejected={() => forgetControl(TOKEN_REJECTED)}
             onChanged={afterTrade}
           />
@@ -861,40 +786,6 @@ export function App() {
           highlightId={highlightId}
           onClose={() => present(closedPanels())}
           onSelect={showShip}
-        />
-      )}
-      {corp && panels.corpId && (
-        <CorpPanel
-          corp={corp}
-          detail={corpDetail}
-          events={corpEvents}
-          loading={corpLoading}
-          error={corpError}
-          now={now}
-          controlling={control?.id === corp.id}
-          otherControlName={control && control.id !== corp.id ? control.name : null}
-          controlError={controlError?.corpId === corp.id ? controlError.message : null}
-          onClose={() => present(closedPanels())}
-          onConnect={() => void openConnect(corp.id, corp.name)}
-          onTakeControl={() => void takeControl(corp.id, corp.color)}
-          onOpenCommand={() => present(openPanel("command"))}
-          onRelease={() => forgetControl(null)}
-          onSelectShip={(ship: CorpShip) => showShip(ship)}
-          onSelectAsset={showAsset}
-          deal={
-            control && control.id !== corp.id
-              ? {
-                  selfId: control.id,
-                  names: Object.fromEntries((snapshot?.leaderboard ?? []).map((row) => [row.id, row.name])),
-                  simTime: snapshot?.clock.simTime ?? null,
-                  focusBodyId: selected,
-                  sites: ownedBriefing?.sites ?? [],
-                  getToken: () => controlToken.current,
-                  onChanged: afterTrade,
-                  onRejected: () => forgetControl(TOKEN_REJECTED),
-                }
-              : null
-          }
         />
       )}
       {panels.command && control && (
@@ -925,11 +816,45 @@ export function App() {
       )}
       {panels.corporations && (
         <CorporationsOverview
-          rows={snapshot?.leaderboard ?? []}
+          corps={snapshot?.leaderboard ?? []}
+          facilities={snapshot?.facilities ?? []}
+          warehouses={snapshot?.warehouses ?? []}
+          ships={snapshot?.ships ?? []}
           now={now}
           esc={modal == null}
+          controlId={control?.id ?? null}
+          dossierId={panels.corpId}
+          otherControlName={control?.name ?? null}
+          controlError={controlError && controlError.corpId === panels.corpId ? controlError.message : null}
           onClose={() => present(closedPanels())}
-          onOpen={(id) => present(openPanel("corp", id))}
+          onOpen={(id) => present(openCorpDossier(id))}
+          onBack={() => present(showCorpList())}
+          onCreate={() => setModal({ kind: "create" })}
+          onConnect={(id, name) => void openConnect(id, name)}
+          onTakeControl={(id, color) => void takeControl(id, color)}
+          onOpenCommand={() => present(openPanel("command"))}
+          onRelease={() => forgetControl(null)}
+          onSelectShip={showShip}
+          onFrameShip={frameShip}
+          onSelectAsset={showAsset}
+          onFocusBody={(id) => {
+            focusBody(id);
+            present(closedPanels());
+          }}
+          deal={
+            control
+              ? {
+                  selfId: control.id,
+                  names: Object.fromEntries((snapshot?.leaderboard ?? []).map((row) => [row.id, row.name])),
+                  simTime: snapshot?.clock.simTime ?? null,
+                  focusBodyId: selected,
+                  sites: ownedBriefing?.sites ?? [],
+                  getToken: () => controlToken.current,
+                  onChanged: afterTrade,
+                  onRejected: () => forgetControl(TOKEN_REJECTED),
+                }
+              : null
+          }
         />
       )}
       {panels.markets && (

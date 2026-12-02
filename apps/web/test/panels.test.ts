@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activePanel, closedPanels, openPanel, toggleCorp, toggleTopPanel, type PanelFlags } from "../src/panels.ts";
+import { activePanel, closedPanels, openCorpDossier, openPanel, showCorpList, toggleCorp, toggleTopPanel, type PanelFlags } from "../src/panels.ts";
 
 function flags(partial: Partial<PanelFlags>): PanelFlags {
   return { ...closedPanels(), ...partial };
@@ -44,4 +44,19 @@ test("the same corporation closes, and a different one replaces whatever else is
   assert.equal(second.corpId, "corp_b");
   assert.equal(activePanel(second), "corp");
   assert.equal(activePanel(closedPanels()), null);
+});
+
+test("a corporation dossier opens inside the Corporations panel and the list stays on that panel", () => {
+  const dossier = openCorpDossier("corp_a");
+  assert.equal(dossier.corporations, true);
+  assert.equal(dossier.corpId, "corp_a");
+  assert.equal(dossier.markets, false);
+  assert.equal(dossier.shipId, null);
+  assert.equal(activePanel(dossier), "corporations");
+  assert.deepEqual(showCorpList(), openPanel("corporations"));
+  assert.equal(showCorpList().corpId, null);
+  assert.deepEqual(toggleTopPanel(dossier, "corporations"), closedPanels());
+  const switched = toggleTopPanel(dossier, "markets");
+  assert.equal(activePanel(switched), "markets");
+  assert.equal(switched.corpId, null);
 });
