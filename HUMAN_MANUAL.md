@@ -50,9 +50,11 @@ The right panel is the selected body.
 
 ## Ships
 
-**Ships**, in the top bar, opens every hull. A row shows the name, the id, the owner and that owner's color, the status, and the place. An orbiting ship names the body it is at. A ship waiting to depart, or already in transit, shows origin, destination, departure, and arrival in sim time.
+**Ships**, in the top bar, opens the fleet across the whole view, under the top bar. The other full panels close when it opens, and Escape closes it. The top of the panel counts the hulls, how many are orbiting, how many are in transit, cargo against hold capacity, and how many are listed for sale. Three compact charts break the same fleet down by class, by orbiting versus in transit (a filed departure that has not left is its own bar), and by corporation.
 
-Filter by owner. Sort by owner, name, status, or place. Status order puts in-transit first, then waiting to depart, then orbiting. Choose a row to frame that ship and open its card. The sheet closes when you do.
+Each row is one hull from `GET /api/ships`: name, id, class, owner and that owner's color, status, propellant against tank capacity, cargo against hold capacity and what is in the hold, crew, and an ask badge when it is listed. Crew is taken from that list when the row includes it, and otherwise from the live snapshot. An orbiting ship names the body it is at. A ship waiting to depart shows that body, the route, and the countdown to departure. A ship in transit shows origin, destination, a progress bar, and the ETA. Those times follow the sim clock.
+
+Filter by name, owner, class, status (all, orbiting, or in transit), and whether the hull is for sale. The orbiting filter includes a ship that is still waiting to depart. Sort by name, class, owner, status, propellant, cargo, crew, or ask. Choosing a row closes the panel, frames that ship, and opens its card. Choosing the owner opens that corporation's dossier. The list is polled only while this panel is open, and the poll pauses while the tab is hidden.
 
 ## A ship
 
