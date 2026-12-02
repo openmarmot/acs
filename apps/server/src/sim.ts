@@ -278,6 +278,8 @@ export class Simulation {
   private activityWriteAt = new Map<string, number>();
   /** Fills recorded by the matcher so the order that caused them can quote the fee. */
   private pendingFills: TradeFill[] = [];
+  /** First history check of this process. Later ticks only compare the sim day. */
+  private historySeen = false;
 
   constructor(dbPath: string, nowMs: () => number = Date.now) {
     this.db = openDatabase(dbPath);
@@ -298,6 +300,7 @@ export class Simulation {
     if (!seeded) this.tx(() => this.seed());
     this.backfillTokens();
     this.backfillColors();
+    this.tx(() => this.sampleHistory());
   }
 
   close(): void {
@@ -381,6 +384,7 @@ export class Simulation {
         this.economy(step);
         this.syncStanding();
         this.matchAll();
+        this.sampleHistory();
       });
       left -= step;
     }
@@ -3568,6 +3572,380 @@ export class Simulation {
       corpId: marketMaker ? null : order.corp_id,
       marketMaker,
       ownerName,
+    };
+  }
+
+  private historySampledDay(): number | null {
+    const row = get<{ value: string }>(this.db, "SELECT value FROM meta WHERE key = 'history_sampled_day'");
+    if (!row) return null;
+    const day = Number(row.value);
+    return Number.isFinite(day) ? Math.floor(day) : null;
+  }
+
+  private setHistorySampledDay(day: number): void {
+    const value = String(day);
+    const existing = get<{ key: string }>(this.db, "SELECT key FROM meta WHERE key = 'history_sampled_day'");
+    if (existing) run(this.db, "UPDATE meta SET value = ? WHERE key = 'history_sampled_day'", value);
+    else run(this.db, "INSERT INTO meta (key, value) VALUES ('history_sampled_day', ?)", value);
+  }
+
+  /** A baseline is missing when market history is empty, or corporations exist and have no points yet. */
+  private historyNeedsBaseline(): boolean {
+    const market = get<{ n: number }>(this.db, "SELECT 1 AS n FROM market_history LIMIT 1");
+    if (!market) return true;
+    const corp = get<{ id: string }>(this.db, "SELECT id FROM corporations LIMIT 1");
+    if (!corp) return false;
+    const history = get<{ n: number }>(this.db, "SELECT 1 AS n FROM corp_history LIMIT 1");
+    return !history;
+  }
+
+  private markedPrice(cache: Map<string, number>, bodyId: string, commodity: string): number {
+    const hit = cache.get(`${bodyId}\0${commodity}`);
+    if (hit != null && Number.isFinite(hit)) return hit;
+    return REFERENCE_PRICES[commodity as Commodity] ?? 0;
+  }
+
+  /** One row per exchange commodity and one row per corporation, stamped at the current sim time. */
+  private writeHistorySnapshot(): void {
+    const at = this.simTime;
+    const prices = new Map<string, number>();
+    for (const row of all<{ body_id: string; commodity: string; mid_price: number }>(this.db, "SELECT body_id, commodity, mid_price FROM body_mids")) {
+      if (Number.isFinite(row.mid_price)) prices.set(`${row.body_id}\0${row.commodity}`, row.mid_price);
+    }
+    const purses = new Map<string, number>();
+    for (const row of all<{ body_id: string; credits: number }>(this.db, "SELECT body_id, credits FROM body_purses")) {
+      purses.set(row.body_id, Number(row.credits) || 0);
+    }
+    const stock = new Map<string, number>();
+    for (const row of all<{ body_id: string; commodity: string; tons: number }>(this.db, "SELECT body_id, commodity, tons FROM body_stock")) {
+      stock.set(`${row.body_id}\0${row.commodity}`, Number(row.tons) || 0);
+    }
+    for (const bodyId of exchangeBodyIds()) {
+      const purse = purses.get(bodyId) ?? 0;
+      for (const commodity of COMMODITIES) {
+        const key = `${bodyId}\0${commodity}`;
+        run(
+          this.db,
+          `INSERT OR REPLACE INTO market_history (sim_time, body_id, commodity, mid_price, exchange_stock, purse_credits)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          at,
+          bodyId,
+          commodity,
+          this.markedPrice(prices, bodyId, commodity),
+          stock.get(key) ?? 0,
+          purse,
+        );
+      }
+    }
+    const lots = all<{ owner: string; body_id: string; commodity: string; tons: number }>(
+      this.db,
+      `SELECT c.owner_corp_id AS owner, c.body_id AS body_id, l.commodity AS commodity, SUM(l.tons) AS tons
+       FROM lots l JOIN containers c ON c.id = l.container_id
+       GROUP BY c.owner_corp_id, c.body_id, l.commodity`,
+    );
+    const inventory = new Map<string, number>();
+    for (const row of lots) {
+      const price = this.markedPrice(prices, row.body_id, row.commodity);
+      inventory.set(row.owner, (inventory.get(row.owner) ?? 0) + Number(row.tons) * price);
+    }
+    for (const corp of all<Corp>(this.db, "SELECT * FROM corporations")) {
+      const ships = Number(get<{ n: number }>(this.db, "SELECT COUNT(*) AS n FROM ships WHERE owner_corp_id = ?", corp.id)?.n ?? 0);
+      const facilities = Number(get<{ n: number }>(this.db, "SELECT COUNT(*) AS n FROM facilities WHERE owner_corp_id = ?", corp.id)?.n ?? 0);
+      const warehouses = Number(get<{ n: number }>(this.db, "SELECT COUNT(*) AS n FROM warehouses WHERE owner_corp_id = ?", corp.id)?.n ?? 0);
+      run(
+        this.db,
+        `INSERT OR REPLACE INTO corp_history
+          (sim_time, corp_id, credits, net_worth, population, ships, facilities, warehouses)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        at,
+        corp.id,
+        corp.credits,
+        tons(corp.credits + (inventory.get(corp.id) ?? 0)),
+        this.population(corp.id),
+        ships,
+        facilities,
+        warehouses,
+      );
+    }
+  }
+
+  private pruneHistory(): void {
+    const cutoff = this.simTime - 365 * 86400;
+    run(this.db, "DELETE FROM market_history WHERE sim_time < ?", cutoff);
+    run(this.db, "DELETE FROM corp_history WHERE sim_time < ?", cutoff);
+  }
+
+  /**
+   * One snapshot per sim day, plus a baseline the first time the tables are empty
+   * so a database from before history existed still has a point.
+   */
+  private sampleHistory(): void {
+    const day = Math.floor(this.simTime / 86400);
+    let last = this.historySampledDay();
+    if (!this.historySeen) {
+      if (this.historyNeedsBaseline()) {
+        this.writeHistorySnapshot();
+        this.setHistorySampledDay(day);
+        this.historySeen = true;
+        return;
+      }
+      if (last == null) {
+        const newest = get<{ t: number | null }>(this.db, "SELECT MAX(sim_time) AS t FROM market_history");
+        last = newest?.t == null ? day : Math.floor(Number(newest.t) / 86400);
+        this.setHistorySampledDay(last);
+      }
+      this.historySeen = true;
+    }
+    if (last != null && day <= last) return;
+    this.writeHistorySnapshot();
+    this.setHistorySampledDay(day);
+    this.pruneHistory();
+  }
+
+  marketsOverview(): {
+    simTime: number;
+    fee: number;
+    markets: Array<{
+      bodyId: string;
+      name: string;
+      localExchange: { name: string; active: boolean; purse: number };
+      commodities: Array<{
+        commodity: string;
+        referencePrice: number;
+        midPrice: number | null;
+        exchangeStock: number;
+        bestBid: number | null;
+        bestAsk: number | null;
+        spread: number | null;
+        bidDepth: number;
+        askDepth: number;
+      }>;
+    }>;
+  } {
+    const depthRows = all<{ body_id: string; commodity: string; side: string; tons: number; max_price: number | null; min_price: number | null }>(
+      this.db,
+      `SELECT body_id, commodity, side,
+              SUM(qty_remaining) AS tons,
+              MAX(price) AS max_price,
+              MIN(price) AS min_price
+       FROM orders
+       WHERE status = 'open' AND qty_remaining > 1e-8
+       GROUP BY body_id, commodity, side`,
+    );
+    const depth = new Map<string, { bidTons: number; bid: number | null; askTons: number; ask: number | null }>();
+    for (const row of depthRows) {
+      const key = `${row.body_id}\0${row.commodity}`;
+      const slot = depth.get(key) ?? { bidTons: 0, bid: null, askTons: 0, ask: null };
+      if (row.side === "buy") {
+        slot.bidTons = Number(row.tons) || 0;
+        slot.bid = row.max_price == null ? null : Number(row.max_price);
+      } else if (row.side === "sell") {
+        slot.askTons = Number(row.tons) || 0;
+        slot.ask = row.min_price == null ? null : Number(row.min_price);
+      }
+      depth.set(key, slot);
+    }
+    const mids = new Map<string, number>();
+    for (const row of all<{ body_id: string; commodity: string; mid_price: number }>(this.db, "SELECT body_id, commodity, mid_price FROM body_mids")) {
+      if (Number.isFinite(row.mid_price)) mids.set(`${row.body_id}\0${row.commodity}`, row.mid_price);
+    }
+    const stock = new Map<string, number>();
+    for (const row of all<{ body_id: string; commodity: string; tons: number }>(this.db, "SELECT body_id, commodity, tons FROM body_stock")) {
+      stock.set(`${row.body_id}\0${row.commodity}`, Number(row.tons) || 0);
+    }
+    const purses = new Map<string, number>();
+    for (const row of all<{ body_id: string; credits: number }>(this.db, "SELECT body_id, credits FROM body_purses")) {
+      purses.set(row.body_id, Number(row.credits) || 0);
+    }
+    const markets = exchangeBodyIds().map((bodyId) => {
+      const caps = siteCapsFor(bodyId);
+      return {
+        bodyId,
+        name: tryBody(bodyId)?.name ?? bodyId,
+        localExchange: {
+          name: LOCAL_EXCHANGE_NAME,
+          active: caps.sites > 0,
+          purse: purses.get(bodyId) ?? 0,
+        },
+        commodities: COMMODITIES.map((commodity) => {
+          const key = `${bodyId}\0${commodity}`;
+          const book = depth.get(key);
+          const bestBid = book && book.bidTons > 1e-8 && book.bid != null ? book.bid : null;
+          const bestAsk = book && book.askTons > 1e-8 && book.ask != null ? book.ask : null;
+          const midHit = mids.get(key);
+          return {
+            commodity,
+            referencePrice: REFERENCE_PRICES[commodity],
+            midPrice: caps.sites > 0 ? (midHit ?? REFERENCE_PRICES[commodity]) : null,
+            exchangeStock: stock.get(key) ?? 0,
+            bestBid,
+            bestAsk,
+            spread: bestBid != null && bestAsk != null ? tons(bestAsk - bestBid) : null,
+            bidDepth: tons(book?.bidTons ?? 0),
+            askDepth: tons(book?.askTons ?? 0),
+          };
+        }),
+      };
+    });
+    return { simTime: this.simTime, fee: FEE, markets };
+  }
+
+  publicTrades(filter: { bodyId: string | null; commodity: string | null; corpId: string | null; since: number | null; limit: number }): { trades: unknown[] } {
+    if (filter.bodyId) this.body(filter.bodyId);
+    if (filter.commodity) this.commodity(filter.commodity);
+    if (filter.corpId) this.requireCorp(filter.corpId);
+    const clauses = ["public = 1", "type = 'trade'"];
+    const params: Array<string | number> = [];
+    if (filter.bodyId) {
+      clauses.push("json_extract(payload_json, '$.bodyId') = ?");
+      params.push(filter.bodyId);
+    }
+    if (filter.commodity) {
+      clauses.push("json_extract(payload_json, '$.commodity') = ?");
+      params.push(filter.commodity);
+    }
+    if (filter.corpId) {
+      clauses.push(
+        "(json_extract(payload_json, '$.buyerId') = ? OR json_extract(payload_json, '$.sellerId') = ? OR EXISTS (SELECT 1 FROM json_each(participants_json) WHERE value = ?))",
+      );
+      params.push(filter.corpId, filter.corpId, filter.corpId);
+    }
+    if (filter.since != null) {
+      clauses.push("sim_time >= ?");
+      params.push(filter.since);
+    }
+    params.push(filter.limit);
+    const rows = all<{ id: number; sim_time: number; message: string; payload_json: string }>(
+      this.db,
+      `SELECT id, sim_time, message, payload_json
+       FROM events
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY sim_time DESC, id DESC
+       LIMIT ?`,
+      ...params,
+    );
+    return { trades: rows.map((row) => this.tradeView(row)) };
+  }
+
+  private tradeView(row: { id: number; sim_time: number; message: string; payload_json: string }): unknown {
+    let payload: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(row.payload_json) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed as Record<string, unknown>;
+    } catch {
+      payload = {};
+    }
+    const numOrNull = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
+    const strOrNull = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
+    return {
+      id: row.id,
+      simTime: row.sim_time,
+      iso: simTimeToIso(row.sim_time),
+      message: row.message,
+      bodyId: strOrNull(payload.bodyId),
+      commodity: strOrNull(payload.commodity),
+      tons: numOrNull(payload.tons),
+      price: numOrNull(payload.price),
+      notional: numOrNull(payload.notional),
+      fee: numOrNull(payload.fee),
+      buyerId: strOrNull(payload.buyerId),
+      sellerId: strOrNull(payload.sellerId),
+      buyerName: strOrNull(payload.buyerName),
+      sellerName: strOrNull(payload.sellerName),
+    };
+  }
+
+  marketHistory(filter: { bodyId: string | null; commodity: string | null; since: number | null; limit: number }): { points: unknown[] } {
+    if (filter.bodyId) this.body(filter.bodyId);
+    if (filter.commodity) this.commodity(filter.commodity);
+    const clauses = ["1 = 1"];
+    const params: Array<string | number> = [];
+    if (filter.bodyId) {
+      clauses.push("body_id = ?");
+      params.push(filter.bodyId);
+    }
+    if (filter.commodity) {
+      clauses.push("commodity = ?");
+      params.push(filter.commodity);
+    }
+    if (filter.since != null) {
+      clauses.push("sim_time >= ?");
+      params.push(filter.since);
+    }
+    params.push(filter.limit);
+    const rows = all<{ sim_time: number; body_id: string; commodity: string; mid_price: number; exchange_stock: number; purse_credits: number }>(
+      this.db,
+      `SELECT sim_time, body_id, commodity, mid_price, exchange_stock, purse_credits FROM (
+         SELECT sim_time, body_id, commodity, mid_price, exchange_stock, purse_credits
+         FROM market_history
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY sim_time DESC, body_id ASC, commodity ASC
+         LIMIT ?
+       ) ORDER BY sim_time ASC, body_id ASC, commodity ASC`,
+      ...params,
+    );
+    return {
+      points: rows.map((row) => ({
+        simTime: row.sim_time,
+        iso: simTimeToIso(row.sim_time),
+        bodyId: row.body_id,
+        commodity: row.commodity,
+        midPrice: row.mid_price,
+        exchangeStock: row.exchange_stock,
+        purseCredits: row.purse_credits,
+      })),
+    };
+  }
+
+  corpHistory(filter: { corpId: string | null; since: number | null; limit: number }): { points: unknown[] } {
+    if (filter.corpId) this.requireCorp(filter.corpId);
+    const clauses = ["1 = 1"];
+    const params: Array<string | number> = [];
+    if (filter.corpId) {
+      clauses.push("h.corp_id = ?");
+      params.push(filter.corpId);
+    }
+    if (filter.since != null) {
+      clauses.push("h.sim_time >= ?");
+      params.push(filter.since);
+    }
+    params.push(filter.limit);
+    const rows = all<{
+      sim_time: number;
+      corp_id: string;
+      name: string | null;
+      credits: number;
+      net_worth: number;
+      population: number;
+      ships: number;
+      facilities: number;
+      warehouses: number;
+    }>(
+      this.db,
+      `SELECT sim_time, corp_id, name, credits, net_worth, population, ships, facilities, warehouses FROM (
+         SELECT h.sim_time AS sim_time, h.corp_id AS corp_id, c.name AS name, h.credits AS credits, h.net_worth AS net_worth,
+                h.population AS population, h.ships AS ships, h.facilities AS facilities, h.warehouses AS warehouses
+         FROM corp_history h
+         LEFT JOIN corporations c ON c.id = h.corp_id
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY h.sim_time DESC, h.corp_id ASC
+         LIMIT ?
+       ) ORDER BY sim_time ASC, corp_id ASC`,
+      ...params,
+    );
+    return {
+      points: rows.map((row) => ({
+        simTime: row.sim_time,
+        iso: simTimeToIso(row.sim_time),
+        corpId: row.corp_id,
+        name: row.name,
+        credits: row.credits,
+        netWorth: row.net_worth,
+        population: Number(row.population),
+        ships: Number(row.ships),
+        facilities: Number(row.facilities),
+        warehouses: Number(row.warehouses),
+      })),
     };
   }
 

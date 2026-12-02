@@ -224,12 +224,35 @@ CREATE TABLE IF NOT EXISTS events (
   payload_json TEXT NOT NULL,
   participants_json TEXT NOT NULL DEFAULT '[]'
 );
+CREATE TABLE IF NOT EXISTS market_history (
+  sim_time REAL NOT NULL,
+  body_id TEXT NOT NULL,
+  commodity TEXT NOT NULL,
+  mid_price REAL NOT NULL,
+  exchange_stock REAL NOT NULL,
+  purse_credits REAL NOT NULL,
+  PRIMARY KEY (sim_time, body_id, commodity)
+);
+CREATE TABLE IF NOT EXISTS corp_history (
+  sim_time REAL NOT NULL,
+  corp_id TEXT NOT NULL,
+  credits REAL NOT NULL,
+  net_worth REAL NOT NULL,
+  population INTEGER NOT NULL,
+  ships INTEGER NOT NULL,
+  facilities INTEGER NOT NULL,
+  warehouses INTEGER NOT NULL,
+  PRIMARY KEY (sim_time, corp_id)
+);
 CREATE INDEX IF NOT EXISTS idx_sites_body ON sites(body_id);
 CREATE INDEX IF NOT EXISTS idx_sites_owner ON sites(owner_corp_id);
 CREATE INDEX IF NOT EXISTS idx_sites_facility ON sites(facility_id);
 CREATE INDEX IF NOT EXISTS idx_orders_book ON orders(body_id, commodity, status);
 CREATE INDEX IF NOT EXISTS idx_lots_container ON lots(container_id);
 CREATE INDEX IF NOT EXISTS idx_events_corp ON events(corp_id, id);
+CREATE INDEX IF NOT EXISTS idx_events_type_time ON events (type, sim_time, id);
+CREATE INDEX IF NOT EXISTS idx_market_history_lookup ON market_history (body_id, commodity, sim_time);
+CREATE INDEX IF NOT EXISTS idx_corp_history_lookup ON corp_history (corp_id, sim_time);
 `;
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
