@@ -5,11 +5,14 @@ export const MARKET_COMMODITIES = [
   "water_ice",
   "metal_ore",
   "rare_minerals",
+  "organics",
+  "helium_3",
   "propellant",
   "refined_metals",
   "life_support",
   "machinery_parts",
   "electronics",
+  "biotech",
 ] as const;
 
 export interface MarketQuote {

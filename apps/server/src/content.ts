@@ -2,11 +2,14 @@ export const COMMODITIES = [
   "water_ice",
   "metal_ore",
   "rare_minerals",
+  "organics",
+  "helium_3",
   "propellant",
   "refined_metals",
   "life_support",
   "machinery_parts",
   "electronics",
+  "biotech",
 ] as const;
 
 export type Commodity = (typeof COMMODITIES)[number];
@@ -19,11 +22,14 @@ export const REFERENCE_PRICES: Record<Commodity, number> = {
   water_ice: 80,
   metal_ore: 60,
   rare_minerals: 200,
+  organics: 90,
+  helium_3: 500,
   propellant: 170,
   refined_metals: 200,
   life_support: 300,
   machinery_parts: 450,
   electronics: 700,
+  biotech: 1200,
 };
 
 /** Display name for market-maker orders. Not a corporation. */
@@ -43,12 +49,15 @@ export const EXCHANGE_TARGET_FLOOR = 5;
 export const EXCHANGE_BASE_TARGET: Record<Commodity, number> = {
   water_ice: 100,
   metal_ore: 100,
+  organics: 80,
   propellant: 100,
   refined_metals: 50,
   life_support: 50,
   machinery_parts: 50,
   rare_minerals: 20,
+  helium_3: 15,
   electronics: 20,
+  biotech: 15,
 };
 
 /** Opening exchange stock. Every other body starts at 0. */
@@ -57,31 +66,40 @@ export const OPENING_EXCHANGE_STOCK: Record<string, Partial<Record<Commodity, nu
     water_ice: 40,
     metal_ore: 50,
     rare_minerals: 10,
+    organics: 40,
+    helium_3: 0,
     propellant: 40,
     refined_metals: 40,
     life_support: 30,
     machinery_parts: 25,
     electronics: 10,
+    biotech: 0,
   },
   moon: {
     water_ice: 50,
     metal_ore: 30,
     rare_minerals: 15,
+    organics: 20,
+    helium_3: 0,
     propellant: 40,
     refined_metals: 25,
     life_support: 20,
     machinery_parts: 15,
     electronics: 0,
+    biotech: 0,
   },
   mars: {
     water_ice: 50,
     metal_ore: 40,
     rare_minerals: 0,
+    organics: 25,
+    helium_3: 0,
     propellant: 40,
     refined_metals: 25,
     life_support: 25,
     machinery_parts: 15,
     electronics: 0,
+    biotech: 0,
   },
 };
 
@@ -147,24 +165,27 @@ export const WORKERS: Record<string, number> = {
   mine_water: 36,
   mine_metal: 40,
   mine_rare: 28,
+  extractor_organics: 30,
+  harvester_helium_3: 32,
   refinery_propellant: 24,
   refinery_metals: 30,
   factory_life_support: 40,
   factory_parts: 44,
   factory_electronics: 48,
+  factory_biotech: 46,
   shipyard: 70,
 };
 
 /** Richness multiplies mine capacity. Missing or 0 means the deposit is not there. */
 export const DEPOSITS: Record<string, Partial<Record<Commodity, number>>> = {
   mercury: { metal_ore: 0.8, rare_minerals: 0.35 },
-  venus: { metal_ore: 0.25 },
-  earth: { metal_ore: 0.55, water_ice: 0.15 },
-  moon: { metal_ore: 0.45, rare_minerals: 0.4, water_ice: 0.2 },
-  mars: { metal_ore: 0.5, water_ice: 0.55 },
+  venus: { metal_ore: 0.25, organics: 0.7 },
+  earth: { metal_ore: 0.2, water_ice: 0.15, organics: 0.9 },
+  moon: { metal_ore: 0.45, rare_minerals: 0.3, water_ice: 0.2, helium_3: 0.15 },
+  mars: { metal_ore: 0.5, water_ice: 0.55, organics: 0.2 },
   phobos: { metal_ore: 0.3, water_ice: 0.15 },
   deimos: { metal_ore: 0.25, water_ice: 0.2 },
-  ceres: { water_ice: 0.95, metal_ore: 0.2 },
+  ceres: { water_ice: 0.95, metal_ore: 0.2, organics: 0.15 },
   vesta: { metal_ore: 0.85, rare_minerals: 0.15 },
   pallas: { water_ice: 0.4, metal_ore: 0.35 },
   psyche: { metal_ore: 1, rare_minerals: 0.7 },
@@ -172,14 +193,14 @@ export const DEPOSITS: Record<string, Partial<Record<Commodity, number>>> = {
   europa: { water_ice: 0.9 },
   ganymede: { water_ice: 0.8, metal_ore: 0.3 },
   callisto: { water_ice: 0.6, metal_ore: 0.2 },
-  enceladus: { water_ice: 0.95 },
-  rhea: { water_ice: 0.7 },
-  titan: { water_ice: 0.65, rare_minerals: 0.45 },
-  iapetus: { water_ice: 0.4, metal_ore: 0.2 },
-  titania: { water_ice: 0.55, metal_ore: 0.25 },
-  oberon: { water_ice: 0.5, metal_ore: 0.3 },
-  triton: { water_ice: 0.75, rare_minerals: 0.35 },
-  pluto: { water_ice: 0.85, rare_minerals: 0.2 },
+  enceladus: { water_ice: 0.95, organics: 0.2 },
+  rhea: { water_ice: 0.7, helium_3: 0.5 },
+  titan: { water_ice: 0.65, rare_minerals: 0.45, organics: 0.85, helium_3: 0.4 },
+  iapetus: { water_ice: 0.4, metal_ore: 0.2, helium_3: 0.45 },
+  titania: { water_ice: 0.55, metal_ore: 0.25, helium_3: 0.65 },
+  oberon: { water_ice: 0.5, metal_ore: 0.3, helium_3: 0.65 },
+  triton: { water_ice: 0.75, rare_minerals: 0.35, helium_3: 0.85 },
+  pluto: { water_ice: 0.85, rare_minerals: 0.2, helium_3: 0.55 },
 };
 
 export interface TransformRecipe {
@@ -191,15 +212,18 @@ export interface TransformRecipe {
 export const TRANSFORMS: Record<string, TransformRecipe> = {
   refinery_propellant: { out: "propellant", inputs: { water_ice: 1.6 } },
   refinery_metals: { out: "refined_metals", inputs: { metal_ore: 2 } },
-  factory_life_support: { out: "life_support", inputs: { water_ice: 0.8, refined_metals: 0.05 } },
+  factory_life_support: { out: "life_support", inputs: { water_ice: 0.5, organics: 0.4, refined_metals: 0.05 } },
   factory_parts: { out: "machinery_parts", inputs: { refined_metals: 1 } },
   factory_electronics: { out: "electronics", inputs: { rare_minerals: 0.4, refined_metals: 0.4 } },
+  factory_biotech: { out: "biotech", inputs: { organics: 0.6, rare_minerals: 0.2, electronics: 0.3 } },
 };
 
 export const MINE_OUTPUT: Record<string, Commodity> = {
   mine_water: "water_ice",
   mine_metal: "metal_ore",
   mine_rare: "rare_minerals",
+  extractor_organics: "organics",
+  harvester_helium_3: "helium_3",
 };
 
 export interface ShipClass {
@@ -262,15 +286,21 @@ export const SITE_FEE_ADDON: Record<string, number> = {
   mine_water: 40,
   mine_metal: 50,
   mine_rare: 40,
+  extractor_organics: 45,
+  harvester_helium_3: 60,
   refinery_propellant: 50,
   refinery_metals: 80,
   factory_life_support: 120,
   factory_parts: 120,
   factory_electronics: 100,
+  factory_biotech: 130,
   shipyard: 400,
 };
 
-export type MineDeposit = "water_ice" | "metal_ore" | "rare_minerals";
+/** Commodities a mine claims with sites.mine_right. Order is the mineCaps key order. */
+export const MINE_DEPOSITS = ["water_ice", "metal_ore", "rare_minerals", "organics", "helium_3"] as const;
+
+export type MineDeposit = (typeof MINE_DEPOSITS)[number];
 
 export interface BodySiteCaps {
   sites: number;
@@ -278,6 +308,8 @@ export interface BodySiteCaps {
   water: number | null;
   metal: number | null;
   rare: number | null;
+  organics: number | null;
+  helium: number | null;
 }
 
 /**
@@ -285,37 +317,37 @@ export interface BodySiteCaps {
  * Sun, the four gas giants, and any body missing from this table are cap 0.
  */
 export const SITE_CAPS: Record<string, BodySiteCaps> = {
-  earth: { sites: 16, water: 2, metal: 4, rare: null },
-  mars: { sites: 12, water: 3, metal: 3, rare: null },
-  moon: { sites: 10, water: 2, metal: 2, rare: 3 },
-  mercury: { sites: 8, water: null, metal: 3, rare: 2 },
-  venus: { sites: 6, water: null, metal: 2, rare: null },
-  ganymede: { sites: 8, water: 3, metal: 2, rare: null },
-  titan: { sites: 8, water: 2, metal: null, rare: 2 },
-  callisto: { sites: 8, water: 2, metal: 1, rare: null },
-  io: { sites: 6, water: null, metal: 2, rare: 2 },
-  europa: { sites: 6, water: 3, metal: null, rare: null },
-  triton: { sites: 6, water: 2, metal: null, rare: 2 },
-  pluto: { sites: 6, water: 3, metal: null, rare: 1 },
-  ceres: { sites: 6, water: 3, metal: 1, rare: null },
-  psyche: { sites: 6, water: null, metal: 3, rare: 2 },
-  rhea: { sites: 5, water: 2, metal: null, rare: null },
-  iapetus: { sites: 5, water: 1, metal: 1, rare: null },
-  titania: { sites: 5, water: 2, metal: 1, rare: null },
-  oberon: { sites: 5, water: 2, metal: 1, rare: null },
-  vesta: { sites: 4, water: null, metal: 2, rare: 1 },
-  pallas: { sites: 4, water: 1, metal: 2, rare: null },
-  enceladus: { sites: 4, water: 2, metal: null, rare: null },
-  phobos: { sites: 3, water: 1, metal: 1, rare: null },
-  deimos: { sites: 2, water: 1, metal: 1, rare: null },
-  sun: { sites: 0, water: null, metal: null, rare: null },
-  jupiter: { sites: 0, water: null, metal: null, rare: null },
-  saturn: { sites: 0, water: null, metal: null, rare: null },
-  uranus: { sites: 0, water: null, metal: null, rare: null },
-  neptune: { sites: 0, water: null, metal: null, rare: null },
+  earth: { sites: 16, water: 2, metal: 4, rare: null, organics: 3, helium: null },
+  mars: { sites: 12, water: 3, metal: 3, rare: null, organics: 1, helium: null },
+  moon: { sites: 10, water: 2, metal: 2, rare: 2, organics: null, helium: 1 },
+  mercury: { sites: 8, water: null, metal: 3, rare: 2, organics: null, helium: null },
+  venus: { sites: 6, water: null, metal: 2, rare: null, organics: 3, helium: null },
+  ganymede: { sites: 8, water: 3, metal: 2, rare: null, organics: null, helium: null },
+  titan: { sites: 8, water: 2, metal: null, rare: 2, organics: 3, helium: 2 },
+  callisto: { sites: 8, water: 2, metal: 1, rare: null, organics: null, helium: null },
+  io: { sites: 6, water: null, metal: 2, rare: 2, organics: null, helium: null },
+  europa: { sites: 6, water: 3, metal: null, rare: null, organics: null, helium: null },
+  triton: { sites: 6, water: 2, metal: null, rare: 2, organics: null, helium: 2 },
+  pluto: { sites: 6, water: 3, metal: null, rare: 1, organics: null, helium: 2 },
+  ceres: { sites: 6, water: 3, metal: 1, rare: null, organics: 1, helium: null },
+  psyche: { sites: 6, water: null, metal: 3, rare: 2, organics: null, helium: null },
+  rhea: { sites: 5, water: 2, metal: null, rare: null, organics: null, helium: 2 },
+  iapetus: { sites: 5, water: 1, metal: 1, rare: null, organics: null, helium: 2 },
+  titania: { sites: 5, water: 2, metal: 1, rare: null, organics: null, helium: 2 },
+  oberon: { sites: 5, water: 2, metal: 1, rare: null, organics: null, helium: 2 },
+  vesta: { sites: 4, water: null, metal: 2, rare: 1, organics: null, helium: null },
+  pallas: { sites: 4, water: 1, metal: 2, rare: null, organics: null, helium: null },
+  enceladus: { sites: 4, water: 2, metal: null, rare: null, organics: 1, helium: null },
+  phobos: { sites: 3, water: 1, metal: 1, rare: null, organics: null, helium: null },
+  deimos: { sites: 2, water: 1, metal: 1, rare: null, organics: null, helium: null },
+  sun: { sites: 0, water: null, metal: null, rare: null, organics: null, helium: null },
+  jupiter: { sites: 0, water: null, metal: null, rare: null, organics: null, helium: null },
+  saturn: { sites: 0, water: null, metal: null, rare: null, organics: null, helium: null },
+  uranus: { sites: 0, water: null, metal: null, rare: null, organics: null, helium: null },
+  neptune: { sites: 0, water: null, metal: null, rare: null, organics: null, helium: null },
 };
 
-const ZERO_CAPS: BodySiteCaps = { sites: 0, water: null, metal: null, rare: null };
+const ZERO_CAPS: BodySiteCaps = { sites: 0, water: null, metal: null, rare: null, organics: null, helium: null };
 
 export function siteCapsFor(bodyId: string): BodySiteCaps {
   return SITE_CAPS[bodyId] ?? ZERO_CAPS;
@@ -325,7 +357,9 @@ export function mineCapFor(bodyId: string, deposit: MineDeposit): number | null 
   const caps = siteCapsFor(bodyId);
   if (deposit === "water_ice") return caps.water;
   if (deposit === "metal_ore") return caps.metal;
-  return caps.rare;
+  if (deposit === "rare_minerals") return caps.rare;
+  if (deposit === "organics") return caps.organics;
+  return caps.helium;
 }
 
 /** Daily site fee. A null kind is an empty site or a facility job that has not finished. */
@@ -336,7 +370,7 @@ export function dailySiteFee(facilityKind: string | null): number {
 
 export function mineDepositForKind(kind: string): MineDeposit | null {
   const output = MINE_OUTPUT[kind];
-  if (output === "water_ice" || output === "metal_ore" || output === "rare_minerals") return output;
+  if (output && (MINE_DEPOSITS as readonly string[]).includes(output)) return output as MineDeposit;
   return null;
 }
 
@@ -344,11 +378,14 @@ export const BUILD: Record<string, BuildRecipe> = {
   mine_water: { kind: "facility", facilityKind: "mine_water", days: 4, credits: 8000, materials: { refined_metals: 8, machinery_parts: 4 }, capacity: 12, requiresDeposit: "water_ice" },
   mine_metal: { kind: "facility", facilityKind: "mine_metal", days: 4, credits: 9000, materials: { refined_metals: 10, machinery_parts: 4 }, capacity: 14, requiresDeposit: "metal_ore" },
   mine_rare: { kind: "facility", facilityKind: "mine_rare", days: 5, credits: 14000, materials: { refined_metals: 8, machinery_parts: 6, electronics: 1 }, capacity: 4, requiresDeposit: "rare_minerals" },
+  extractor_organics: { kind: "facility", facilityKind: "extractor_organics", days: 4, credits: 10000, materials: { refined_metals: 8, machinery_parts: 4, electronics: 1 }, capacity: 10, requiresDeposit: "organics" },
+  harvester_helium_3: { kind: "facility", facilityKind: "harvester_helium_3", days: 5, credits: 18000, materials: { refined_metals: 10, machinery_parts: 6, electronics: 2 }, capacity: 3, requiresDeposit: "helium_3" },
   refinery_propellant: { kind: "facility", facilityKind: "refinery_propellant", days: 4, credits: 12000, materials: { refined_metals: 12, machinery_parts: 6 }, capacity: 8 },
   refinery_metals: { kind: "facility", facilityKind: "refinery_metals", days: 4, credits: 12000, materials: { refined_metals: 10, machinery_parts: 6 }, capacity: 8 },
   factory_life_support: { kind: "facility", facilityKind: "factory_life_support", days: 5, credits: 15000, materials: { refined_metals: 8, machinery_parts: 6, electronics: 1 }, capacity: 6 },
   factory_parts: { kind: "facility", facilityKind: "factory_parts", days: 5, credits: 16000, materials: { refined_metals: 10, machinery_parts: 4, electronics: 1 }, capacity: 5 },
   factory_electronics: { kind: "facility", facilityKind: "factory_electronics", days: 6, credits: 22000, materials: { refined_metals: 6, machinery_parts: 4, electronics: 2 }, capacity: 1.5 },
+  factory_biotech: { kind: "facility", facilityKind: "factory_biotech", days: 6, credits: 24000, materials: { refined_metals: 12, machinery_parts: 8, electronics: 4 }, capacity: 2 },
   shipyard: { kind: "facility", facilityKind: "shipyard", days: 8, credits: 40000, materials: { refined_metals: 30, machinery_parts: 12, electronics: 4 }, capacity: 1 },
   warehouse_small: { kind: "warehouse", days: 3, credits: 6000, materials: { refined_metals: 12, machinery_parts: 3 }, warehouseTons: 400 },
   skiff: { kind: "ship", shipClass: "skiff", days: 10, credits: 5000, materials: { refined_metals: 6, machinery_parts: 2 }, requiresShipyard: true },
@@ -362,8 +399,8 @@ export const BUILD: Record<string, BuildRecipe> = {
   bulk_freighter: { kind: "ship", shipClass: "bulk_freighter", days: 70, credits: 65000, materials: { refined_metals: 75, machinery_parts: 28, electronics: 6 }, requiresShipyard: true },
   supertanker: { kind: "ship", shipClass: "supertanker", days: 75, credits: 75000, materials: { refined_metals: 80, machinery_parts: 30, electronics: 6 }, requiresShipyard: true },
   ion_freighter: { kind: "ship", shipClass: "ion_freighter", days: 85, credits: 90000, materials: { refined_metals: 45, machinery_parts: 22, electronics: 14 }, requiresShipyard: true },
-  superfreighter: { kind: "ship", shipClass: "superfreighter", days: 140, credits: 160000, materials: { refined_metals: 160, machinery_parts: 60, electronics: 16 }, requiresShipyard: true },
-  deep_liner: { kind: "ship", shipClass: "deep_liner", days: 160, credits: 220000, materials: { refined_metals: 110, machinery_parts: 50, electronics: 30 }, requiresShipyard: true },
+  superfreighter: { kind: "ship", shipClass: "superfreighter", days: 140, credits: 160000, materials: { refined_metals: 160, machinery_parts: 60, electronics: 16, helium_3: 2 }, requiresShipyard: true },
+  deep_liner: { kind: "ship", shipClass: "deep_liner", days: 160, credits: 220000, materials: { refined_metals: 110, machinery_parts: 50, electronics: 30, helium_3: 4 }, requiresShipyard: true },
 };
 
 /** Posted customer prices on the two seeded yards: 1.25× each class's fixed build cost. A new yard stays closed until its owner posts a price. */
@@ -515,6 +552,8 @@ export function worldRules(): Record<string, unknown> {
         waterMines: caps.water,
         metalMines: caps.metal,
         rareMines: caps.rare,
+        organicsMines: caps.organics,
+        helium3Mines: caps.helium,
       })),
       note: "An owned facility plot pays baseCreditsPerDay, plus addOnCreditsPerDay for the plant standing on it. An empty plot, and a facility job that has not finished, pay the base only. The fee does not scale with condition. It accrues with the sim tick the same way rent does, against the credit balance, and can drive credits below 0. unpaidFees is the part of those fees the local exchange has not received. The credits that were paid enter the purse of the body the site stands on. A later payment of unpaidFees returns to those same body purses. The exchange is not a corporation. Actions that cost credits are refused when credits are at or below 0, and when the balance after the cost would be below 0. Incoming credits pay unpaidFees first. Warehouses and ships do not use plots. A body missing from caps has site cap 0. Null mine caps mean that deposit is not on the body. Occupied plots are owned sites. Unclaimed capacity is not owned and pays nothing. POST /api/construction of a facility without siteId claims a new plot. siteId builds on an empty plot that corporation already owns. Scrap removes the plant and keeps the plot and any mine right. assetType site lists an empty plot.",
     },

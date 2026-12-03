@@ -72,8 +72,8 @@ const ROSTER: Record<string, { dry: number; tank: number; cargo: number; isp: nu
   bulk_freighter: { dry: 110, tank: 380, cargo: 200, isp: 950, crew: 10, days: 70, credits: 65000, materials: { refined_metals: 75, machinery_parts: 28, electronics: 6 } },
   supertanker: { dry: 120, tank: 650, cargo: 30, isp: 950, crew: 8, days: 75, credits: 75000, materials: { refined_metals: 80, machinery_parts: 30, electronics: 6 } },
   ion_freighter: { dry: 65, tank: 180, cargo: 90, isp: 2000, crew: 6, days: 85, credits: 90000, materials: { refined_metals: 45, machinery_parts: 22, electronics: 14 } },
-  superfreighter: { dry: 220, tank: 700, cargo: 450, isp: 1100, crew: 16, days: 140, credits: 160000, materials: { refined_metals: 160, machinery_parts: 60, electronics: 16 } },
-  deep_liner: { dry: 140, tank: 450, cargo: 160, isp: 2800, crew: 12, days: 160, credits: 220000, materials: { refined_metals: 110, machinery_parts: 50, electronics: 30 } },
+  superfreighter: { dry: 220, tank: 700, cargo: 450, isp: 1100, crew: 16, days: 140, credits: 160000, materials: { refined_metals: 160, machinery_parts: 60, electronics: 16, helium_3: 2 } },
+  deep_liner: { dry: 140, tank: 450, cargo: 160, isp: 2800, crew: 12, days: 160, credits: 220000, materials: { refined_metals: 110, machinery_parts: 50, electronics: 30, helium_3: 4 } },
 };
 
 describe("ship classes", () => {
@@ -231,7 +231,7 @@ describe("ship classes", () => {
     }
 
     ctx.sim.db.prepare("UPDATE corporations SET credits = 5000000 WHERE id = ?").run(buyer.id);
-    stockAt(ctx, buyer.id, "earth", { refined_metals: 400, machinery_parts: 200, electronics: 80 });
+    stockAt(ctx, buyer.id, "earth", { refined_metals: 400, machinery_parts: 200, electronics: 80, helium_3: 6 });
     for (const id of shipClassIds()) {
       const before = ctx.sim.simTime;
       const job = await ctx.app.inject({

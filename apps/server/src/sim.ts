@@ -27,6 +27,7 @@ import {
   LIFE_PER_PERSON_DAY,
   LOCAL_EXCHANGE_NAME,
   MAX_OFFER_TTL_S,
+  MINE_DEPOSITS,
   MINE_OUTPUT,
   OFFER_EXPIRING_SOON_S,
   OPENING_EXCHANGE_STOCK,
@@ -3127,16 +3128,18 @@ export class Simulation {
   } {
     const caps = siteCapsFor(bodyId);
     const occupied = this.occupiedSiteCount(bodyId);
+    const mineCaps = {} as Record<MineDeposit, number | null>;
+    const mineCounts = {} as Record<MineDeposit, number>;
+    for (const deposit of MINE_DEPOSITS) {
+      mineCaps[deposit] = mineCapFor(bodyId, deposit);
+      mineCounts[deposit] = this.mineSlotCount(bodyId, deposit);
+    }
     return {
       cap: caps.sites,
       occupied,
       unclaimed: Math.max(0, caps.sites - occupied),
-      mineCaps: { water_ice: caps.water, metal_ore: caps.metal, rare_minerals: caps.rare },
-      mineCounts: {
-        water_ice: this.mineSlotCount(bodyId, "water_ice"),
-        metal_ore: this.mineSlotCount(bodyId, "metal_ore"),
-        rare_minerals: this.mineSlotCount(bodyId, "rare_minerals"),
-      },
+      mineCaps,
+      mineCounts,
     };
   }
 
@@ -5496,6 +5499,7 @@ export class Simulation {
     void whTerra;
 
     this.seedFacility(terra, "earth", "mine_metal", "Atacama Open Pit", 18, null);
+    this.seedFacility(terra, "earth", "extractor_organics", "Amazon Biomass", 10, null);
     this.seedFacility(terra, "earth", "refinery_metals", "Escondida Metals", 8, null);
     this.seedFacility(terra, "earth", "factory_parts", "Quito Machine Works", 4, null);
     this.seedFacility(terra, "earth", "factory_electronics", "Guayaquil Electronics", 1.2, null);
@@ -5523,6 +5527,7 @@ export class Simulation {
     this.stock(terra, "earth", "propellant", 220);
     this.stock(terra, "earth", "water_ice", 80);
     this.stock(terra, "earth", "rare_minerals", 15);
+    this.stock(terra, "earth", "organics", 180);
 
     this.stock(luna, "moon", "water_ice", 300);
     this.stock(luna, "moon", "metal_ore", 120);
@@ -5531,6 +5536,7 @@ export class Simulation {
     this.stock(luna, "moon", "refined_metals", 80);
     this.stock(luna, "moon", "life_support", 60);
     this.stock(luna, "moon", "machinery_parts", 40);
+    this.stock(luna, "moon", "organics", 60);
 
     this.stock(mars, "mars", "water_ice", 280);
     this.stock(mars, "mars", "metal_ore", 160);
@@ -5538,6 +5544,7 @@ export class Simulation {
     this.stock(mars, "mars", "life_support", 120);
     this.stock(mars, "mars", "refined_metals", 70);
     this.stock(mars, "mars", "machinery_parts", 30);
+    this.stock(mars, "mars", "organics", 80);
 
     this.insertShip(terra, "earth", "Surplus Hauler", "hauler", SHIP_CLASSES.hauler!.tank, 35000);
     this.insertShip(terra, "earth", "Directorate Runner", "hauler", 80, null);

@@ -40,7 +40,7 @@ Errors:
 
 Read `message`. Sim time is seconds since J2000. A fresh universe starts at 2026-01-01. The field is `simTime`.
 
-Commodities: `water_ice`, `metal_ore`, `rare_minerals`, `propellant`, `refined_metals`, `life_support`, `machinery_parts`, `electronics`.
+Commodities: `water_ice`, `metal_ore`, `rare_minerals`, `organics`, `helium_3`, `propellant`, `refined_metals`, `life_support`, `machinery_parts`, `electronics`, `biotech`.
 
 Dry cargo sits in a container: your warehouse, a bay you rent, or a ship's hold. Propellant in a tank is not a container and is not part of site inventory. A propellant purchase, accepted offer, or unload goes to your warehouse, then a bay, then a tank on a ship orbiting there with no filed flight, and not into a dry hold. A propellant refinery stores output only in your warehouse or a bay. The local exchange on a body buys and sells only on that body's order book, from its own stock and purse. It is not a corporation. Legacy agencies are ordinary corporations.
 
@@ -261,4 +261,4 @@ Workforce is ship crew plus workers at active facilities. They consume `life_sup
 
 Per person per game-day: `0.002` t `life_support` and `0.00008` t `electronics`. Each facility draws `0.04` t `machinery_parts` per game-day, each ship `0.02` t. The tables are `population`, `upkeep`, and `condition` on `GET /api/world/recipes`.
 
-Mines pull from deposits and the deposit does not shrink. Refineries and factories turn inputs into `propellant`, `refined_metals`, `life_support`, `machinery_parts`, and `electronics`. Inputs per tonne and the recipe's nominal rate are `production` on `GET /api/world/recipes`. The plant you own may have a different `capacity`. A propellant refinery stores output in your warehouse or a rented bay only. A full ground store stops that output. It does not fill a ship tank or a dry hold.
+Mines pull from deposits and the deposit does not shrink. Refineries and factories turn inputs into `propellant`, `refined_metals`, `life_support`, `machinery_parts`, `electronics`, and `biotech`. Inputs per tonne and the recipe's nominal rate are `production` on `GET /api/world/recipes`. The plant you own may have a different `capacity`. A propellant refinery stores output in your warehouse or a rented bay only. A full ground store stops that output. It does not fill a ship tank or a dry hold.
