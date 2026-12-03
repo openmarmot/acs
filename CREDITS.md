@@ -40,7 +40,7 @@ Browse JPEGs were recompressed at quality 82. Deimos was resized from 7200×3600
 Notes on those files:
 
 - Europa, Ganymede, Callisto, Ceres, and Vesta still have small unmapped polar gaps from the browse JPEG. They are dark caps, not invented terrain.
-- Triton and Pluto leave large regions unobserved (Triton's north, Pluto's far south). Those pure-black gaps were filled by growing the neighboring observed pixels outward, with a little brightness variation, so a sphere does not show a black hemisphere. That fill is not spacecraft imagery.
+- Triton and Pluto leave large regions unobserved (Triton's north, Pluto's far south). An earlier outward-grow fill left a dark band and a flat cap on each. Those gaps are now filled by extending texture from the observed surface, so the missing hemisphere continues the icy terrain. The fill wraps in longitude and feathers into the pole. It is not spacecraft imagery.
 - Enceladus's mosaic is a high-pass product centered on mid-gray. A contrast stretch maps it onto a brighter ice range so the relief reads. It is not a natural-color albedo.
 - Titan's file is the grayscale surface mosaic. The observer tints it warm at draw time so the haze color is closer to what you see from space. The file itself is unchanged apart from JPEG compression.
 - Several of these mosaics are enhanced color or single-band, not natural RGB. Longitude of the prime meridian is whatever the publisher used.
