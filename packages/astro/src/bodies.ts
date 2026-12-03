@@ -314,3 +314,25 @@ export function parkingRadiusKm(id: string): number {
 export function distanceKm(id: string, t: number): number {
   return norm(position(id, t));
 }
+
+/**
+ * Live distance from the Sun in astronomical units.
+ * Heliocentric position length at sim time `t`: hypot(x, y, z) / AU.
+ * The Sun is 0. A moon includes its parent's heliocentric position.
+ */
+export function sunDistanceAu(id: string, t: number): number {
+  return distanceKm(id, t) / AU_KM;
+}
+
+/**
+ * Mean heliocentric distance in astronomical units.
+ * The Sun is 0. A Sun-orbiting body uses its semi-major axis at `t`.
+ * A moon uses its parent planet's semi-major axis, not its planetocentric orbit.
+ */
+export function semiMajorAxisAu(id: string, t: number): number {
+  const body = getBody(id);
+  if (!body.parentId) return 0;
+  if (body.parentId !== "sun") return semiMajorAxisAu(body.parentId, t);
+  if (!body.orbit) return 0;
+  return elementsAt(body.orbit, t).a / AU_KM;
+}

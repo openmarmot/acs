@@ -3,7 +3,9 @@ import {
   DEFAULT_EPOCH_S,
   planRoutes,
   propellantForLoadedTank,
+  semiMajorAxisAu,
   simTimeToIso,
+  sunDistanceAu,
   tryBody,
   type RouteOption,
 } from "@acs/astro";
@@ -4317,6 +4319,7 @@ export class Simulation {
   }
 
   bodiesPayload(): unknown[] {
+    const t = this.simTime;
     return BODIES.map((b) => ({
       id: b.id,
       name: b.name,
@@ -4325,6 +4328,8 @@ export class Simulation {
       radiusKm: b.radiusKm,
       color: b.color,
       systemView: b.systemView,
+      sunDistanceAu: sunDistanceAu(b.id, t),
+      semiMajorAxisAu: semiMajorAxisAu(b.id, t),
       deposits: DEPOSITS[b.id] ?? {},
       depositsDeplete: false,
       facilitySites: this.bodyFacilitySites(b.id),

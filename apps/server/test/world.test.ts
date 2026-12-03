@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { propellantForDeltaV, propellantForLoadedTank } from "@acs/astro";
+import { propellantForDeltaV, propellantForLoadedTank, semiMajorAxisAu, sunDistanceAu } from "@acs/astro";
 import { afterEach, describe, expect, it } from "vitest";
 import { ACTIVITY_GREEN_MS, ACTIVITY_WRITE_INTERVAL_MS, ACTIVITY_YELLOW_MS, activityBand } from "../src/activity.js";
 import {
@@ -84,6 +84,44 @@ function stockHauler(ctx: AppContext, corpId: string): void {
 }
 
 describe("acs world", () => {
+  it("returns live and mean heliocentric AU on each body", async () => {
+    const ctx = await boot();
+    const res = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
+    expect(res.statusCode).toBe(200);
+    const rows = res.json() as Array<{ id: string; sunDistanceAu: number; semiMajorAxisAu: number }>;
+    expect(rows).toHaveLength(28);
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const t = ctx.sim.simTime;
+    const sun = byId.get("sun");
+    const earth = byId.get("earth");
+    const moon = byId.get("moon");
+    expect(sun?.sunDistanceAu).toBe(0);
+    expect(sun?.semiMajorAxisAu).toBe(0);
+    expect(earth?.sunDistanceAu).toBeGreaterThan(0.9);
+    expect(earth?.sunDistanceAu).toBeLessThan(1.1);
+    expect(earth?.semiMajorAxisAu).toBeCloseTo(1, 2);
+    expect(Math.abs((moon?.sunDistanceAu ?? 0) - (earth?.sunDistanceAu ?? 0))).toBeLessThan(0.01);
+    expect(moon?.semiMajorAxisAu).toBeCloseTo(earth?.semiMajorAxisAu ?? 0, 6);
+    expect(moon?.semiMajorAxisAu).toBeGreaterThan(0.5);
+    for (const id of ["mercury", "mars", "ceres", "pallas", "psyche", "jupiter", "saturn", "uranus", "neptune", "pluto", "io", "titan"]) {
+      const row = byId.get(id);
+      expect(row?.sunDistanceAu).toBeCloseTo(sunDistanceAu(id, t), 8);
+      expect(row?.semiMajorAxisAu).toBeCloseTo(semiMajorAxisAu(id, t), 8);
+    }
+    expect(byId.get("jupiter")?.semiMajorAxisAu).toBeGreaterThan(5);
+    expect(byId.get("jupiter")?.semiMajorAxisAu).toBeLessThan(5.5);
+    expect(byId.get("neptune")?.sunDistanceAu).toBeGreaterThan(29);
+    expect(byId.get("neptune")?.sunDistanceAu).toBeLessThan(31);
+    expect(byId.get("pluto")?.semiMajorAxisAu).toBeCloseTo(39.482, 2);
+    expect(byId.get("pluto")?.sunDistanceAu).toBeGreaterThan(29);
+    expect(byId.get("pluto")?.sunDistanceAu).toBeLessThan(50);
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    const route = schema.json().routes.find((row: { path: string }) => row.path === "/api/world/bodies");
+    expect(route.summary).toMatch(/sunDistanceAu/);
+    expect(route.exampleResponse.bodies[0].sunDistanceAu).toEqual(expect.any(Number));
+    expect(route.exampleResponse.bodies[0].semiMajorAxisAu).toEqual(expect.any(Number));
+  });
+
   it("serves the playbook and rejects a missing token", async () => {
     const ctx = await boot();
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
