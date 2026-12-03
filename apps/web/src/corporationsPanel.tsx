@@ -377,7 +377,8 @@ export function CorporationsOverview(props: {
   onOpen: (id: string) => void;
   onBack: () => void;
   onCreate: () => void;
-  onConnect: (id: string, name: string) => void;
+  onConnect: (id: string, name: string, backstory: string) => void;
+  onSaveBackstory?: (text: string) => Promise<void>;
   onTakeControl: (id: string, color: string | undefined) => void;
   onOpenCommand: () => void;
   onRelease: () => void;
@@ -530,7 +531,8 @@ export function CorporationsOverview(props: {
               otherControlName={props.controlId != null && props.controlId !== focus.id ? props.otherControlName : null}
               controlError={props.controlError}
               roles={rows.find((row) => row.id === focus.id)?.roles ?? (focus.legacy ? ["legacy"] : ["ai"])}
-              onConnect={() => props.onConnect(focus.id, focus.name)}
+              onSaveBackstory={props.controlId === focus.id ? props.onSaveBackstory : undefined}
+              onConnect={() => props.onConnect(focus.id, focus.name, dossier.detail?.backstory ?? "")}
               onTakeControl={() => props.onTakeControl(focus.id, focus.color)}
               onOpenCommand={props.onOpenCommand}
               onRelease={props.onRelease}

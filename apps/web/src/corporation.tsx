@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { activityBand, activityPhrase } from "./activity";
+import { BackstoryBlock } from "./backstory";
 import type { AssetRef } from "./asset";
 import { DealDesk } from "./deals";
 import { formatCredits, type SiteView } from "./control";
@@ -74,6 +75,7 @@ export interface CorpDetail {
   payrollPerDay: number;
   payrollPerPersonDay: number;
   payrollBodies: CorpPayrollBody[];
+  backstory: string;
   shipCount: number;
   facilityCount: number;
   legacy: boolean;
@@ -285,6 +287,7 @@ export function CorpPanel(props: {
   otherControlName: string | null;
   controlError: string | null;
   roles?: readonly ("legacy" | "player" | "ai")[];
+  onSaveBackstory?: (text: string) => Promise<void>;
   onConnect: () => void;
   onTakeControl: () => void;
   onOpenCommand: () => void;
@@ -407,6 +410,7 @@ export function CorpPanel(props: {
             {payrollBodies.map((row) => `${bodyLabel(row.bodyId)} ${formatCredits(row.perDay)} cr/day for ${row.people.toLocaleString()}`).join(" · ")}
           </p>
         )}
+        {props.detail && <BackstoryBlock backstory={props.detail.backstory} onSave={props.onSaveBackstory} />}
         {props.error && <p className="warn">{props.error}</p>}
         {props.loading && !props.detail && <p className="muted">Loading assets…</p>}
         {props.charts}

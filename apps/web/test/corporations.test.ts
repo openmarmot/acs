@@ -135,6 +135,7 @@ test("detail and event payloads drop broken rows and still return the corporatio
   assert.equal(detail?.locations[1]?.bodyId, null);
   assert.equal(detail?.residentCount, 0);
   assert.equal(detail?.payrollPerDay, 0);
+  assert.equal(detail?.backstory, "");
 
   const settled = parseCorpDetail({
     id: "corp_terra",
@@ -152,6 +153,16 @@ test("detail and event payloads drop broken rows and still return the corporatio
   assert.equal(settled?.residents[0]?.count, 4000);
   assert.equal(settled?.payrollPerDay, 16072.2384);
   assert.equal(settled?.payrollBodies[0]?.people, 4314);
+  assert.equal(settled?.backstory, "");
+
+  const voiced = parseCorpDetail({
+    id: "corp_terra",
+    name: "Terra Directorate",
+    backstory: "  Terra Directorate is the corporate receiver of Old Earth.  ",
+    locations: [],
+  });
+  assert.equal(voiced?.backstory, "Terra Directorate is the corporate receiver of Old Earth.");
+  assert.equal(parseCorpDetail({ id: "corp_a", name: "Alpha", backstory: 4, locations: [] })?.backstory, "");
   assert.equal(parseCorpDetail({ name: "Alpha", locations: [] }), null);
   assert.equal(parseCorpDetail({ id: "corp_a", name: "Alpha" }), null);
 

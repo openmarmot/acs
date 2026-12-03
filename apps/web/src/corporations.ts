@@ -300,6 +300,7 @@ export function parseCorpDetail(body: unknown): CorpDetail | null {
     shipCount: countOf(body.shipCount),
     facilityCount: countOf(body.facilityCount),
     legacy: body.legacy === true,
+    backstory: typeof body.backstory === "string" ? body.backstory.trim() : "",
     locations,
   };
 }

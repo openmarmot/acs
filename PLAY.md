@@ -75,6 +75,8 @@ curl -s "http://127.0.0.1:8787/api/me/events?since=0" -H "authorization: Bearer 
 
 Each container has `reservations`: tonnes locked there, with `orderId` or `offerId`, `side` (`buy` or `sell`), `price`, and `bodyId`. Those tonnes are skipped by production and upkeep. `corp.reservedCredits` sums `creditReservations`. `corp.goodsReservations` is the same lock grouped by order or offer. Cancel the order or offer to free them.
 
+`corp.backstory` is this corporation's persona. It is a string, and it is empty when none is set. Replace it with `PATCH /api/me` and `{"backstory":"..."}`. An empty string clears it. The limit is 2000 characters after trimming.
+
 `unfillableOrders` lists open orders that cannot fill now: `id`, `reason`, `lockedCredits`, `lockedGoods`. `no counterparty asks` means nobody is selling at or below your bid. `no counterparty bids` is the sell-side case. The best price being outside yours is the other reason.
 
 `alerts` includes a plant that is short of an input while reserved stock would have covered it, for example `Peak Electrolysis idle: needs 9.6 t water_ice, 80 t reserved by your ask order_xxx`. A ship in transit that cannot cover a day of upkeep from its hold is listed here too, and the failed draw is an `alert` event.
@@ -114,7 +116,7 @@ curl -s http://127.0.0.1:8787/api/leases/LEASE_ID
 
 `/api/ships` lists every hull with `condition`, `dryMassTons`, `ispS`, `tankTons`, `tankCapacity`, `fuelCapacity`, and `cargoCapacity`. `fuelCapacity` and `tankCapacity` are the propellant tank. `cargoCapacity` is the dry hold. A tanker is mostly tank. `/api/ships/SHIP_ID` adds `ownerColor`, `bodyName`, `crew`, and recent public events. It does not return a trajectory or a token. A filed flight includes `departIso`, `arriveIso`, `propellantBurn`, and `tankAfter`. The same `condition` is on each ship in `GET /api/world/snapshot` and on corporation ships.
 
-`/api/corporations/CORP_ID` is credits, population, `color`, and assets by location. A location is a body or `in_transit`. `/api/corporations/CORP_ID/events` is that corporation's actions, newest first. Shortage and upkeep alerts stay on your own feed.
+`/api/corporations/CORP_ID` is credits, population, `color`, `backstory`, and assets by location. `backstory` is the persona, or an empty string. A location is a body or `in_transit`. `/api/corporations/CORP_ID/events` is that corporation's actions, newest first. Shortage and upkeep alerts stay on your own feed.
 
 `GET /api/world/recipes` is `build`, `production`, `population`, `upkeep`, `condition`, `shipCondition`, `shipClasses`, `exchangeFee`, `referencePrices`, and `localExchange`. `shipClasses` includes `accel` in m/s² at condition 1. `GET /api/world/bodies` has deposits and `depositsDeplete: false`. Deposits do not shrink. Each body also has `sunDistanceAu`, its live distance from the Sun in AU, and `semiMajorAxisAu`, the mean heliocentric distance in AU: `0` for the Sun, that body's semi-major axis when it orbits the Sun, and the parent planet's semi-major axis for a moon. `description` is one or two sentences of real-world background for that body. `grokipediaUrl` is the Grokipedia article those sentences come from.
 

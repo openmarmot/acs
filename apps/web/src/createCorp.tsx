@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { BACKSTORY_MAX } from "./backstory";
 import { corpNameError, createCorporation, publicMessage, type FoundedCorp } from "./control";
 
 export function CreateCorpForm(props: { onClose: () => void; onCreated: (corp: FoundedCorp) => void; onCopyPrompt: () => void }) {
   const [name, setName] = useState("");
+  const [backstory, setBackstory] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -16,7 +18,7 @@ export function CreateCorpForm(props: { onClose: () => void; onCreated: (corp: F
     setPending(true);
     setError(null);
     try {
-      const founded = await createCorporation(name);
+      const founded = await createCorporation(name, backstory);
       props.onCreated(founded);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not create the corporation.";
@@ -56,6 +58,20 @@ export function CreateCorpForm(props: { onClose: () => void; onCreated: (corp: F
           />
         </label>
         <p className="muted">2–39 characters. Letters, numbers, spaces, apostrophes, dots, and hyphens.</p>
+        <label htmlFor="corp-backstory">
+          Backstory
+          <textarea
+            id="corp-backstory"
+            name="backstory"
+            className="backstory-input"
+            value={backstory}
+            maxLength={BACKSTORY_MAX}
+            disabled={pending}
+            placeholder="Optional. Who this corporation is, and how it should be played."
+            onChange={(event) => setBackstory(event.target.value)}
+          />
+        </label>
+        <p className="muted">Optional. Shown on the corporation and included when an agent connects to it. {BACKSTORY_MAX} characters.</p>
         {error && <p className="warn">{error}</p>}
         <p className="muted">The token stays in this browser. It is not shown here. Keep port 8787 off the public internet.</p>
         <div className="modal-actions">

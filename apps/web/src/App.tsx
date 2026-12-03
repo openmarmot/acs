@@ -13,6 +13,7 @@ import {
   clearControl,
   fetchCorpToken,
   loadBriefing,
+  updateCorporationBackstory,
   parseBriefing,
   publicMessage,
   readControl,
@@ -67,7 +68,7 @@ type Modal =
   | null
   | { kind: "create" }
   | { kind: "create-prompt" }
-  | { kind: "connect"; corpId: string; name: string; loading: boolean; token: string | null; error: string | null };
+  | { kind: "connect"; corpId: string; name: string; loading: boolean; token: string | null; error: string | null; backstory: string };
 
 interface ControlIdentity {
   id: string;
@@ -462,18 +463,23 @@ export function App() {
     await postClock({ paused });
   };
 
-  const openConnect = async (corpId: string, name: string) => {
+  const openConnect = async (corpId: string, name: string, backstory = "") => {
     const seq = ++connectSeq.current;
-    setModal({ kind: "connect", corpId, name, loading: true, token: null, error: null });
+    setModal({ kind: "connect", corpId, name, loading: true, token: null, error: null, backstory });
     try {
-      const res = await fetch(`/api/corporations/${encodeURIComponent(corpId)}/token`);
-      const body = (await res.json().catch(() => null)) as { token?: unknown; message?: string } | null;
+      const [tokenRes, profileRes] = await Promise.all([
+        fetch(`/api/corporations/${encodeURIComponent(corpId)}/token`),
+        fetch(`/api/corporations/${encodeURIComponent(corpId)}`),
+      ]);
+      const body = (await tokenRes.json().catch(() => null)) as { token?: unknown; message?: string } | null;
+      const profile = (await profileRes.json().catch(() => null)) as { backstory?: unknown } | null;
       if (connectSeq.current !== seq) return;
-      if (!res.ok || !body || typeof body.token !== "string") {
-        setModal({ kind: "connect", corpId, name, loading: false, token: null, error: body?.message ?? "Could not load the token." });
+      const story = profile && typeof profile.backstory === "string" ? profile.backstory : backstory;
+      if (!tokenRes.ok || !body || typeof body.token !== "string") {
+        setModal({ kind: "connect", corpId, name, loading: false, token: null, error: body?.message ?? "Could not load the token.", backstory: story });
         return;
       }
-      setModal({ kind: "connect", corpId, name, loading: false, token: body.token, error: null });
+      setModal({ kind: "connect", corpId, name, loading: false, token: body.token, error: null, backstory: story });
     } catch (err) {
       if (connectSeq.current !== seq) return;
       setModal({
@@ -483,6 +489,7 @@ export function App() {
         loading: false,
         token: null,
         error: err instanceof Error ? err.message : "Could not load the token.",
+        backstory,
       });
     }
   };
@@ -573,7 +580,7 @@ export function App() {
     : null;
   const connectPromptText =
     modal?.kind === "connect" && modal.token
-      ? connectPrompt({ name: modal.name, id: modal.corpId, base: location.origin, token: modal.token })
+      ? connectPrompt({ name: modal.name, id: modal.corpId, base: location.origin, token: modal.token, backstory: modal.backstory })
       : null;
 
   return (
@@ -816,7 +823,12 @@ export function App() {
           onOpen={(id) => present(openCorpDossier(id))}
           onBack={() => present(showCorpList())}
           onCreate={() => setModal({ kind: "create" })}
-          onConnect={(id, name) => void openConnect(id, name)}
+          onConnect={(id, name, backstory) => void openConnect(id, name, backstory)}
+          onSaveBackstory={async (text) => {
+            const token = controlToken.current;
+            if (!token) throw new Error("Take control of this corporation before editing its backstory.");
+            await updateCorporationBackstory(token, text);
+          }}
           onTakeControl={(id, color) => void takeControl(id, color)}
           onOpenCommand={() => present(openPanel("command"))}
           onRelease={() => forgetControl(null)}
@@ -879,12 +891,12 @@ export function App() {
         <PromptModal
           kind="connect"
           title={`Connect AI · ${modal.name}`}
-          lede="Paste this into an agent. It already controls this corporation and must not create a new one."
+          lede="Paste this into an agent to connect it to this corporation."
           prompt={connectPromptText}
           loading={modal.loading}
           error={modal.error}
           onClose={() => setModal(null)}
-          onRetry={() => void openConnect(modal.corpId, modal.name)}
+          onRetry={() => void openConnect(modal.corpId, modal.name, modal.backstory)}
         />
       )}
     </div>

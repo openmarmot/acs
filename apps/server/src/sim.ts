@@ -22,6 +22,9 @@ import {
   CONDITION_FLOOR,
   CONDITION_RECOVER_PER_DAY,
   FACILITY_REPAIR_PARTS_PER_DAY,
+  BACKSTORY_MAX,
+  LEGACY_BACKSTORIES,
+  RETIRED_LEGACY_BACKSTORIES,
   LEGACY_FACILITY_CONDITION,
   LEGACY_SHIP_CONDITION,
   DEFAULT_OFFER_TTL_S,
@@ -95,6 +98,7 @@ interface Corp {
   created_sim_time: number;
   last_active_ms: number | null;
   color: string | null;
+  backstory: string;
 }
 
 interface Container {
@@ -299,6 +303,21 @@ interface CorpLocation {
 
 type Listener = () => void;
 
+function cleanBackstory(value: unknown): string {
+  if (typeof value !== "string") {
+    throw new ApiError(
+      400,
+      "bad_backstory",
+      "backstory must be a string. Omit it when founding a corporation to leave the persona blank. An empty string clears it.",
+    );
+  }
+  const text = value.trim();
+  if (text.length > BACKSTORY_MAX) {
+    throw new ApiError(400, "bad_backstory", `backstory must be at most ${BACKSTORY_MAX} characters. This one is ${text.length}.`);
+  }
+  return text;
+}
+
 export class Simulation {
   readonly db: DatabaseSync;
   simTime: number;
@@ -335,6 +354,7 @@ export class Simulation {
     if (!seeded) this.tx(() => this.seed());
     this.backfillTokens();
     this.backfillColors();
+    this.backfillLegacyBackstories();
     this.tx(() => this.sampleHistory());
   }
 
@@ -458,7 +478,7 @@ export class Simulation {
 
   // --- identity ----------------------------------------------------------------
 
-  registerCorp(nameRaw: string): { corporation: { id: string; name: string; credits: number; color: string }; token: string } {
+  registerCorp(nameRaw: string, backstoryRaw?: unknown): { corporation: { id: string; name: string; credits: number; color: string; backstory: string }; token: string } {
     const name = str(nameRaw, "name");
     if (!/^[A-Za-z0-9][A-Za-z0-9 .'\-]{1,38}$/.test(name)) {
       throw new ApiError(
@@ -475,9 +495,10 @@ export class Simulation {
       const id = nid("corp");
       const token = newToken();
       const color = this.assignColor(name);
+      const backstory = backstoryRaw === undefined ? "" : cleanBackstory(backstoryRaw);
       run(
         this.db,
-        "INSERT INTO corporations (id, name, token_hash, token, credits, reserved_credits, legacy, created_sim_time, last_active_ms, color) VALUES (?, ?, ?, ?, ?, 0, 0, ?, NULL, ?)",
+        "INSERT INTO corporations (id, name, token_hash, token, credits, reserved_credits, legacy, created_sim_time, last_active_ms, color, backstory) VALUES (?, ?, ?, ?, ?, 0, 0, ?, NULL, ?, ?)",
         id,
         name,
         hashToken(token),
@@ -485,9 +506,10 @@ export class Simulation {
         STARTING_CREDITS,
         this.simTime,
         color,
+        backstory,
       );
       this.log("corp_founded", `${name} was founded.`, { corpId: id, public: true, payload: { id, name } });
-      return { corporation: { id, name, credits: STARTING_CREDITS, color }, token };
+      return { corporation: { id, name, credits: STARTING_CREDITS, color, backstory }, token };
     });
   }
 
@@ -535,6 +557,16 @@ export class Simulation {
     return { id: corp.id, name: corp.name, token: corp.token };
   }
 
+  /** Replace the persona. An empty string clears it. The caller is this corporation. */
+  setBackstory(corpId: string, raw: unknown): { id: string; name: string; backstory: string } {
+    const backstory = cleanBackstory(raw);
+    return this.mutate(() => {
+      const corp = this.requireCorp(corpId);
+      run(this.db, "UPDATE corporations SET backstory = ? WHERE id = ?", backstory, corp.id);
+      return { id: corp.id, name: corp.name, backstory };
+    });
+  }
+
   private backfillTokens(): void {
     const missing = all<{ id: string }>(this.db, "SELECT id FROM corporations WHERE token IS NULL");
     if (missing.length === 0) return;
@@ -542,6 +574,28 @@ export class Simulation {
       for (const row of missing) {
         run(this.db, "UPDATE corporations SET token = ? WHERE id = ? AND token IS NULL", newToken(), row.id);
       }
+    });
+  }
+
+  /**
+   * The backstory column is new. The first time a world opens without this
+   * marker, copy the three legacy personas onto those corporations when the
+   * text is still blank. A later edit, including clearing the text, stays.
+   * The earlier second-person seed is replaced wherever that exact text remains.
+   */
+  private backfillLegacyBackstories(): void {
+    const ready = get<{ value: string }>(this.db, "SELECT value FROM meta WHERE key = 'legacy_backstory'");
+    this.tx(() => {
+      for (const [name, text] of Object.entries(LEGACY_BACKSTORIES)) {
+        if (!ready) {
+          run(this.db, "UPDATE corporations SET backstory = ? WHERE name = ? AND legacy = 1 AND backstory = ''", text, name);
+        }
+        const retired = RETIRED_LEGACY_BACKSTORIES[name];
+        if (retired) {
+          run(this.db, "UPDATE corporations SET backstory = ? WHERE name = ? AND legacy = 1 AND backstory = ?", text, name, retired);
+        }
+      }
+      if (!ready) run(this.db, "INSERT INTO meta (key, value) VALUES ('legacy_backstory', '1')");
     });
   }
 
@@ -3809,6 +3863,7 @@ export class Simulation {
         residents: this.residentRows(corp.id),
         residentCount: this.residentRows(corp.id).reduce((sum, row) => sum + row.count, 0),
         ...this.payrollView(corp.id),
+        backstory: corp.backstory ?? "",
       },
       facilitySites: this.facilitySitesForCorp(corpId, bodies),
       sites,
@@ -4415,6 +4470,7 @@ export class Simulation {
         legacy: c.legacy === 1,
         lastActiveMs: c.last_active_ms == null ? null : Number(c.last_active_ms),
         color: this.storedColor(c),
+        backstory: c.backstory ?? "",
       }))
       .sort((a, b) => b.credits - a.credits);
   }
@@ -5871,9 +5927,10 @@ export class Simulation {
     const id = nid("corp");
     const token = newToken();
     const color = this.assignColor(name);
+    const backstory = LEGACY_BACKSTORIES[name] ?? "";
     run(
       this.db,
-      "INSERT INTO corporations (id, name, token_hash, token, credits, reserved_credits, legacy, created_sim_time, last_active_ms, color) VALUES (?, ?, ?, ?, ?, 0, 1, ?, NULL, ?)",
+      "INSERT INTO corporations (id, name, token_hash, token, credits, reserved_credits, legacy, created_sim_time, last_active_ms, color, backstory) VALUES (?, ?, ?, ?, ?, 0, 1, ?, NULL, ?, ?)",
       id,
       name,
       hashToken(token),
@@ -5881,6 +5938,7 @@ export class Simulation {
       name.startsWith("Terra") ? 5_000_000 : 2_000_000,
       this.simTime,
       color,
+      backstory,
     );
     return id;
   }
