@@ -31,6 +31,8 @@ import {
 } from "./solarSystem";
 
 function radiusLine(km: number): string {
+  if (km < 1) return `${Math.round(km * 1000).toLocaleString()} m`;
+  if (km < 100) return `${km.toFixed(1)} km`;
   return `${Math.round(km).toLocaleString()} km`;
 }
 
@@ -155,7 +157,7 @@ export function SystemOverview(props: { esc: boolean; onClose: () => void; onFoc
     <FullPanel
       title="Solar System"
       kicker="Bodies"
-      lede="All 28 bodies. Previews share one renderer. Click a body to close this panel and frame it."
+      lede={`All ${cards.length} bodies. Previews share one renderer. Click a body to close this panel and frame it.`}
       esc={props.esc}
       onClose={props.onClose}
     >

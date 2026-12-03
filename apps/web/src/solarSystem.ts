@@ -1,11 +1,16 @@
 import { BODIES } from "@acs/astro";
 
-/** Scan groups for the 28 catalog bodies. Pluto rides with the outer group. */
+/** Scan groups for the catalog bodies. Pluto rides with the outer group. */
 export const BODY_GROUPS = [
   {
     id: "inner",
     label: "Inner System",
     ids: ["sun", "mercury", "venus", "earth", "moon", "mars", "phobos", "deimos"],
+  },
+  {
+    id: "nea",
+    label: "Near-Earth",
+    ids: ["bennu", "eros"],
   },
   {
     id: "belt",
@@ -91,6 +96,8 @@ const SIDEREAL_S: Record<string, number> = {
   uranus: -62064,
   neptune: 57996,
   moon: 27.322 * 86400,
+  bennu: 4.296061 * 3600,
+  eros: 5.27 * 3600,
 };
 
 export function bodyGroup(id: string): BodyGroupId {

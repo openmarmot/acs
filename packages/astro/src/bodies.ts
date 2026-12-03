@@ -128,6 +128,10 @@ const GM = {
   vesta: 17.288,
   pallas: 14.3,
   psyche: 1.53,
+  /** Chesley et al. 2020, JPL SBDB. km^3/s^2. */
+  bennu: 4.8904e-9,
+  /** Yeomans et al. 2000, JPL SBDB. km^3/s^2. */
+  eros: 4.463e-4,
   pluto: 869.61,
 };
 
@@ -167,6 +171,10 @@ export const BODIES: BodyDef[] = [
   { id: "oberon", name: "Oberon", kind: "moon", parentId: "uranus", mu: GM.oberon, radiusKm: 761.4, color: "#b7c0c4", systemView: false, orbit: fixed(GM.uranus, 583520, 0.0014, 0.058, 167.0, 104.0, 210.0) },
   { id: "triton", name: "Triton", kind: "moon", parentId: "neptune", mu: GM.triton, radiusKm: 1353.4, color: "#d7cfc4", systemView: false, orbit: fixed(GM.neptune, 354759, 0.000016, 156.865, 177.6, 344.0, 352.0) },
 
+  // J2000.0 osculating elements, heliocentric ecliptic, JPL Horizons.
+  // Radii are the JPL volume-equivalent spheres (Bennu diameter 0.48444 km, Eros 16.84 km).
+  { id: "bennu", name: "Bennu", kind: "asteroid", parentId: "sun", mu: GM.bennu, radiusKm: 0.24222, color: "#8e98a6", systemView: true, orbit: fixed(MU_SUN, 1.128923 * AU_KM, 0.204652, 6.0255, 2.1785, 65.6719, 35.418) },
+  { id: "eros", name: "Eros", kind: "asteroid", parentId: "sun", mu: GM.eros, radiusKm: 8.42, color: "#d2b48c", systemView: true, orbit: fixed(MU_SUN, 1.458339 * AU_KM, 0.222759, 10.8284, 304.4157, 178.6459, 57.6923) },
   { id: "ceres", name: "Ceres", kind: "dwarf", parentId: "sun", mu: GM.ceres, radiusKm: 469.7, color: "#c8c2b4", systemView: true, orbit: fixed(MU_SUN, 2.7658 * AU_KM, 0.0785, 10.593, 80.305, 73.597, 77.372) },
   { id: "vesta", name: "Vesta", kind: "asteroid", parentId: "sun", mu: GM.vesta, radiusKm: 262.7, color: "#d7d2c8", systemView: true, orbit: fixed(MU_SUN, 2.3615 * AU_KM, 0.0887, 7.14, 103.851, 151.199, 20.864) },
   { id: "pallas", name: "Pallas", kind: "asteroid", parentId: "sun", mu: GM.pallas, radiusKm: 256, color: "#b9b3a6", systemView: true, orbit: fixed(MU_SUN, 2.7724 * AU_KM, 0.2302, 34.93, 173.09, 310.05, 78.2) },

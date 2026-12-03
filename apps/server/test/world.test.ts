@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { propellantForDeltaV, propellantForLoadedTank, semiMajorAxisAu, sunDistanceAu } from "@acs/astro";
+import { BODIES, getBody, propellantForDeltaV, propellantForLoadedTank, semiMajorAxisAu, sunDistanceAu } from "@acs/astro";
 import { afterEach, describe, expect, it } from "vitest";
 import { ACTIVITY_GREEN_MS, ACTIVITY_WRITE_INTERVAL_MS, ACTIVITY_YELLOW_MS, activityBand } from "../src/activity.js";
 import {
@@ -50,6 +50,7 @@ import {
   isShipClass,
   mineCapFor,
   shipClassIds,
+  worldRules,
 } from "../src/content.js";
 import { LUNA_COLOR, MARS_COLOR, TERRA_COLOR, colorDistance, nextCorpColor } from "../src/colors.js";
 import { openDatabase } from "../src/db.js";
@@ -118,7 +119,7 @@ describe("acs world", () => {
     const res = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
     expect(res.statusCode).toBe(200);
     const rows = res.json() as Array<{ id: string; sunDistanceAu: number; semiMajorAxisAu: number }>;
-    expect(rows).toHaveLength(28);
+    expect(rows).toHaveLength(30);
     const byId = new Map(rows.map((row) => [row.id, row]));
     const t = ctx.sim.simTime;
     const sun = byId.get("sun");
@@ -132,7 +133,7 @@ describe("acs world", () => {
     expect(Math.abs((moon?.sunDistanceAu ?? 0) - (earth?.sunDistanceAu ?? 0))).toBeLessThan(0.01);
     expect(moon?.semiMajorAxisAu).toBeCloseTo(earth?.semiMajorAxisAu ?? 0, 6);
     expect(moon?.semiMajorAxisAu).toBeGreaterThan(0.5);
-    for (const id of ["mercury", "mars", "ceres", "pallas", "psyche", "jupiter", "saturn", "uranus", "neptune", "pluto", "io", "titan"]) {
+    for (const id of ["mercury", "mars", "bennu", "eros", "ceres", "pallas", "psyche", "jupiter", "saturn", "uranus", "neptune", "pluto", "io", "titan"]) {
       const row = byId.get(id);
       expect(row?.sunDistanceAu).toBeCloseTo(sunDistanceAu(id, t), 8);
       expect(row?.semiMajorAxisAu).toBeCloseTo(semiMajorAxisAu(id, t), 8);
@@ -4326,8 +4327,8 @@ function mineCounts(payload: { facilitySites: { mineCounts: Record<string, numbe
 describe("organics, helium-3, and biotech", () => {
   it("seeds the new deposits, Earth extractor, and opening stock without over-cap sites", async () => {
     const ctx = await boot();
-    const organicsRich: Record<string, number> = { earth: 0.9, titan: 0.85, venus: 0.7, mars: 0.2, enceladus: 0.2, ceres: 0.15 };
-    const organicsCaps: Record<string, number> = { earth: 3, titan: 3, venus: 3, mars: 1, enceladus: 1, ceres: 1 };
+    const organicsRich: Record<string, number> = { earth: 0.9, titan: 0.85, venus: 0.7, mars: 0.2, enceladus: 0.2, ceres: 0.15, bennu: 0.75 };
+    const organicsCaps: Record<string, number> = { earth: 3, titan: 3, venus: 3, mars: 1, enceladus: 1, ceres: 1, bennu: 2 };
     const heliumRich: Record<string, number> = { moon: 0.15, titan: 0.4, rhea: 0.5, iapetus: 0.45, titania: 0.65, oberon: 0.65, triton: 0.85, pluto: 0.55 };
     const heliumCaps: Record<string, number> = { moon: 1, titan: 2, rhea: 2, iapetus: 2, titania: 2, oberon: 2, triton: 2, pluto: 2 };
     for (const [bodyId, richness] of Object.entries(organicsRich)) {
@@ -5207,5 +5208,160 @@ describe("ship condition, transit wear, and port repair", () => {
       expect(launch.json().tofSeconds).toBeCloseTo(quoted.selected.tofSeconds, 4);
       expect(launch.json().effectiveIspS).toBeCloseTo(quoted.effectiveIspS, 6);
     }
+  });
+});
+
+describe("near-Earth asteroids", () => {
+  it("lists Bennu and Eros with heliocentric positions, routes, and empty frontier books", async () => {
+    const ctx = await boot();
+    for (const id of ["bennu", "eros"] as const) {
+      const body = getBody(id);
+      expect(body.kind).toBe("asteroid");
+      expect(body.parentId).toBe("sun");
+      expect(body.systemView).toBe(true);
+      expect(body.orbit?.model).toBe("fixed");
+      const live = sunDistanceAu(id, ctx.sim.simTime);
+      const mean = semiMajorAxisAu(id, ctx.sim.simTime);
+      expect(Number.isFinite(live)).toBe(true);
+      expect(Number.isFinite(mean)).toBe(true);
+      expect(live).toBeGreaterThan(0.5);
+      expect(mean).toBeGreaterThan(1);
+      expect(mean).toBeLessThan(1.6);
+    }
+    expect(getBody("bennu").name).toBe("Bennu");
+    expect(getBody("eros").name).toBe("Eros");
+    expect(semiMajorAxisAu("bennu", 0)).toBeCloseTo(1.128923, 5);
+    expect(semiMajorAxisAu("eros", 0)).toBeCloseTo(1.458339, 5);
+    expect(getBody("bennu").radiusKm).toBeCloseTo(0.24222, 5);
+    expect(getBody("eros").radiusKm).toBeCloseTo(8.42, 2);
+    expect(BODIES.map((body) => body.id)).toEqual(expect.arrayContaining(["bennu", "eros"]));
+
+    const listed = (await ctx.app.inject({ method: "GET", url: "/api/world/bodies" })).json() as Array<{
+      id: string;
+      name: string;
+      kind: string;
+      parentId: string | null;
+      sunDistanceAu: number;
+      semiMajorAxisAu: number;
+      deposits: Record<string, number>;
+      facilitySites: { cap: number; occupied: number; mineCaps: Record<string, number | null> };
+    }>;
+    expect(listed).toHaveLength(BODIES.length);
+    const bennu = listed.find((body) => body.id === "bennu");
+    const eros = listed.find((body) => body.id === "eros");
+    expect(bennu).toMatchObject({
+      name: "Bennu",
+      kind: "asteroid",
+      parentId: "sun",
+      deposits: { organics: 0.75, water_ice: 0.55 },
+    });
+    expect(eros).toMatchObject({
+      name: "Eros",
+      kind: "asteroid",
+      parentId: "sun",
+      deposits: { metal_ore: 0.75, rare_minerals: 0.3 },
+    });
+    expect(bennu?.sunDistanceAu).toBeCloseTo(sunDistanceAu("bennu", ctx.sim.simTime), 6);
+    expect(eros?.sunDistanceAu).toBeCloseTo(sunDistanceAu("eros", ctx.sim.simTime), 6);
+    expect(bennu?.semiMajorAxisAu).toBeCloseTo(1.128923, 4);
+    expect(eros?.semiMajorAxisAu).toBeCloseTo(1.458339, 4);
+    expect(bennu?.facilitySites).toMatchObject({ cap: 4, occupied: 0, mineCaps: { organics: 2, water_ice: 1, metal_ore: null, rare_minerals: null, helium_3: null } });
+    expect(eros?.facilitySites).toMatchObject({ cap: 4, occupied: 0, mineCaps: { metal_ore: 2, rare_minerals: 1, water_ice: null, organics: null, helium_3: null } });
+
+    const rules = worldRules();
+    const caps = (rules.facilitySites as { caps: Array<Record<string, unknown>> }).caps;
+    expect(caps.find((row) => row.bodyId === "bennu")).toEqual({
+      bodyId: "bennu",
+      sites: 4,
+      waterMines: 1,
+      metalMines: null,
+      rareMines: null,
+      organicsMines: 2,
+      helium3Mines: null,
+    });
+    expect(caps.find((row) => row.bodyId === "eros")).toEqual({
+      bodyId: "eros",
+      sites: 4,
+      waterMines: null,
+      metalMines: 2,
+      rareMines: 1,
+      organicsMines: null,
+      helium3Mines: null,
+    });
+    const served = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    expect(served.json().facilitySites.caps.find((row: { bodyId: string }) => row.bodyId === "bennu").organicsMines).toBe(2);
+    expect(served.json().facilitySites.caps.find((row: { bodyId: string }) => row.bodyId === "eros").metalMines).toBe(2);
+
+    for (const from of ["earth", "moon", "mars"]) {
+      for (const to of ["bennu", "eros"]) {
+        const plan = await ctx.app.inject({ method: "GET", url: `/api/routes/plan?from=${from}&to=${to}` });
+        expect(plan.statusCode, plan.body).toBe(200);
+        const options = plan.json().options as Array<{ deltaV: number; departAt: number; arriveAt: number }>;
+        expect(options.length).toBeGreaterThan(0);
+        for (const option of options) {
+          expect(Number.isFinite(option.deltaV)).toBe(true);
+          expect(option.deltaV).toBeGreaterThan(0);
+          expect(option.arriveAt).toBeGreaterThan(option.departAt);
+        }
+      }
+    }
+
+    for (const bodyId of ["bennu", "eros"]) {
+      expect((ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = ?").get(bodyId) as { n: number }).n).toBe(0);
+      expect((ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM warehouses WHERE body_id = ?").get(bodyId) as { n: number }).n).toBe(0);
+      expect((ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM body_stock WHERE body_id = ?").get(bodyId) as { n: number }).n).toBe(0);
+      expect((ctx.sim.db.prepare("SELECT credits FROM body_purses WHERE body_id = ?").get(bodyId) as { credits: number }).credits).toBe(0);
+    }
+  });
+
+  it("enforces Bennu and Eros deposit, mine, and site caps", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Frontier Claims");
+    const goods = { refined_metals: 80, machinery_parts: 40, electronics: 8 };
+    stockAt(ctx, corp.id, "bennu", goods);
+    stockAt(ctx, corp.id, "eros", goods);
+    const build = (bodyId: string, recipe: string) =>
+      ctx.app.inject({
+        method: "POST",
+        url: "/api/construction",
+        headers: auth(corp.token),
+        payload: { bodyId, recipe },
+      });
+
+    expect((await build("bennu", "mine_metal")).json().error).toBe("no_deposit");
+    expect((await build("eros", "extractor_organics")).json().error).toBe("no_deposit");
+    expect((await build("eros", "mine_water")).json().error).toBe("no_deposit");
+
+    expect((await build("bennu", "extractor_organics")).statusCode).toBe(200);
+    expect((await build("bennu", "extractor_organics")).statusCode).toBe(200);
+    const organicsCap = await build("bennu", "extractor_organics");
+    expect(organicsCap.statusCode).toBe(400);
+    expect(organicsCap.json().error).toBe("mine_cap");
+    expect(organicsCap.json().message).toMatch(/organics mine cap is 2/);
+    expect((await build("bennu", "mine_water")).statusCode).toBe(200);
+    const waterCap = await build("bennu", "mine_water");
+    expect(waterCap.statusCode).toBe(400);
+    expect(waterCap.json().error).toBe("mine_cap");
+    expect((await build("bennu", "refinery_propellant")).statusCode).toBe(200);
+    const siteCap = await build("bennu", "refinery_metals");
+    expect(siteCap.statusCode).toBe(400);
+    expect(siteCap.json().error).toBe("site_cap");
+    expect(siteCount(ctx, "bennu")).toBe(4);
+
+    expect((await build("eros", "mine_metal")).statusCode).toBe(200);
+    expect((await build("eros", "mine_metal")).statusCode).toBe(200);
+    const metalCap = await build("eros", "mine_metal");
+    expect(metalCap.statusCode).toBe(400);
+    expect(metalCap.json().error).toBe("mine_cap");
+    expect(metalCap.json().message).toMatch(/metal_ore mine cap is 2/);
+    expect((await build("eros", "mine_rare")).statusCode).toBe(200);
+    const rareCap = await build("eros", "mine_rare");
+    expect(rareCap.statusCode).toBe(400);
+    expect(rareCap.json().error).toBe("mine_cap");
+    expect((await build("eros", "refinery_propellant")).statusCode).toBe(200);
+    const erosSites = await build("eros", "refinery_metals");
+    expect(erosSites.statusCode).toBe(400);
+    expect(erosSites.json().error).toBe("site_cap");
+    expect(siteCount(ctx, "eros")).toBe(4);
   });
 });
