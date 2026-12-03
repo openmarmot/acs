@@ -865,7 +865,7 @@ th { color: var(--dim); font-weight: 500; }
 .corp-toolbar label, .metric-toggle { font-size: 12px; color: var(--dim); display: inline-flex; align-items: center; gap: 6px; }
 .corp-count { margin-left: auto; }
 .corp-wrap { overflow: auto; max-height: min(52vh, 560px); }
-.corp-table { min-width: 1080px; }
+.corp-table { min-width: 1280px; }
 .corp-table thead th {
   position: sticky;
   top: 0;

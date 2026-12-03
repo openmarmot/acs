@@ -1,4 +1,14 @@
-import { COMMODITIES, DEFAULT_SPEED, REFERENCE_PRICES, SEEDED_YARD_PRICES } from "./content.js";
+import {
+  BASE_PAYROLL_PER_PERSON_DAY,
+  BIOTECH_OUTPUT_PENALTY,
+  BIOTECH_PER_PERSON_DAY,
+  COMMODITIES,
+  DEFAULT_SPEED,
+  ELEC_OUTPUT_PENALTY,
+  PAYROLL_SCALE_POP,
+  REFERENCE_PRICES,
+  SEEDED_YARD_PRICES,
+} from "./content.js";
 
 export interface ApiRoute {
   method: string;
@@ -114,15 +124,32 @@ const routes: ApiRoute[] = [
         addOnCreditsPerDay: { shipyard: 400, extractor_organics: 45, harvester_helium_3: 60, factory_biotech: 130 },
         caps: [{ bodyId: "enceladus", sites: 4, waterMines: 2, metalMines: null, rareMines: null, organicsMines: 1, helium3Mines: null }],
       },
+      population: {
+        biotechTonnesPerPersonPerDay: BIOTECH_PER_PERSON_DAY,
+        efficiency: {
+          electronicsPenaltyAtZeroFulfillment: ELEC_OUTPUT_PENALTY,
+          biotechPenaltyAtZeroFulfillment: BIOTECH_OUTPUT_PENALTY,
+          min: 0.85,
+          max: 1,
+        },
+        payroll: { baseCreditsPerPersonPerDay: BASE_PAYROLL_PER_PERSON_DAY, scalePopulation: PAYROLL_SCALE_POP },
+        residents: {
+          seeded: [
+            { corp: "Terra Directorate", bodyId: "earth", count: 4000 },
+            { corp: "Mars Authority", bodyId: "mars", count: 1800 },
+            { corp: "Luna Compact", bodyId: "moon", count: 1200 },
+          ],
+        },
+      },
     },
   },
   {
     method: "GET",
     path: "/api/leaderboard",
     authRequired: false,
-    summary: "Corporations by credits, with color and lastActiveMs.",
+    summary: "Corporations by credits, with color, lastActiveMs, residentCount, and payrollPerDay.",
     exampleRequest: null,
-    exampleResponse: [{ id: "corp_x", name: "Helios Mining", credits: 100000, color: "#2a9aaa", lastActiveMs: null }],
+    exampleResponse: [{ id: "corp_x", name: "Helios Mining", credits: 100000, color: "#2a9aaa", lastActiveMs: null, population: 0, residentCount: 0, payrollPerDay: 0 }],
   },
   {
     method: "GET",
@@ -283,9 +310,23 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/corporations/:id",
     authRequired: false,
-    summary: "Public profile, including each facility's capacity and tonnesPerDay.",
+    summary: "Public profile, including residents by body, daily payroll, and each facility's capacity and tonnesPerDay.",
     exampleRequest: { path: { id: "corp_x" } },
-    exampleResponse: { id: "corp_x", name: "Helios Mining", color: "#2a9aaa", shipCount: 1, facilityCount: 1, locations: [], facilities: [{ id: "fac_x", capacity: 6, tonnesPerDay: 6 }] },
+    exampleResponse: {
+      id: "corp_x",
+      name: "Helios Mining",
+      color: "#2a9aaa",
+      shipCount: 1,
+      facilityCount: 1,
+      population: 4000,
+      residentCount: 4000,
+      residents: [{ bodyId: "earth", count: 4000 }],
+      payrollPerPersonDay: 3.6,
+      payrollPerDay: 14400,
+      payrollBodies: [{ bodyId: "earth", people: 4000, perDay: 14400 }],
+      locations: [{ bodyId: "earth", residents: 4000, people: 4000 }],
+      facilities: [{ id: "fac_x", capacity: 6, tonnesPerDay: 6 }],
+    },
   },
   {
     method: "GET",
@@ -336,7 +377,7 @@ const routes: ApiRoute[] = [
     path: "/api/me/briefing",
     authRequired: true,
     summary:
-      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, and alerts. corp has credits, unpaidFees, and spendingBlocked. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
+      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, and alerts. corp has credits, unpaidFees, spendingBlocked, residents, residentCount, payrollPerDay, payrollPerPersonDay, and payrollBodies. unpaidFees covers site fees and payroll the local exchange has not received. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
     exampleRequest: { headers: token },
     exampleResponse: {
       fleet: [{ id: "ship_x", name: "Runner", state: "orbiting", bodyId: "earth", from: null, to: null, tank: 80, cargo: 4, capacity: 50, dryMass: 40 }],

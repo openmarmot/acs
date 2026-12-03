@@ -2,9 +2,9 @@ import type { ReactNode } from "react";
 import { activityBand, activityPhrase } from "./activity";
 import type { AssetRef } from "./asset";
 import { DealDesk } from "./deals";
+import { formatCredits, type SiteView } from "./control";
 import { bodyLabel, flightBlurb, formatGoods, formatTons, formatWhen, statusLabel } from "./format";
 import { displayColor } from "./shipShape";
-import type { SiteView } from "./control";
 
 export interface CorpShip {
   id: string;
@@ -46,6 +46,19 @@ export interface CorpLocation {
   }>;
   ships: CorpShip[];
   inventory: Record<string, number>;
+  residents: number;
+  people: number;
+}
+
+export interface CorpResident {
+  bodyId: string;
+  count: number;
+}
+
+export interface CorpPayrollBody {
+  bodyId: string;
+  people: number;
+  perDay: number;
 }
 
 export interface CorpDetail {
@@ -53,6 +66,11 @@ export interface CorpDetail {
   name: string;
   credits: number;
   population: number;
+  residents: CorpResident[];
+  residentCount: number;
+  payrollPerDay: number;
+  payrollPerPersonDay: number;
+  payrollBodies: CorpPayrollBody[];
   shipCount: number;
   facilityCount: number;
   legacy: boolean;
@@ -149,6 +167,10 @@ function LocationBlock(props: {
         )}
       </div>
       <p className="muted">On hand: {held === "empty" ? "nothing stored" : held}.</p>
+      <p className="muted" data-residents={location.residents} data-people={location.people}>
+        Residents {location.residents.toLocaleString()}
+        {location.people > 0 ? ` · ${location.people.toLocaleString()} people here` : ""}
+      </p>
       <h4>Facilities</h4>
       {location.facilities.length === 0 && <p className="muted">None.</p>}
       {location.facilities.map((row) => (
@@ -276,6 +298,11 @@ export function CorpPanel(props: {
   const band = activityBand(corp.lastActiveMs, props.now);
   const credits = props.detail?.credits ?? corp.credits;
   const population = props.detail?.population ?? corp.population;
+  const residents = props.detail?.residents ?? [];
+  const residentCount = props.detail?.residentCount ?? residents.reduce((sum, row) => sum + row.count, 0);
+  const payrollPerDay = props.detail?.payrollPerDay ?? 0;
+  const payrollPerPersonDay = props.detail?.payrollPerPersonDay ?? 0;
+  const payrollBodies = props.detail?.payrollBodies ?? [];
   const shipCount = props.detail?.shipCount ?? corp.ships;
   const facilityCount = props.detail?.facilityCount ?? corp.facilities;
   const counted = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
@@ -351,6 +378,23 @@ export function CorpPanel(props: {
           {props.detail ? ` · ${counted(warehouseCount, "warehouse", "warehouses")}` : ""}
           {corp.legacy && !props.roles ? " · legacy agency" : ""}
         </p>
+        {props.detail && (
+          <p className="stats" data-residents={residentCount} data-payroll={payrollPerDay}>
+            Residents {residentCount.toLocaleString()}
+            {residents.length > 0
+              ? residents.map((row) => ` · ${bodyLabel(row.bodyId)} ${row.count.toLocaleString()}`).join("")
+              : " · none"}
+            {" · "}
+            payroll <b>{formatCredits(payrollPerDay)}</b> cr/day
+            {payrollPerPersonDay > 0 ? ` (${formatCredits(payrollPerPersonDay)} cr/person/day)` : ""}
+          </p>
+        )}
+        {props.detail && payrollBodies.length > 0 && (
+          <p className="muted" data-payroll-bodies={payrollBodies.length}>
+            Payroll by body:{" "}
+            {payrollBodies.map((row) => `${bodyLabel(row.bodyId)} ${formatCredits(row.perDay)} cr/day for ${row.people.toLocaleString()}`).join(" · ")}
+          </p>
+        )}
         {props.error && <p className="warn">{props.error}</p>}
         {props.loading && !props.detail && <p className="muted">Loading assets…</p>}
         {props.charts}

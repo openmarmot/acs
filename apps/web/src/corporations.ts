@@ -4,7 +4,7 @@ import type { CorpDetail, CorpEvent, CorpLocation } from "./corporation.tsx";
 
 export type CorpRole = "legacy" | "player" | "ai";
 
-export const CORP_SORTS = ["name", "tag", "credits", "netWorth", "population", "ships", "facilities", "warehouses", "activity"] as const;
+export const CORP_SORTS = ["name", "tag", "credits", "netWorth", "population", "residents", "payroll", "ships", "facilities", "warehouses", "activity"] as const;
 
 export type CorpSort = (typeof CORP_SORTS)[number];
 
@@ -29,6 +29,8 @@ export interface CorpBoardRow {
   name: string;
   credits: number;
   population: number;
+  residentCount: number;
+  payrollPerDay: number;
   ships: number;
   facilities: number;
   legacy: boolean;
@@ -75,6 +77,8 @@ export interface ComparisonRow {
   /** False when no daily mark exists yet and net worth falls back to credits. */
   marked: boolean;
   population: number;
+  residentCount: number;
+  payrollPerDay: number;
   ships: number;
   facilities: number;
   warehouses: number;
@@ -128,7 +132,7 @@ export interface BodyHoldings {
 
 export const IN_TRANSIT_BODY = "in_transit";
 
-const NUMERIC_SORTS = new Set<CorpSort>(["credits", "netWorth", "population", "ships", "facilities", "warehouses", "activity"]);
+const NUMERIC_SORTS = new Set<CorpSort>(["credits", "netWorth", "population", "residents", "payroll", "ships", "facilities", "warehouses", "activity"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -242,7 +246,34 @@ function parseLocation(row: unknown): CorpLocation | null {
     bays: (Array.isArray(row.bays) ? row.bays : []) as CorpLocation["bays"],
     ships: row.ships as CorpLocation["ships"],
     inventory,
+    residents: countOf(row.residents),
+    people: countOf(row.people),
   };
+}
+
+function residentRows(value: unknown): Array<{ bodyId: string; count: number }> {
+  if (!Array.isArray(value)) return [];
+  const rows: Array<{ bodyId: string; count: number }> = [];
+  for (const row of value) {
+    if (!isRecord(row)) continue;
+    const bodyId = text(row.bodyId);
+    const count = countOf(row.count);
+    if (!bodyId || count <= 0) continue;
+    rows.push({ bodyId, count });
+  }
+  return rows;
+}
+
+function payrollBodies(value: unknown): Array<{ bodyId: string; people: number; perDay: number }> {
+  if (!Array.isArray(value)) return [];
+  const rows: Array<{ bodyId: string; people: number; perDay: number }> = [];
+  for (const row of value) {
+    if (!isRecord(row)) continue;
+    const bodyId = text(row.bodyId);
+    if (!bodyId) continue;
+    rows.push({ bodyId, people: countOf(row.people), perDay: num(row.perDay) ?? 0 });
+  }
+  return rows;
 }
 
 export function parseCorpDetail(body: unknown): CorpDetail | null {
@@ -261,6 +292,11 @@ export function parseCorpDetail(body: unknown): CorpDetail | null {
     name,
     credits: num(body.credits) ?? 0,
     population: countOf(body.population),
+    residents: residentRows(body.residents),
+    residentCount: countOf(body.residentCount),
+    payrollPerDay: num(body.payrollPerDay) ?? 0,
+    payrollPerPersonDay: num(body.payrollPerPersonDay) ?? 0,
+    payrollBodies: payrollBodies(body.payrollBodies),
     shipCount: countOf(body.shipCount),
     facilityCount: countOf(body.facilityCount),
     legacy: body.legacy === true,
@@ -327,6 +363,8 @@ export function buildComparison(input: {
       netWorth: last ? last.y : corp.credits,
       marked: last != null,
       population: corp.population,
+      residentCount: corp.residentCount ?? 0,
+      payrollPerDay: corp.payrollPerDay ?? 0,
       ships: corp.ships,
       facilities: corp.facilities,
       warehouses: input.warehouses.get(corp.id) ?? 0,
@@ -368,6 +406,10 @@ function compareRows(a: ComparisonRow, b: ComparisonRow, sort: CorpSort, dir: nu
       return cmpNum(a.netWorth, b.netWorth, dir) || identity(a, b);
     case "population":
       return cmpNum(a.population, b.population, dir) || identity(a, b);
+    case "residents":
+      return cmpNum(a.residentCount, b.residentCount, dir) || identity(a, b);
+    case "payroll":
+      return cmpNum(a.payrollPerDay, b.payrollPerDay, dir) || identity(a, b);
     case "ships":
       return cmpNum(a.ships, b.ships, dir) || identity(a, b);
     case "facilities":
