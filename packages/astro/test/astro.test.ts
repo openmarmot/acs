@@ -54,7 +54,7 @@ describe("kepler", () => {
   });
 
   it("keeps every sun-orbiting body between periapsis and apoapsis", () => {
-    for (const id of ["mercury", "venus", "jupiter", "saturn", "uranus", "neptune", "ceres", "vesta", "pallas", "psyche", "pluto"]) {
+    for (const id of ["mercury", "venus", "jupiter", "saturn", "uranus", "neptune", "bennu", "eros", "ceres", "vesta", "pallas", "psyche", "pluto"]) {
       const st = bodyState(id, 0);
       expect(norm(st.r)).toBeGreaterThan(1e5);
       expect(Number.isFinite(st.v.x)).toBe(true);
@@ -91,6 +91,12 @@ describe("heliocentric distance", () => {
     expect(semiMajorAxisAu("moon", 0)).toBeCloseTo(semiMajorAxisAu("earth", 0), 8);
     expect(semiMajorAxisAu("moon", 0)).toBeGreaterThan(0.5);
     expect(semiMajorAxisAu("io", 0)).toBeCloseTo(semiMajorAxisAu("jupiter", 0), 8);
+    expect(semiMajorAxisAu("bennu", 0)).toBeCloseTo(1.128923, 5);
+    expect(semiMajorAxisAu("eros", 0)).toBeCloseTo(1.458339, 5);
+    expect(sunDistanceAu("bennu", 0)).toBeGreaterThan(0.89);
+    expect(sunDistanceAu("bennu", 0)).toBeLessThan(1.37);
+    expect(sunDistanceAu("eros", 0)).toBeGreaterThan(1.13);
+    expect(sunDistanceAu("eros", 0)).toBeLessThan(1.79);
     expect(semiMajorAxisAu("ceres", 0)).toBeCloseTo(2.7658, 4);
     expect(semiMajorAxisAu("pluto", 0)).toBeCloseTo(39.482, 3);
     expect(semiMajorAxisAu("jupiter", 0)).toBeGreaterThan(5);

@@ -1,5 +1,6 @@
 import { BODIES, type BodyDef } from "@acs/astro";
 import * as THREE from "three";
+import { asteroidGeometry } from "./asteroidShape";
 
 export interface BodyNode {
   id: string;
@@ -54,6 +55,8 @@ const SPIN_S: Record<string, number> = {
   uranus: -62064,
   neptune: 57996,
   moon: 27.322 * 86400,
+  bennu: 4.296061 * 3600,
+  eros: 5.27 * 3600,
 };
 
 /** Axial tilt relative to the ecliptic, degrees. Saturn's rings share this pivot. */
@@ -72,11 +75,19 @@ const sunGeo = new THREE.SphereGeometry(1, 64, 48);
 const loader = new THREE.TextureLoader();
 
 function roughnessFor(body: BodyDef): number {
+  if (body.id === "bennu") return 0.96;
+  if (body.id === "eros") return 0.82;
   if (body.id === "europa" || body.id === "enceladus" || body.id === "triton") return 0.36;
   if (body.id === "titan") return 0.7;
   if (body.kind === "planet" && body.radiusKm > 20_000) return 0.86;
   if (body.kind === "star") return 1;
   return 0.88;
+}
+
+function metalnessFor(id: string): number {
+  if (id === "psyche") return 0.45;
+  if (id === "eros") return 0.08;
+  return 0.02;
 }
 
 function tintFor(id: string): number {
@@ -148,14 +159,16 @@ function fbm(x: number, y: number, seed: number): number {
   return v;
 }
 
-function palette(id: string): { low: number[]; high: number[]; speckle: boolean } {
-  if (id === "psyche") return { low: [48, 44, 36], high: [196, 176, 122], speckle: true };
-  if (id === "pallas") return { low: [36, 34, 32], high: [118, 112, 102], speckle: false };
-  if (id === "titania" || id === "oberon") return { low: [62, 72, 82], high: [188, 198, 204], speckle: false };
-  return { low: [58, 52, 46], high: [154, 144, 128], speckle: false };
+function palette(id: string): { low: number[]; high: number[]; speckle: boolean; craters: number; rim: string } {
+  if (id === "bennu") return { low: [10, 10, 12], high: [62, 60, 56], speckle: true, craters: 40, rim: "rgba(120, 116, 108, 0.22)" };
+  if (id === "eros") return { low: [92, 68, 46], high: [198, 162, 118], speckle: false, craters: 96, rim: "rgba(255, 228, 196, 0.2)" };
+  if (id === "psyche") return { low: [48, 44, 36], high: [196, 176, 122], speckle: true, craters: 28, rim: "rgba(255, 255, 255, 0.14)" };
+  if (id === "pallas") return { low: [36, 34, 32], high: [118, 112, 102], speckle: false, craters: 64, rim: "rgba(255, 255, 255, 0.1)" };
+  if (id === "titania" || id === "oberon") return { low: [62, 72, 82], high: [188, 198, 204], speckle: false, craters: 64, rim: "rgba(255, 255, 255, 0.1)" };
+  return { low: [58, 52, 46], high: [154, 144, 128], speckle: false, craters: 64, rim: "rgba(255, 255, 255, 0.1)" };
 }
 
-/** Rocky fallback for bodies with no published global map (Pallas, Psyche, Titania, Oberon). */
+/** Rocky fallback for bodies with no published global map (Bennu, Eros, Pallas, Psyche, Titania, Oberon). */
 export function proceduralTexture(id: string): THREE.CanvasTexture {
   const width = 768;
   const height = 384;
@@ -165,7 +178,7 @@ export function proceduralTexture(id: string): THREE.CanvasTexture {
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("canvas 2d unavailable");
   const image = ctx.createImageData(width, height);
-  const { low, high, speckle } = palette(id);
+  const { low, high, speckle, craters, rim } = palette(id);
   let seed = 2166136261;
   for (const ch of id) seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619);
   seed >>>= 0;
@@ -176,7 +189,11 @@ export function proceduralTexture(id: string): THREE.CanvasTexture {
       const n = fbm(u * 7, v * 4, seed);
       const grain = hash(x, y, seed);
       let t = Math.min(1, Math.max(0, n * 0.85 + grain * 0.15));
-      if (speckle && grain > 0.92) t = Math.min(1, t + 0.35);
+      if (id === "bennu") {
+        const lat = Math.abs(v - 0.5) * 2;
+        t = Math.min(1, t * (0.7 + 0.22 * (1 - lat * 0.45)));
+        if (grain > 0.86) t = Math.min(1, t + 0.32);
+      } else if (speckle && grain > 0.92) t = Math.min(1, t + 0.35);
       const i = (y * width + x) * 4;
       image.data[i] = low[0]! + (high[0]! - low[0]!) * t;
       image.data[i + 1] = low[1]! + (high[1]! - low[1]!) * t;
@@ -186,20 +203,30 @@ export function proceduralTexture(id: string): THREE.CanvasTexture {
   }
   ctx.putImageData(image, 0, 0);
   const rng = (n: number) => hash(n, n * 3, seed);
-  const craters = speckle ? 28 : 64;
   for (let i = 0; i < craters; i++) {
     const cx = rng(i + 1) * width;
     const cy = rng(i + 40) * height;
-    const r = 2 + rng(i + 80) * (speckle ? 10 : 18);
+    const r = 2 + rng(i + 80) * (id === "bennu" ? 8 : id === "eros" ? 22 : speckle ? 10 : 18);
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(0, 0, 0, ${0.18 + rng(i + 7) * 0.25})`;
+    ctx.fillStyle = `rgba(0, 0, 0, ${0.16 + rng(i + 7) * (id === "bennu" ? 0.35 : 0.25)})`;
     ctx.fill();
     ctx.beginPath();
     ctx.arc(cx, cy, r * 0.72, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(255, 255, 255, ${0.08 + rng(i + 9) * 0.12})`;
+    ctx.strokeStyle = rim;
     ctx.lineWidth = Math.max(1, r * 0.12);
     ctx.stroke();
+  }
+  if (id === "bennu") {
+    for (let i = 0; i < 70; i++) {
+      const cx = rng(i + 200) * width;
+      const cy = rng(i + 260) * height;
+      const r = 1.5 + rng(i + 320) * 5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(150, 146, 138, ${0.25 + rng(i + 340) * 0.45})`;
+      ctx.fill();
+    }
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -258,9 +285,10 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
         : new THREE.MeshStandardMaterial({
             color: body.color,
             roughness: roughnessFor(body),
-            metalness: body.id === "psyche" ? 0.45 : 0.02,
+            metalness: metalnessFor(body.id),
           });
-    const mesh = new THREE.Mesh(body.kind === "star" ? sunGeo : sphereGeo, material);
+    const shape = asteroidGeometry(body.id);
+    const mesh = new THREE.Mesh(shape ?? (body.kind === "star" ? sunGeo : sphereGeo), material);
     mesh.userData.bodyId = body.id;
     pivot.add(mesh);
     const node: BodyNode = { id: body.id, pivot, mesh, pickRadius: 0.7, shown: 1, disposed: false };
@@ -422,6 +450,10 @@ export function setRingRadii(node: BodyNode, inner: number, outer: number): void
 export function spinBody(node: BodyNode, t: number): void {
   const period = SPIN_S[node.id] ?? 1.4 * 86400;
   const turn = ((t / period) % 1 + 1) % 1;
+  if (node.id === "bennu" || node.id === "eros") {
+    node.mesh.rotation.y = turn * Math.PI * 2;
+    return;
+  }
   const material = node.mesh.material as THREE.MeshBasicMaterial | THREE.MeshStandardMaterial;
   if (material.map) material.map.offset.x = turn;
   if (node.clouds) {

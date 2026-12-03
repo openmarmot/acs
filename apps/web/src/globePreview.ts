@@ -1,5 +1,6 @@
 import { getBody, type BodyDef } from "@acs/astro";
 import * as THREE from "three";
+import { asteroidGeometry } from "./asteroidShape";
 import { previewSpinRadians } from "./solarSystem";
 import { proceduralTexture } from "./surfaces";
 
@@ -59,11 +60,19 @@ interface GlobeTarget {
 }
 
 function roughnessFor(body: BodyDef): number {
+  if (body.id === "bennu") return 0.96;
+  if (body.id === "eros") return 0.82;
   if (body.id === "europa" || body.id === "enceladus" || body.id === "triton") return 0.36;
   if (body.id === "titan") return 0.7;
   if (body.kind === "planet" && body.radiusKm > 20_000) return 0.86;
   if (body.kind === "star") return 1;
   return 0.88;
+}
+
+function metalnessFor(id: string): number {
+  if (id === "psyche") return 0.45;
+  if (id === "eros") return 0.08;
+  return 0.02;
 }
 
 function tintFor(id: string): number {
@@ -136,6 +145,8 @@ class GlobeStage {
   private glow: THREE.Sprite | null = null;
   private rockMat: THREE.MeshStandardMaterial | null = null;
   private sunMat: THREE.MeshBasicMaterial | null = null;
+  private sphereGeo: THREE.BufferGeometry | null = null;
+  private rockGeos = new Map<string, THREE.BufferGeometry>();
   private loader = new THREE.TextureLoader();
   private maps = new Map<string, THREE.Texture>();
   private loading = new Set<string>();
@@ -194,7 +205,13 @@ class GlobeStage {
     const pivot = new THREE.Group();
     const rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.02 });
     const sunMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, toneMapped: false });
-    const globe = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), rockMat);
+    const sphereGeo = new THREE.SphereGeometry(1, 48, 32);
+    this.sphereGeo = sphereGeo;
+    for (const id of ["bennu", "eros"]) {
+      const geo = asteroidGeometry(id);
+      if (geo) this.rockGeos.set(id, geo);
+    }
+    const globe = new THREE.Mesh(sphereGeo, rockMat);
     const clouds = new THREE.Mesh(
       globe.geometry,
       new THREE.MeshStandardMaterial({
@@ -442,6 +459,7 @@ class GlobeStage {
 
   private applyBody(id: string, now: number): void {
     const body = getBody(id);
+    if (this.globe && this.sphereGeo) this.globe.geometry = this.rockGeos.get(body.id) ?? this.sphereGeo;
     this.ensureMap(body);
     if (body.id === "earth") this.ensureClouds();
     if (body.id === "saturn") this.ensureRings();
@@ -464,7 +482,7 @@ class GlobeStage {
     this.rockMat!.map = map;
     this.rockMat!.color.set(map ? tintFor(body.id) : body.color);
     this.rockMat!.roughness = roughnessFor(body);
-    this.rockMat!.metalness = body.id === "psyche" ? 0.45 : 0.02;
+    this.rockMat!.metalness = metalnessFor(body.id);
     this.rockMat!.needsUpdate = true;
     this.glow!.visible = false;
     this.clouds!.visible = body.id === "earth" && this.cloudMap != null;
@@ -528,6 +546,10 @@ class GlobeStage {
     document.removeEventListener("visibilitychange", this.onVisibility);
     this.targets.clear();
     const renderer = this.renderer;
+    for (const geo of this.rockGeos.values()) {
+      if (this.globe?.geometry !== geo) geo.dispose();
+    }
+    this.rockGeos.clear();
     if (renderer && this.scene) {
       const geos = new Set<THREE.BufferGeometry>();
       const textures = new Set<THREE.Texture>();
