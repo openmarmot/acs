@@ -1,4 +1,4 @@
-import { DEFAULT_SPEED, SEEDED_YARD_PRICES } from "./content.js";
+import { COMMODITIES, DEFAULT_SPEED, REFERENCE_PRICES, SEEDED_YARD_PRICES } from "./content.js";
 
 export interface ApiRoute {
   method: string;
@@ -56,9 +56,15 @@ const routes: ApiRoute[] = [
           name: "Earth",
           sunDistanceAu: 0.983,
           semiMajorAxisAu: 1,
-          deposits: { metal_ore: 0.55 },
+          deposits: { metal_ore: 0.2, water_ice: 0.15, organics: 0.9 },
           depositsDeplete: false,
-          facilitySites: { cap: 16, occupied: 6, unclaimed: 10, mineCaps: { water_ice: 2, metal_ore: 4, rare_minerals: null }, mineCounts: { water_ice: 0, metal_ore: 1, rare_minerals: 0 } },
+          facilitySites: {
+            cap: 16,
+            occupied: 7,
+            unclaimed: 9,
+            mineCaps: { water_ice: 2, metal_ore: 4, rare_minerals: null, organics: 3, helium_3: null },
+            mineCounts: { water_ice: 0, metal_ore: 1, rare_minerals: 0, organics: 1, helium_3: 0 },
+          },
         },
       ],
     },
@@ -87,22 +93,27 @@ const routes: ApiRoute[] = [
       "Build recipes, production, upkeep, ship classes, exchange fee, reference prices, local exchange spread, clamp, and daily drift, facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
     exampleRequest: null,
     exampleResponse: {
+      commodities: [...COMMODITIES],
       exchangeFee: 0.01,
-      referencePrices: {
-        water_ice: 80,
-        metal_ore: 60,
-        rare_minerals: 200,
-        propellant: 170,
-        refined_metals: 200,
-        life_support: 300,
-        machinery_parts: 450,
-        electronics: 700,
-      },
+      referencePrices: { ...REFERENCE_PRICES },
       localExchange: { name: "Local Exchange", spread: 0.1, bidFactor: 0.9, askFactor: 1.1, clampMin: 0.25, clampMax: 4, dailyDrift: 0.15 },
-      build: [{ id: "mine_water", capacity: 12 }],
-      production: [],
+      build: [
+        { id: "mine_water", capacity: 12 },
+        { id: "extractor_organics", capacity: 10, requiresDeposit: "organics" },
+        { id: "harvester_helium_3", capacity: 3, requiresDeposit: "helium_3" },
+        { id: "factory_life_support", capacity: 6 },
+        { id: "factory_biotech", capacity: 2 },
+      ],
+      production: [
+        { facilityKind: "factory_life_support", output: "life_support", inputsPerTonneOutput: { water_ice: 0.5, organics: 0.4, refined_metals: 0.05 } },
+        { facilityKind: "factory_biotech", output: "biotech", inputsPerTonneOutput: { organics: 0.6, rare_minerals: 0.2, electronics: 0.3 } },
+      ],
       shipClasses: {},
-      facilitySites: { baseCreditsPerDay: 25, addOnCreditsPerDay: { shipyard: 400 }, caps: [{ bodyId: "enceladus", sites: 4, waterMines: 2, metalMines: null, rareMines: null }] },
+      facilitySites: {
+        baseCreditsPerDay: 25,
+        addOnCreditsPerDay: { shipyard: 400, extractor_organics: 45, harvester_helium_3: 60, factory_biotech: 130 },
+        caps: [{ bodyId: "enceladus", sites: 4, waterMines: 2, metalMines: null, rareMines: null, organicsMines: 1, helium3Mines: null }],
+      },
     },
   },
   {
@@ -137,7 +148,7 @@ const routes: ApiRoute[] = [
       space: { asks: [], bids: [] },
       assets: [],
       shipyards: [{ id: "fac_yard", name: "Kourou Yard", bodyId: "earth", ownerId: "corp_terra", ownerName: "Terra Directorate", active: true, busy: false, activeJobId: null, prices: { ...SEEDED_YARD_PRICES } }],
-      facilitySites: { cap: 16, occupied: 6, unclaimed: 10 },
+      facilitySites: { cap: 16, occupied: 7, unclaimed: 9 },
     },
   },
   {
@@ -336,8 +347,8 @@ const routes: ApiRoute[] = [
         {
           bodyId: "earth",
           cap: 16,
-          occupied: 6,
-          unclaimed: 10,
+          occupied: 7,
+          unclaimed: 9,
           sites: [{ id: "site_x", empty: false, facilityId: "fac_x", mineRight: "metal_ore", dailyFee: 75, askPrice: null }],
         },
       ],
@@ -476,7 +487,7 @@ const routes: ApiRoute[] = [
       feeRate: 0.01,
       buyerPaid: 40400,
       sellerReceived: 40000,
-      conveyed: { tankTons: 160, cargo: { water_ice: 0, metal_ore: 0, rare_minerals: 0, propellant: 0, refined_metals: 0, life_support: 0, machinery_parts: 0, electronics: 0 }, fuelCapacity: 160, cargoCapacity: 50, dryMassTons: 40, ispS: 900 },
+      conveyed: { tankTons: 160, cargo: { water_ice: 0, metal_ore: 0, rare_minerals: 0, organics: 0, helium_3: 0, propellant: 0, refined_metals: 0, life_support: 0, machinery_parts: 0, electronics: 0, biotech: 0 }, fuelCapacity: 160, cargoCapacity: 50, dryMassTons: 40, ispS: 900 },
     },
   },
   {

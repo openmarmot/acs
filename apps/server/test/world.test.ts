@@ -7,20 +7,27 @@ import { propellantForDeltaV, propellantForLoadedTank, semiMajorAxisAu, sunDista
 import { afterEach, describe, expect, it } from "vitest";
 import { ACTIVITY_GREEN_MS, ACTIVITY_WRITE_INTERVAL_MS, ACTIVITY_YELLOW_MS, activityBand } from "../src/activity.js";
 import {
+  BUILD,
   COMMODITIES,
   DEFAULT_SPEED,
+  DEPOSITS,
+  MINE_DEPOSITS,
   REFERENCE_PRICES,
   SEEDED_YARD_PRICES,
-  fixedBuildCredits,
-  isShipClass,
-  shipClassIds,
+  SITE_CAPS,
   TRANSFORMS,
+  dailySiteFee,
+  depositOf,
   driftExchangeMid,
   exchangeAskPrice,
   exchangeBidPrice,
+  exchangeBodyIds,
   exchangeTargetMid,
   exchangeTargetStock,
-  dailySiteFee,
+  fixedBuildCredits,
+  isShipClass,
+  mineCapFor,
+  shipClassIds,
 } from "../src/content.js";
 import { LUNA_COLOR, MARS_COLOR, TERRA_COLOR, colorDistance, nextCorpColor } from "../src/colors.js";
 import { openDatabase } from "../src/db.js";
@@ -537,7 +544,7 @@ describe("acs world", () => {
     expect(terraBody.credits).toBe(5_000_000);
     expect(terraBody.population).toBeGreaterThan(0);
     expect(terraBody.shipCount).toBe(2);
-    expect(terraBody.facilityCount).toBe(6);
+    expect(terraBody.facilityCount).toBe(7);
     const earth = terraBody.locations.find((location: { bodyId: string | null }) => location.bodyId === "earth");
     expect(earth.name).toBe("Earth");
     expect(earth.warehouses[0].name).toBe("Quito Depot");
@@ -761,7 +768,7 @@ describe("acs world", () => {
     expect(standing).not.toHaveProperty("target_tons");
 
     const site = body.sites.find((row: { bodyId: string }) => row.bodyId === "earth");
-    for (const commodity of ["water_ice", "metal_ore", "rare_minerals", "propellant", "refined_metals", "life_support", "machinery_parts", "electronics"]) {
+    for (const commodity of COMMODITIES) {
       expect(site.inventory[commodity]).toEqual(expect.any(Number));
       for (const container of site.containers) expect(container.inventory[commodity]).toEqual(expect.any(Number));
     }
@@ -1180,7 +1187,7 @@ describe("acs world", () => {
       active: true,
       output: "metal_ore",
       inputs: {},
-      tonnesPerDay: 9.9,
+      tonnesPerDay: 3.6,
       inventory: null,
       askPrice: null,
       forSale: null,
@@ -2615,16 +2622,7 @@ async function pullOntoShip(ctx: AppContext, token: string, shipId: string, comm
   }
 }
 
-const COMMODITY_KEYS = new Set([
-  "water_ice",
-  "metal_ore",
-  "rare_minerals",
-  "propellant",
-  "refined_metals",
-  "life_support",
-  "machinery_parts",
-  "electronics",
-]);
+const COMMODITY_KEYS = new Set<string>(COMMODITIES);
 
 function badKeys(value: unknown, path = "$"): string[] {
   if (Array.isArray(value)) return value.flatMap((item, index) => badKeys(item, `${path}[${index}]`));
@@ -2712,19 +2710,24 @@ describe("facility sites and upkeep", () => {
     const ctx = await boot();
     const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
     const enceladus = rules.json().facilitySites.caps.find((row: { bodyId: string }) => row.bodyId === "enceladus");
-    expect(enceladus).toEqual({ bodyId: "enceladus", sites: 4, waterMines: 2, metalMines: null, rareMines: null });
+    expect(enceladus).toEqual({ bodyId: "enceladus", sites: 4, waterMines: 2, metalMines: null, rareMines: null, organicsMines: 1, helium3Mines: null });
     expect(rules.json().facilitySites.baseCreditsPerDay).toBe(25);
     expect(rules.json().facilitySites.addOnCreditsPerDay.shipyard).toBe(400);
+    expect(rules.json().facilitySites.addOnCreditsPerDay.extractor_organics).toBe(45);
+    expect(rules.json().facilitySites.addOnCreditsPerDay.harvester_helium_3).toBe(60);
+    expect(rules.json().facilitySites.addOnCreditsPerDay.factory_biotech).toBe(130);
     const moon = rules.json().facilitySites.caps.find((row: { bodyId: string }) => row.bodyId === "moon");
-    expect(moon.rareMines).toBeGreaterThanOrEqual(2);
+    expect(moon.rareMines).toBe(2);
+    expect(moon.helium3Mines).toBe(1);
+    expect(moon.organicsMines).toBeNull();
     const bodies = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
     const earth = bodies.json().find((row: { id: string }) => row.id === "earth");
     expect(earth.facilitySites.cap).toBe(16);
-    expect(earth.facilitySites.occupied).toBe(6);
-    expect(earth.facilitySites.unclaimed).toBe(10);
+    expect(earth.facilitySites.occupied).toBe(7);
+    expect(earth.facilitySites.unclaimed).toBe(9);
     const seededMoonRare = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'moon' AND kind = 'mine_rare'").get() as { n: number };
     expect(seededMoonRare.n).toBe(2);
-    expect(siteCount(ctx, "earth")).toBe(6);
+    expect(siteCount(ctx, "earth")).toBe(7);
     expect(siteCount(ctx, "moon")).toBe(6);
     expect(siteCount(ctx, "mars")).toBe(5);
     const collector = ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'collector' OR id = 'collector'").get();
@@ -3394,7 +3397,20 @@ describe("local exchange", () => {
   it("publishes reference prices and keeps every recipe in the black", async () => {
     const ctx = await boot();
     const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    expect(COMMODITIES).toHaveLength(11);
+    expect(rules.json().commodities).toEqual([...COMMODITIES]);
     expect(rules.json().referencePrices).toEqual({ ...REFERENCE_PRICES });
+    expect(REFERENCE_PRICES.organics).toBe(90);
+    expect(REFERENCE_PRICES.helium_3).toBe(500);
+    expect(REFERENCE_PRICES.biotech).toBe(1200);
+    expect(rules.json().localExchange.baseTargetTonsAtSiteCap10).toMatchObject({ organics: 80, helium_3: 15, biotech: 15 });
+    expect(TRANSFORMS.factory_life_support).toEqual({ out: "life_support", inputs: { water_ice: 0.5, organics: 0.4, refined_metals: 0.05 } });
+    expect(TRANSFORMS.factory_biotech).toEqual({ out: "biotech", inputs: { organics: 0.6, rare_minerals: 0.2, electronics: 0.3 } });
+    expect(BUILD.deep_liner?.materials.helium_3).toBe(4);
+    expect(BUILD.superfreighter?.materials.helium_3).toBe(2);
+    expect(BUILD.extractor_organics).toMatchObject({ capacity: 10, credits: 10000, days: 4, requiresDeposit: "organics", materials: { refined_metals: 8, machinery_parts: 4, electronics: 1 } });
+    expect(BUILD.harvester_helium_3).toMatchObject({ capacity: 3, credits: 18000, days: 5, requiresDeposit: "helium_3", materials: { refined_metals: 10, machinery_parts: 6, electronics: 2 } });
+    expect(BUILD.factory_biotech).toMatchObject({ capacity: 2, credits: 24000, days: 6, materials: { refined_metals: 12, machinery_parts: 8, electronics: 4 } });
     expect(rules.json().localExchange.spread).toBe(0.1);
     expect(rules.json().localExchange.bidFactor).toBe(0.9);
     expect(rules.json().localExchange.askFactor).toBe(1.1);
@@ -3403,6 +3419,7 @@ describe("local exchange", () => {
     expect(rules.json().localExchange.dailyDrift).toBe(0.15);
     const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
     const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
+    expect(recipes.exampleResponse.referencePrices).toEqual({ ...REFERENCE_PRICES });
     expect(recipes.exampleResponse.referencePrices.propellant).toBe(170);
     expect(recipes.exampleResponse.localExchange.dailyDrift).toBe(0.15);
     const market = schema.json().routes.find((route: { method: string; path: string }) => route.method === "GET" && route.path === "/api/markets/:bodyId");
@@ -3416,6 +3433,15 @@ describe("local exchange", () => {
     });
     expect(Math.min(...margins.map((row) => row.margin))).toBeGreaterThan(0);
     expect(margins.find((row) => row.name === "refinery_propellant")?.margin).toBe(42);
+    expect(margins.find((row) => row.name === "factory_life_support")?.margin).toBeGreaterThan(0);
+    expect(margins.find((row) => row.name === "factory_biotech")?.margin).toBeGreaterThan(0);
+    const life = rules.json().production.find((row: { facilityKind: string }) => row.facilityKind === "factory_life_support");
+    const biotech = rules.json().production.find((row: { facilityKind: string }) => row.facilityKind === "factory_biotech");
+    expect(life.inputsPerTonneOutput).toEqual({ water_ice: 0.5, organics: 0.4, refined_metals: 0.05 });
+    expect(life.output).toBe("life_support");
+    expect(biotech.inputsPerTonneOutput).toEqual({ organics: 0.6, rare_minerals: 0.2, electronics: 0.3 });
+    expect(biotech.output).toBe("biotech");
+    expect(schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes").exampleResponse.commodities).toEqual([...COMMODITIES]);
     expect(exchangeTargetMid(80, 60, 0)).toBe(320);
     expect(exchangeTargetMid(60, 60, 1_000_000)).toBe(15);
     expect(exchangeTargetMid(80, 100, 100)).toBeCloseTo(80, 6);
@@ -3426,12 +3452,12 @@ describe("local exchange", () => {
     const before = worldMoney(ctx);
     ctx.sim.advance(86400);
     const after = worldMoney(ctx);
-    expect(purseOf(ctx, "earth").credits).toBeCloseTo(1020, 3);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(1090, 3);
     expect(purseOf(ctx, "moon").credits).toBeCloseTo(450, 3);
     expect(purseOf(ctx, "mars").credits).toBeCloseTo(785, 3);
     expect(purseOf(ctx, "ceres").credits).toBe(0);
     expect(after.combined).toBeCloseTo(before.combined, 3);
-    expect(after.collector - before.collector).toBeCloseTo(1020 + 450 + 785, 3);
+    expect(after.collector - before.collector).toBeCloseTo(1090 + 450 + 785, 3);
     for (const bodyId of ["earth", "moon", "mars"]) {
       const purse = purseOf(ctx, bodyId);
       const committed = ctx.sim.db
@@ -4217,5 +4243,233 @@ describe("shipyard prices and build costs", () => {
     expect(play.body).not.toMatch(/Luna/);
     expect(play.body).toMatch(/not refunded/);
     expect(play.body).not.toContain("/api/sim/clock");
+  });
+});
+
+function heldTons(ctx: AppContext, corpName: string, bodyId: string, commodity: string): number {
+  const row = ctx.sim.db
+    .prepare(
+      `SELECT COALESCE(SUM(l.tons), 0) AS n
+       FROM lots l
+       JOIN containers c ON c.id = l.container_id
+       JOIN corporations corp ON corp.id = c.owner_corp_id
+       WHERE corp.name = ? AND c.body_id = ? AND l.commodity = ?`,
+    )
+    .get(corpName, bodyId, commodity) as { n: number };
+  return row.n;
+}
+
+function mineCounts(payload: { facilitySites: { mineCounts: Record<string, number> } }, deposit: string): number {
+  return payload.facilitySites.mineCounts[deposit] ?? 0;
+}
+
+describe("organics, helium-3, and biotech", () => {
+  it("seeds the new deposits, Earth extractor, and opening stock without over-cap sites", async () => {
+    const ctx = await boot();
+    const organicsRich: Record<string, number> = { earth: 0.9, titan: 0.85, venus: 0.7, mars: 0.2, enceladus: 0.2, ceres: 0.15 };
+    const organicsCaps: Record<string, number> = { earth: 3, titan: 3, venus: 3, mars: 1, enceladus: 1, ceres: 1 };
+    const heliumRich: Record<string, number> = { moon: 0.15, titan: 0.4, rhea: 0.5, iapetus: 0.45, titania: 0.65, oberon: 0.65, triton: 0.85, pluto: 0.55 };
+    const heliumCaps: Record<string, number> = { moon: 1, titan: 2, rhea: 2, iapetus: 2, titania: 2, oberon: 2, triton: 2, pluto: 2 };
+    for (const [bodyId, richness] of Object.entries(organicsRich)) {
+      expect(depositOf(bodyId, "organics")).toBe(richness);
+      expect(mineCapFor(bodyId, "organics")).toBe(organicsCaps[bodyId]);
+    }
+    for (const [bodyId, richness] of Object.entries(heliumRich)) {
+      expect(depositOf(bodyId, "helium_3")).toBe(richness);
+      expect(mineCapFor(bodyId, "helium_3")).toBe(heliumCaps[bodyId]);
+    }
+    expect(DEPOSITS.earth?.metal_ore).toBe(0.2);
+    expect(mineCapFor("earth", "metal_ore")).toBe(4);
+    expect(DEPOSITS.moon?.rare_minerals).toBe(0.3);
+    expect(mineCapFor("moon", "rare_minerals")).toBe(2);
+    expect(DEPOSITS.europa?.water_ice).toBe(0.9);
+    expect(DEPOSITS.psyche?.metal_ore).toBe(1);
+    for (const bodyId of Object.keys(SITE_CAPS)) {
+      for (const deposit of MINE_DEPOSITS) {
+        const richness = depositOf(bodyId, deposit);
+        const cap = mineCapFor(bodyId, deposit);
+        if (richness > 0) expect(cap).toBeGreaterThan(0);
+        else expect(cap).toBeNull();
+      }
+      if (!(bodyId in organicsRich)) expect(depositOf(bodyId, "organics")).toBe(0);
+      if (!(bodyId in heliumRich)) expect(depositOf(bodyId, "helium_3")).toBe(0);
+    }
+
+    const bodies = (await ctx.app.inject({ method: "GET", url: "/api/world/bodies" })).json() as Array<{
+      id: string;
+      deposits: Record<string, number>;
+      facilitySites: { cap: number; occupied: number; mineCaps: Record<string, number | null>; mineCounts: Record<string, number> };
+    }>;
+    const earth = bodies.find((body) => body.id === "earth");
+    const moon = bodies.find((body) => body.id === "moon");
+    expect(earth?.deposits.metal_ore).toBe(0.2);
+    expect(earth?.deposits.organics).toBe(0.9);
+    expect(earth?.facilitySites.occupied).toBe(7);
+    expect(earth?.facilitySites.occupied).toBeLessThanOrEqual(earth?.facilitySites.cap ?? 0);
+    expect(moon?.deposits.rare_minerals).toBe(0.3);
+    expect(moon?.facilitySites.mineCaps.rare_minerals).toBe(2);
+    expect(moon?.facilitySites.mineCounts.rare_minerals).toBe(2);
+    for (const body of bodies) {
+      expect(body.facilitySites.occupied).toBeLessThanOrEqual(body.facilitySites.cap);
+      for (const deposit of MINE_DEPOSITS) {
+        const cap = body.facilitySites.mineCaps[deposit];
+        const count = body.facilitySites.mineCounts[deposit] ?? 0;
+        if (cap == null) expect(count).toBe(0);
+        else expect(count).toBeLessThanOrEqual(cap);
+      }
+    }
+    const earthFacilities = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'earth'").get() as { n: number };
+    expect(earthFacilities.n).toBe(7);
+    const extractor = ctx.sim.db.prepare("SELECT id FROM facilities WHERE body_id = 'earth' AND kind = 'extractor_organics'").get() as { id: string };
+    const detail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${extractor.id}` });
+    expect(detail.json()).toMatchObject({ kind: "extractor_organics", output: "organics", capacity: 10, tonnesPerDay: 9 });
+    const right = ctx.sim.db.prepare("SELECT mine_right FROM sites WHERE facility_id = ?").get(extractor.id) as { mine_right: string };
+    expect(right.mine_right).toBe("organics");
+    const moonRare = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'moon' AND kind = 'mine_rare'").get() as { n: number };
+    expect(moonRare.n).toBe(2);
+
+    expect(heldTons(ctx, "Terra Directorate", "earth", "organics")).toBe(180);
+    expect(heldTons(ctx, "Luna Compact", "moon", "organics")).toBe(60);
+    expect(heldTons(ctx, "Mars Authority", "mars", "organics")).toBe(80);
+    const scarce = ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM lots WHERE commodity IN ('helium_3', 'biotech')").get() as { n: number };
+    expect(scarce.n).toBe(0);
+    expect(exchangeTons(ctx, "earth", "organics")).toBe(40);
+    expect(exchangeTons(ctx, "moon", "organics")).toBe(20);
+    expect(exchangeTons(ctx, "mars", "organics")).toBe(25);
+    for (const bodyId of exchangeBodyIds()) {
+      expect(exchangeTons(ctx, bodyId, "helium_3")).toBe(0);
+      expect(exchangeTons(ctx, bodyId, "biotech")).toBe(0);
+    }
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
+    for (const commodity of COMMODITIES) {
+      expect(market.json().commodities[commodity].referencePrice).toBe(REFERENCE_PRICES[commodity]);
+    }
+    expect(market.json().facilitySites.mineCaps).toMatchObject({ organics: 3, helium_3: null, metal_ore: 4 });
+    expect(market.json().facilitySites.mineCounts.organics).toBe(1);
+  });
+
+  it("enforces organics and helium-3 deposits, richness, mine slots, and mine rights", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "New Mines");
+    stockAt(ctx, corp.id, "mars", { refined_metals: 80, machinery_parts: 40, electronics: 10, life_support: 20 });
+    stockAt(ctx, corp.id, "moon", { refined_metals: 80, machinery_parts: 40, electronics: 10, life_support: 20 });
+    stockAt(ctx, corp.id, "earth", { refined_metals: 40, machinery_parts: 20, electronics: 4 });
+    stockAt(ctx, corp.id, "psyche", { refined_metals: 40, machinery_parts: 20, electronics: 4 });
+
+    const build = (bodyId: string, recipe: string, siteId?: string) =>
+      ctx.app.inject({
+        method: "POST",
+        url: "/api/construction",
+        headers: auth(corp.token),
+        payload: { bodyId, recipe, ...(siteId ? { siteId } : {}) },
+      });
+
+    const noOrganics = await build("moon", "extractor_organics");
+    expect(noOrganics.statusCode).toBe(400);
+    expect(noOrganics.json().error).toBe("no_deposit");
+    const noHelium = await build("earth", "harvester_helium_3");
+    expect(noHelium.statusCode).toBe(400);
+    expect(noHelium.json().error).toBe("no_deposit");
+    const bareRock = await build("psyche", "extractor_organics");
+    expect(bareRock.statusCode).toBe(400);
+    expect(bareRock.json().error).toBe("no_deposit");
+
+    const marsMine = await build("mars", "extractor_organics");
+    expect(marsMine.statusCode, marsMine.body).toBe(200);
+    const marsSite = marsMine.json().siteId as string;
+    const marsAgain = await build("mars", "extractor_organics");
+    expect(marsAgain.statusCode).toBe(400);
+    expect(marsAgain.json().error).toBe("mine_cap");
+    expect(marsAgain.json().message).toMatch(/organics mine cap is 1/);
+    ctx.sim.advance(4 * 86400);
+    const marsFac = (ctx.sim.db.prepare("SELECT facility_id FROM sites WHERE id = ?").get(marsSite) as { facility_id: string }).facility_id;
+    const marsDetail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${marsFac}` });
+    expect(marsDetail.json().tonnesPerDay).toBeCloseTo(2, 4);
+    expect(marsDetail.json().output).toBe("organics");
+    const scrapped = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${marsFac}/scrap`,
+      headers: auth(corp.token),
+      payload: {},
+    });
+    expect(scrapped.statusCode, scrapped.body).toBe(200);
+    expect(scrapped.json().mineRight).toBe("organics");
+    const marsBody = (await ctx.app.inject({ method: "GET", url: "/api/markets/mars" })).json();
+    expect(mineCounts(marsBody, "organics")).toBe(1);
+    const rebuild = await build("mars", "extractor_organics", marsSite);
+    expect(rebuild.statusCode, rebuild.body).toBe(200);
+    const during = (await ctx.app.inject({ method: "GET", url: "/api/markets/mars" })).json();
+    expect(mineCounts(during, "organics")).toBe(1);
+    const third = await build("mars", "extractor_organics");
+    expect(third.statusCode).toBe(400);
+    expect(third.json().error).toBe("mine_cap");
+
+    const helium = await build("moon", "harvester_helium_3");
+    expect(helium.statusCode, helium.body).toBe(200);
+    const moonSite = helium.json().siteId as string;
+    const heliumAgain = await build("moon", "harvester_helium_3");
+    expect(heliumAgain.statusCode).toBe(400);
+    expect(heliumAgain.json().error).toBe("mine_cap");
+    expect(heliumAgain.json().message).toMatch(/helium_3 mine cap is 1/);
+    ctx.sim.advance(5 * 86400);
+    const moonFac = (ctx.sim.db.prepare("SELECT facility_id, mine_right FROM sites WHERE id = ?").get(moonSite) as { facility_id: string; mine_right: string });
+    expect(moonFac.mine_right).toBe("helium_3");
+    const moonDetail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${moonFac.facility_id}` });
+    expect(moonDetail.json().tonnesPerDay).toBeCloseTo(0.45, 4);
+    expect(moonDetail.json().output).toBe("helium_3");
+    const moonScrap = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${moonFac.facility_id}/scrap`,
+      headers: auth(corp.token),
+      payload: {},
+    });
+    expect(moonScrap.json().mineRight).toBe("helium_3");
+    const kept = ctx.sim.db.prepare("SELECT facility_id, mine_right FROM sites WHERE id = ?").get(moonSite) as { facility_id: string | null; mine_right: string };
+    expect(kept.facility_id).toBeNull();
+    expect(kept.mine_right).toBe("helium_3");
+    const moonRebuild = await build("moon", "harvester_helium_3", moonSite);
+    expect(moonRebuild.statusCode, moonRebuild.body).toBe(200);
+    const moonDuring = (await ctx.app.inject({ method: "GET", url: "/api/markets/moon" })).json();
+    expect(mineCounts(moonDuring, "helium_3")).toBe(1);
+    const replaced = await build("moon", "mine_metal", moonSite);
+    expect(replaced.statusCode).toBe(400);
+    expect(replaced.json().error).toBe("site_busy");
+  });
+
+  it("draws life-support and biotech inputs, including organics", async () => {
+    const ctx = await boot();
+    const grower = await register(ctx, "Closed Loop");
+    const lab = await register(ctx, "Gene Works");
+    const dry = await register(ctx, "No Biomass");
+    stockAt(ctx, grower.id, "ceres", { water_ice: 10, organics: 10, refined_metals: 10, life_support: 10, machinery_parts: 10, electronics: 10 });
+    stockAt(ctx, lab.id, "ceres", { organics: 10, rare_minerals: 10, electronics: 10, life_support: 10, machinery_parts: 10, refined_metals: 10 });
+    stockAt(ctx, dry.id, "vesta", { water_ice: 10, refined_metals: 10, life_support: 5, machinery_parts: 5 });
+    const stamp = ctx.sim.simTime;
+    ctx.sim.db
+      .prepare("INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES (?, 'ceres', ?, 'factory_life_support', 'Loop', 2, 1, NULL, 1, ?)")
+      .run("fac_loop", grower.id, stamp);
+    ctx.sim.db
+      .prepare("INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES (?, 'ceres', ?, 'factory_biotech', 'Lab', 1, 1, NULL, 1, ?)")
+      .run("fac_lab", lab.id, stamp);
+    ctx.sim.db
+      .prepare("INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES (?, 'vesta', ?, 'factory_life_support', 'Dry', 2, 1, NULL, 1, ?)")
+      .run("fac_dry", dry.id, stamp);
+    ctx.sim.advance(86400);
+    expect(heldTons(ctx, "Closed Loop", "ceres", "organics")).toBeCloseTo(9.2, 4);
+    expect(heldTons(ctx, "Closed Loop", "ceres", "water_ice")).toBeCloseTo(9, 4);
+    expect(heldTons(ctx, "Closed Loop", "ceres", "refined_metals")).toBeCloseTo(9.9, 4);
+    expect(heldTons(ctx, "Closed Loop", "ceres", "life_support")).toBeCloseTo(11.92, 4);
+    expect(heldTons(ctx, "Gene Works", "ceres", "organics")).toBeCloseTo(9.4, 4);
+    expect(heldTons(ctx, "Gene Works", "ceres", "rare_minerals")).toBeCloseTo(9.8, 4);
+    expect(heldTons(ctx, "Gene Works", "ceres", "biotech")).toBeCloseTo(1, 4);
+    expect(heldTons(ctx, "No Biomass", "vesta", "water_ice")).toBeCloseTo(10, 4);
+    expect(heldTons(ctx, "No Biomass", "vesta", "refined_metals")).toBeCloseTo(10, 4);
+    expect(heldTons(ctx, "No Biomass", "vesta", "organics")).toBe(0);
+    expect(heldTons(ctx, "No Biomass", "vesta", "life_support")).toBeCloseTo(4.92, 4);
+    for (const id of shipClassIds()) {
+      if (id === "deep_liner") expect(BUILD[id]?.materials.helium_3).toBe(4);
+      else if (id === "superfreighter") expect(BUILD[id]?.materials.helium_3).toBe(2);
+      else expect(BUILD[id]?.materials.helium_3).toBeUndefined();
+    }
   });
 });
