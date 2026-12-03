@@ -333,6 +333,7 @@ export const DEPOSITS: Record<string, Partial<Record<Commodity, number>>> = {
   oberon: { water_ice: 0.5, metal_ore: 0.3, helium_3: 0.65 },
   triton: { water_ice: 0.75, rare_minerals: 0.35, helium_3: 0.85 },
   pluto: { water_ice: 0.85, rare_minerals: 0.2, helium_3: 0.55 },
+  eris: { helium_3: 0.9, rare_minerals: 0.65, water_ice: 0.85 },
 };
 
 export interface TransformRecipe {
@@ -466,6 +467,7 @@ export const SITE_CAPS: Record<string, BodySiteCaps> = {
   europa: { sites: 6, water: 3, metal: null, rare: null, organics: null, helium: null },
   triton: { sites: 6, water: 2, metal: null, rare: 2, organics: null, helium: 2 },
   pluto: { sites: 6, water: 3, metal: null, rare: 1, organics: null, helium: 2 },
+  eris: { sites: 6, water: 2, metal: null, rare: 2, organics: null, helium: 2 },
   ceres: { sites: 6, water: 3, metal: 1, rare: null, organics: 1, helium: null },
   psyche: { sites: 6, water: null, metal: 3, rare: 2, organics: null, helium: null },
   hektor: { sites: 6, water: 2, metal: 1, rare: null, organics: 2, helium: null },

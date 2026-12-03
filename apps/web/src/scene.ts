@@ -216,7 +216,9 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     if (focus.level === "system") {
       for (const body of BODIES) {
         if (!body.systemView || body.id === "sun") continue;
-        const period = Math.min(orbitalPeriodS(body.id), 400 * 86400 * 365);
+        // Pluto's year is about 248 Julian years. Eris's is about 563. A shorter
+        // cap leaves the outer polyline open.
+        const period = Math.min(orbitalPeriodS(body.id), 650 * 86400 * 365);
         const count = 160;
         const points: THREE.Vector3[] = [];
         for (let i = 0; i <= count; i++) points.push(scenePosition(position(body.id, t + (period * i) / count), t, focus));

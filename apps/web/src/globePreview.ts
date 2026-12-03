@@ -61,6 +61,7 @@ interface GlobeTarget {
 
 function roughnessFor(body: BodyDef): number {
   if (body.id === "bennu") return 0.96;
+  if (body.id === "eris") return 0.42;
   if (body.id === "chariklo") return 0.93;
   if (body.id === "hektor") return 0.94;
   if (body.id === "eros") return 0.82;

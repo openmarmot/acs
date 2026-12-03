@@ -59,6 +59,7 @@ const SPIN_S: Record<string, number> = {
   eros: 5.27 * 3600,
   hektor: 6.924 * 3600,
   chariklo: 7.004 * 3600,
+  eris: 25.9 * 3600,
 };
 
 /** Axial tilt relative to the ecliptic, degrees. Saturn's rings share this pivot. */
@@ -78,6 +79,7 @@ const loader = new THREE.TextureLoader();
 
 function roughnessFor(body: BodyDef): number {
   if (body.id === "bennu") return 0.96;
+  if (body.id === "eris") return 0.42;
   if (body.id === "chariklo") return 0.93;
   if (body.id === "hektor") return 0.94;
   if (body.id === "eros") return 0.82;
@@ -164,6 +166,7 @@ function fbm(x: number, y: number, seed: number): number {
 }
 
 function palette(id: string): { low: number[]; high: number[]; speckle: boolean; craters: number; rim: string } {
+  if (id === "eris") return { low: [148, 160, 174], high: [244, 247, 250], speckle: false, craters: 42, rim: "rgba(255, 255, 255, 0.72)" };
   if (id === "bennu") return { low: [10, 10, 12], high: [62, 60, 56], speckle: true, craters: 40, rim: "rgba(120, 116, 108, 0.22)" };
   if (id === "chariklo") return { low: [14, 16, 18], high: [118, 126, 134], speckle: true, craters: 70, rim: "rgba(198, 210, 220, 0.32)" };
   if (id === "hektor") return { low: [22, 10, 7], high: [118, 52, 30], speckle: false, craters: 84, rim: "rgba(176, 84, 48, 0.3)" };
@@ -174,7 +177,7 @@ function palette(id: string): { low: number[]; high: number[]; speckle: boolean;
   return { low: [58, 52, 46], high: [154, 144, 128], speckle: false, craters: 64, rim: "rgba(255, 255, 255, 0.1)" };
 }
 
-/** Rocky fallback for bodies with no published global map (Bennu, Eros, Hektor, Chariklo, Pallas, Psyche, Titania, Oberon). */
+/** Generated surface for bodies with no published global map. Eris is bright methane-nitrogen ice. The others are rock. */
 export function proceduralTexture(id: string): THREE.CanvasTexture {
   const width = 768;
   const height = 384;
@@ -204,6 +207,14 @@ export function proceduralTexture(id: string): THREE.CanvasTexture {
       } else if (id === "chariklo") {
         t *= 0.58 + 0.28 * grain;
         if (grain > 0.9) t = Math.min(1, t + 0.34);
+      } else if (id === "eris") {
+        const lat = Math.abs(v - 0.5) * 2;
+        const plain = fbm(u * 2.4, v * 1.6, seed + 11);
+        const frost = fbm(u * 9, v * 5, seed + 29);
+        t = 0.55 + 0.28 * n + 0.16 * plain;
+        if (frost > 0.58) t += 0.08;
+        if (lat > 0.72) t += 0.1 * ((lat - 0.72) / 0.28);
+        t = Math.min(1, Math.max(0.28, t));
       } else if (speckle && grain > 0.92) t = Math.min(1, t + 0.35);
       const i = (y * width + x) * 4;
       image.data[i] = low[0]! + (high[0]! - low[0]!) * t;
@@ -217,10 +228,12 @@ export function proceduralTexture(id: string): THREE.CanvasTexture {
   for (let i = 0; i < craters; i++) {
     const cx = rng(i + 1) * width;
     const cy = rng(i + 40) * height;
-    const r = 2 + rng(i + 80) * (id === "bennu" ? 8 : id === "chariklo" ? 14 : id === "hektor" ? 16 : id === "eros" ? 22 : speckle ? 10 : 18);
+    const r = 2 + rng(i + 80) * (id === "bennu" ? 8 : id === "eris" ? 12 : id === "chariklo" ? 14 : id === "hektor" ? 16 : id === "eros" ? 22 : speckle ? 10 : 18);
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(0, 0, 0, ${0.16 + rng(i + 7) * (id === "bennu" ? 0.35 : 0.25)})`;
+    ctx.fillStyle = id === "eris"
+      ? `rgba(118, 132, 148, ${0.16 + rng(i + 7) * 0.14})`
+      : `rgba(0, 0, 0, ${0.16 + rng(i + 7) * (id === "bennu" ? 0.35 : 0.25)})`;
     ctx.fill();
     ctx.beginPath();
     ctx.arc(cx, cy, r * 0.72, 0, Math.PI * 2);
@@ -237,6 +250,22 @@ export function proceduralTexture(id: string): THREE.CanvasTexture {
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.fillStyle = `rgba(150, 146, 138, ${0.25 + rng(i + 340) * 0.45})`;
       ctx.fill();
+    }
+  }
+  if (id === "eris") {
+    for (let i = 0; i < 7; i++) {
+      const cx = rng(i + 400) * width;
+      const cy = rng(i + 440) * height;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(rng(i + 560) * Math.PI);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 36 + rng(i + 480) * 84, 16 + rng(i + 520) * 32, 0, 0, Math.PI * 2);
+      ctx.fillStyle = i % 2 === 0
+        ? `rgba(232, 238, 244, ${0.28 + rng(i + 600) * 0.22})`
+        : `rgba(168, 180, 194, ${0.14 + rng(i + 600) * 0.12})`;
+      ctx.fill();
+      ctx.restore();
     }
   }
   const texture = new THREE.CanvasTexture(canvas);

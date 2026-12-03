@@ -143,6 +143,12 @@ const GM = {
    */
   chariklo: 0.42048,
   pluto: 869.61,
+  /**
+   * Holler et al. 2021 AJ system mass 1.6466e22 kg.
+   * G = 6.67430e-20 km^3 kg^-1 s^-2. Dysnomia is a negligible fraction.
+   * JPL lists GM as n.a. km^3/s^2.
+   */
+  eris: 1098.99,
 };
 
 /**
@@ -181,8 +187,10 @@ export const BODIES: BodyDef[] = [
   { id: "oberon", name: "Oberon", kind: "moon", parentId: "uranus", mu: GM.oberon, radiusKm: 761.4, color: "#b7c0c4", systemView: false, orbit: fixed(GM.uranus, 583520, 0.0014, 0.058, 167.0, 104.0, 210.0) },
   { id: "triton", name: "Triton", kind: "moon", parentId: "neptune", mu: GM.triton, radiusKm: 1353.4, color: "#d7cfc4", systemView: false, orbit: fixed(GM.neptune, 354759, 0.000016, 156.865, 177.6, 344.0, 352.0) },
 
-  // J2000.0 osculating elements, heliocentric ecliptic, JPL Horizons.
+  // J2000.0 osculating elements, heliocentric ecliptic, JPL Horizons (epoch 2451545.0).
   // Radii are the JPL volume-equivalent spheres (Bennu diameter 0.48444 km, Eros 16.84 km, Hektor 225 km, Chariklo Horizons RAD 151 km).
+  // Eris radius is the Sicardy et al. 2011 occultation sphere, 1163 km. Horizons lists RAD as n.a.
+  // Eris a is the J2000.0 osculating axis, 68.140 AU. A later SBDB epoch quotes about 67.9 AU.
   { id: "bennu", name: "Bennu", kind: "asteroid", parentId: "sun", mu: GM.bennu, radiusKm: 0.24222, color: "#8e98a6", systemView: true, orbit: fixed(MU_SUN, 1.128923 * AU_KM, 0.204652, 6.0255, 2.1785, 65.6719, 35.418) },
   { id: "eros", name: "Eros", kind: "asteroid", parentId: "sun", mu: GM.eros, radiusKm: 8.42, color: "#d2b48c", systemView: true, orbit: fixed(MU_SUN, 1.458339 * AU_KM, 0.222759, 10.8284, 304.4157, 178.6459, 57.6923) },
   { id: "ceres", name: "Ceres", kind: "dwarf", parentId: "sun", mu: GM.ceres, radiusKm: 469.7, color: "#c8c2b4", systemView: true, orbit: fixed(MU_SUN, 2.7658 * AU_KM, 0.0785, 10.593, 80.305, 73.597, 77.372) },
@@ -192,6 +200,7 @@ export const BODIES: BodyDef[] = [
   { id: "hektor", name: "Hektor", kind: "asteroid", parentId: "sun", mu: GM.hektor, radiusKm: 112.5, color: "#6e3828", systemView: true, orbit: fixed(MU_SUN, 5.209383 * AU_KM, 0.023137, 18.2102, 342.7908, 179.2554, 313.6517) },
   { id: "chariklo", name: "Chariklo", kind: "asteroid", parentId: "sun", mu: GM.chariklo, radiusKm: 151, color: "#6d757e", systemView: true, orbit: fixed(MU_SUN, 15.751560 * AU_KM, 0.16998884, 23.390016, 300.441654, 241.602928, 337.237434) },
   { id: "pluto", name: "Pluto", kind: "dwarf", parentId: "sun", mu: GM.pluto, radiusKm: 1188.3, color: "#d2bfae", systemView: true, orbit: fixed(MU_SUN, 39.482 * AU_KM, 0.2488, 17.16, 110.299, 113.834, 14.53) },
+  { id: "eris", name: "Eris", kind: "dwarf", parentId: "sun", mu: GM.eris, radiusKm: 1163, color: "#d5dee6", systemView: true, orbit: fixed(MU_SUN, 68.13986865 * AU_KM, 0.4325050983, 43.74050564, 36.12852074, 150.84480964, 194.290341) },
 ];
 
 const BY_ID = new Map(BODIES.map((b) => [b.id, b]));
