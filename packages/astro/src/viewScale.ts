@@ -7,7 +7,7 @@ import { dot, norm, scale, sub, type Vec3 } from "./math.js";
  * module only maps those positions and the catalog mean radii into a view.
  *
  * System view: heliocentric distance uses a square root (`16 * sqrt(au)`), so
- * Neptune still fits. Body radii keep their real ratios (Jupiter is about 11
+ * Neptune still fits and Eris's aphelion stays near 158 display units. Body radii keep their real ratios (Jupiter is about 11
  * Earth radii). A true Sun would hide the inner planets, so the photosphere is
  * capped to leave a gap outside Mercury at perihelion. It is still the largest body.
  *

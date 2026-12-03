@@ -25,11 +25,33 @@ describe("view scale", () => {
     expect(at(4)).toBeCloseTo(32, 8);
     expect(at(0.25)).toBeCloseTo(8, 8);
     let prev = 0;
-    for (const au of [0.3, 1, 5.2, 9.5, 30, 39]) {
+    for (const au of [0.3, 1, 5.2, 9.5, 30, 39, 68.14, 97.61]) {
       const d = at(au);
       expect(d).toBeGreaterThan(prev);
       prev = d;
     }
+  });
+
+  it("keeps Eris's inclined aphelion on the compressed system scale", () => {
+    const orbit = getBody("eris").orbit;
+    expect(orbit?.model).toBe("fixed");
+    if (!orbit || orbit.model !== "fixed") return;
+    expect(orbit.e).toBeGreaterThan(0.4);
+    expect(orbit.iDeg).toBeGreaterThan(40);
+    const apAu = (orbit.aKm / AU_KM) * (1 + orbit.e);
+    const periAu = (orbit.aKm / AU_KM) * (1 - orbit.e);
+    expect(apAu).toBeGreaterThan(90);
+    expect(apAu).toBeLessThan(110);
+    const shown = norm(viewOffset({ x: apAu * AU_KM, y: 0, z: 0 }, 0, system));
+    const peri = norm(viewOffset({ x: periAu * AU_KM, y: 0, z: 0 }, 0, system));
+    expect(shown).toBeGreaterThan(16 * Math.sqrt(30));
+    expect(shown).toBeCloseTo(16 * Math.sqrt(apAu), 6);
+    expect(shown).toBeLessThan(180);
+    expect(peri).toBeGreaterThan(16 * Math.sqrt(30));
+    expect(peri).toBeLessThan(shown);
+    const tilted = viewOffset({ x: 0, y: 0, z: apAu * AU_KM }, 0, system);
+    expect(norm(tilted)).toBeCloseTo(shown, 6);
+    expect(Number.isFinite(tilted.z)).toBe(true);
   });
 
   it("keeps real radius ratios in the system view and draws the Sun largest", () => {

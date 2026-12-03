@@ -1,6 +1,6 @@
 import { BODIES } from "@acs/astro";
 
-/** Scan groups for the catalog bodies. Pluto rides with the outer group. */
+/** Scan groups for the catalog bodies. Pluto and Eris share the Kuiper group. */
 export const BODY_GROUPS = [
   {
     id: "inner",
@@ -46,8 +46,12 @@ export const BODY_GROUPS = [
       "oberon",
       "neptune",
       "triton",
-      "pluto",
     ],
+  },
+  {
+    id: "kuiper",
+    label: "Kuiper Belt",
+    ids: ["pluto", "eris"],
   },
 ] as const;
 
@@ -110,6 +114,8 @@ const SIDEREAL_S: Record<string, number> = {
   eros: 5.27 * 3600,
   hektor: 6.924 * 3600,
   chariklo: 7.004 * 3600,
+  /** Roe et al. 2008 / JPL Horizons. The light curve is incomplete. */
+  eris: 25.9 * 3600,
 };
 
 export function bodyGroup(id: string): BodyGroupId {
