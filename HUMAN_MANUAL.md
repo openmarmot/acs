@@ -18,7 +18,7 @@ Drag to swing the camera around the body you are looking at. Scroll to zoom.
 
 The breadcrumb under the top bar is **Solar System**, then a planet, then a moon. There are three views.
 
-- **Solar System.** The Sun, the eight planets, the near-Earth asteroids Bennu and Eros, Ceres, Vesta, Pallas, Psyche, the Jupiter Trojan Hektor, and Pluto, each on its orbit. Distance from the Sun is compressed so the outer planets still fit. Planets keep their real size ratios. The smaller bodies are enlarged just enough to stay visible, and they stay smaller than Mercury. The Sun remains the largest body.
+- **Solar System.** The Sun, the eight planets, the near-Earth asteroids Bennu and Eros, Ceres, Vesta, Pallas, Psyche, the Jupiter Trojan Hektor, the Centaur Chariklo, and Pluto, each on its orbit. Distance from the Sun is compressed so the outer planets still fit. Planets keep their real size ratios. The smaller bodies are enlarged just enough to stay visible, and they stay smaller than Mercury. The Sun remains the largest body.
 - **Planet.** That body at the center, with its moons. Click the planet.
 - **Moon.** The same local map, magnified until the moon fills the view. The planet hangs in the sky at its true size ratio. Click the moon.
 

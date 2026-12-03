@@ -23,6 +23,11 @@ export const BODY_GROUPS = [
     ids: ["hektor"],
   },
   {
+    id: "centaur",
+    label: "Centaurs",
+    ids: ["chariklo"],
+  },
+  {
     id: "outer",
     label: "Gas/Ice Giants & Moons",
     ids: [
@@ -104,6 +109,7 @@ const SIDEREAL_S: Record<string, number> = {
   bennu: 4.296061 * 3600,
   eros: 5.27 * 3600,
   hektor: 6.924 * 3600,
+  chariklo: 7.004 * 3600,
 };
 
 export function bodyGroup(id: string): BodyGroupId {

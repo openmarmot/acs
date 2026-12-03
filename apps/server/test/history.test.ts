@@ -80,7 +80,7 @@ describe("market aggregate, trades, and daily history", () => {
     expect(body.simTime).toBe(ctx.sim.simTime);
     expect(body.fee).toBe(FEE);
     const ids = exchangeBodyIds();
-    expect(ids).toHaveLength(26);
+    expect(ids).toHaveLength(27);
     expect(body.markets.map((market: { bodyId: string }) => market.bodyId)).toEqual(ids);
     const earth = body.markets.find((market: { bodyId: string }) => market.bodyId === "earth");
     expect(earth.name).toBe("Earth");
@@ -380,11 +380,11 @@ describe("market aggregate, trades, and daily history", () => {
 
     const markets = await ctx.app.inject({ method: "GET", url: "/api/markets" });
     expect(markets.statusCode, markets.body).toBe(200);
-    expect(markets.json().markets).toHaveLength(26);
+    expect(markets.json().markets).toHaveLength(27);
     const frontier = (markets.json().markets as Array<{ bodyId: string; localExchange: { active: boolean; purse: number } }>).filter(
-      (market) => market.bodyId === "bennu" || market.bodyId === "eros" || market.bodyId === "hektor",
+      (market) => market.bodyId === "bennu" || market.bodyId === "eros" || market.bodyId === "hektor" || market.bodyId === "chariklo",
     );
-    expect(frontier.map((market) => market.bodyId).sort()).toEqual(["bennu", "eros", "hektor"]);
+    expect(frontier.map((market) => market.bodyId).sort()).toEqual(["bennu", "chariklo", "eros", "hektor"]);
     expect(frontier.every((market) => market.localExchange.active && market.localExchange.purse === 0)).toBe(true);
     const trades = await ctx.app.inject({ method: "GET", url: "/api/trades?corpId=corp_old" });
     expect(trades.statusCode, trades.body).toBe(200);
