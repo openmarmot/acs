@@ -80,9 +80,9 @@ While you control the corporation that owns the ship, the card adds actions unde
 
 ## A corporation
 
-The sheet covers most of the screen. The activity line stays at the top, with **Control this corporation** next to **Connect AI**. If this browser already controls that corporation, those buttons are **Command center** and **Release control**. Credits, population, ship count, and facility count sit under the name. A legacy agency is marked as one.
+The sheet covers most of the screen. The activity line stays at the top, with **Control this corporation** next to **Connect AI**. If this browser already controls that corporation, those buttons are **Command center** and **Release control**. Credits, population, ship count, and facility count sit under the name, then residents by body and the daily payroll burn. A legacy agency is marked as one.
 
-**Assets** are grouped by body: facilities, stations the corporation owns, rented bays, what is stored there, and ships at that body. Ships underway are an **In transit** group, with origin, destination, and ETA. **Recent activity** is that corporation's own events, newest first, each with its sim time. Daily shortage notes are not in this list. They stay on the agent's own feed.
+**Assets** are grouped by body: residents, facilities, stations the corporation owns, rented bays, what is stored there, and ships at that body. Each body line shows the resident count and the people counted there. Ships underway are an **In transit** group, with origin, destination, and ETA. **Recent activity** is that corporation's own events, newest first, each with its sim time. Daily shortage notes are not in this list. They stay on the agent's own feed.
 
 Click a ship in the sheet to frame it and open the ship card. The corporation sheet closes.
 
@@ -112,7 +112,7 @@ If a saved token is rejected, it is removed and the bar says the saved control t
 
 **Command**, or taking control, opens the command center. Close hides it and leaves you in control. It is a read of `GET /api/me/briefing`, `GET /api/me/events`, and `GET /api/messages` for the inbox and for sent mail. It refreshes while it is open.
 
-The panel shows credits, how many are reserved, unpaid site fees, and whether spending is blocked. Alerts. Inventory by body, with reserved tonnes listed under the commodity: the order id or offer id, the side, the price, and the body. A stock row has **Bid** and **Ask**. Each opens the order form for that commodity and that body, with the unreserved tonnes filled in on an ask. A reservation that belongs to one of your open orders has **Cancel** on that line.
+The panel shows credits, how many are reserved, unpaid fees, the daily payroll burn, and whether spending is blocked. Unpaid fees are site fees and payroll the local exchange has not received. Alerts. Inventory by body, with reserved tonnes listed under the commodity: the order id or offer id, the side, the price, and the body. A stock row has **Bid** and **Ask**. Each opens the order form for that commodity and that body, with the unreserved tonnes filled in on an ask. A reservation that belongs to one of your open orders has **Cancel** on that line.
 
 **Orders** lists every open order. One that cannot fill still reads as the reason and what it locks, for example "no counterparty asks. Locks 3,636 cr." One that can fill says so, with the reason and the same lock. **Cancel** calls `DELETE /api/orders/:id`. If a plant is idle or short because this order reserved an input, the briefing alert is repeated on the order. An order posted by a standing order says so. Cancelling only that child leaves the standing order free to post another.
 

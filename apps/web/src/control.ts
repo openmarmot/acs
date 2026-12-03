@@ -272,6 +272,10 @@ export interface BriefingView {
     reservedCredits: number;
     unpaidFees: number;
     spendingBlocked: boolean;
+    population: number;
+    residentCount: number;
+    payrollPerDay: number;
+    payrollPerPersonDay: number;
   };
   alerts: string[];
   facilitySites: FacilityBodyView[];
@@ -706,6 +710,10 @@ export function parseBriefing(value: unknown): BriefingView | null {
       reservedCredits: asNumber(corp.reservedCredits) ?? 0,
       unpaidFees: asNumber(corp.unpaidFees) ?? 0,
       spendingBlocked: corp.spendingBlocked === true || (asNumber(corp.credits) ?? 0) <= 1e-9,
+      population: asNumber(corp.population) ?? 0,
+      residentCount: asNumber(corp.residentCount) ?? 0,
+      payrollPerDay: asNumber(corp.payrollPerDay) ?? 0,
+      payrollPerPersonDay: asNumber(corp.payrollPerPersonDay) ?? 0,
     },
     alerts: asArray(root.alerts).filter((alert): alert is string => typeof alert === "string" && alert.trim() !== ""),
     facilitySites: parseFacilitySites(root.facilitySites),

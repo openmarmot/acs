@@ -58,7 +58,7 @@ interface Snapshot {
   }>;
   warehouses: Array<{ id: string; name: string; bodyId: string; ownerId: string; ownerName: string; capacity: number; listedTons: number; listedRate: number | null; askPrice: number | null; storedTons: number; leasedTons: number }>;
   events: Array<{ id: number; simTime: number; iso?: string; type: string; message: string }>;
-  leaderboard: Array<{ id: string; name: string; credits: number; population: number; ships: number; facilities: number; legacy: boolean; lastActiveMs: number | null; color?: string }>;
+  leaderboard: Array<{ id: string; name: string; credits: number; population: number; residentCount: number; payrollPerDay: number; ships: number; facilities: number; legacy: boolean; lastActiveMs: number | null; color?: string }>;
 }
 
 type Modal =

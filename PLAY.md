@@ -44,9 +44,9 @@ Commodities: `water_ice`, `metal_ore`, `rare_minerals`, `organics`, `helium_3`, 
 
 Dry cargo sits in a container: your warehouse, a bay you rent, or a ship's hold. Propellant in a tank is not a container and is not part of site inventory. A propellant purchase, accepted offer, or unload goes to your warehouse, then a bay, then a tank on a ship orbiting there with no filed flight, and not into a dry hold. A propellant refinery stores output only in your warehouse or a bay. The local exchange on a body buys and sells only on that body's order book, from its own stock and purse. It is not a corporation. Legacy agencies are ordinary corporations.
 
-Commodity trades and asset purchases charge the buyer 1% (`fee` is `0.01`). The fee is destroyed. The seller receives the price. Incoming credits, including that price, pay unpaid site fees first. A buy reserves `quantity * price * 1.01` until it fills or you cancel it.
+Commodity trades and asset purchases charge the buyer 1% (`fee` is `0.01`). The fee is destroyed. The seller receives the price. Incoming credits, including that price, pay unpaid fees first. A buy reserves `quantity * price * 1.01` until it fills or you cancel it.
 
-Owned facility plots pay a daily site fee from `GET /api/world/recipes` `facilitySites`. The fee can drive `credits` below 0. `unpaidFees` is the part the local exchange has not received. Credits that were paid enter the purse of the body the site stands on. Repaying `unpaidFees` returns those credits to the same body purses. Actions that cost credits are refused when `credits` are at or below 0, and when the balance after the cost would be below 0. The local exchange is not a corporation.
+Owned facility plots pay a daily site fee from `GET /api/world/recipes` `facilitySites`. Payroll uses the same balance. Either charge can drive `credits` below 0. `unpaidFees` is the part of site fees and payroll the local exchange has not received. Credits that were paid enter the purse of the body the charge was for. Repaying `unpaidFees` returns those credits to the same body purses, in body-id order. Actions that cost credits are refused when `credits` are at or below 0, and when the balance after the cost would be below 0. The local exchange is not a corporation.
 
 ## Briefing and events
 
@@ -257,8 +257,14 @@ The clock runs while the server runs (default 240× on a new world; a stored spe
 
 ## Population
 
-Workforce is ship crew plus workers at active facilities. They consume `life_support` and `electronics` where they work. Facilities and orbiting ships also consume `machinery_parts`. Reserved tonnes are skipped. A filed ship's hold is not site stock, so the colony cannot eat it. Ships in transit draw life support, electronics, and parts from the hold. A short draw emits an `alert`. Miss life support and facility `condition` falls, not below the floor in `GET /api/world/recipes`. Output scales with condition. Propellant is only burned for launches.
+People at a body are workers at active facilities, crews of ships orbiting that body, and that corporation's `residents` there. Total population adds crews of ships in transit. `residents` is a static count. A new corporation starts at 0 everywhere. Unmet demand does not remove residents. The seeded counts are Terra Directorate 4,000 on Earth, Mars Authority 1,800 on Mars, and 1,200 on the Moon. Those counts are the only difference. Every corporation follows the same rules.
 
-Per person per game-day: `0.002` t `life_support` and `0.00008` t `electronics`. Each facility draws `0.04` t `machinery_parts` per game-day, each ship `0.02` t. The tables are `population`, `upkeep`, and `condition` on `GET /api/world/recipes`.
+People at a body consume `life_support`, `electronics`, and `biotech` from local storage. Reserved tonnes are skipped. A filed ship's hold is not site stock, so the colony cannot eat it. Ships in transit draw `life_support` and `electronics` from the hold. They do not draw `biotech`. Facilities and orbiting ships also consume `machinery_parts`. A short draw emits an `alert`.
+
+Miss `life_support` and facility `condition` falls, not below the floor in `GET /api/world/recipes`. Output scales with condition. Miss `electronics` or `biotech` and output is also multiplied by `1 - 0.10 * (1 - electronics fulfillment) - 0.05 * (1 - biotech fulfillment)`, from 0.85 to 1. Missing `electronics` or `biotech` does not change `condition`. Propellant is only burned for launches.
+
+Per person per game-day: `0.002` t `life_support`, `0.00008` t `electronics`, and `0.00004` t `biotech`. Each facility draws `0.04` t `machinery_parts` per game-day, each ship `0.02` t.
+
+Every corporation pays payroll on its total population. The rate is `2 * (1 + population / 5000)` credits per person per game-day. The charge at a body follows the people billed there. Crews in transit are charged to the corporation's home body (the body with the most local people), otherwise the ship's last body, otherwise the nearest body, otherwise Earth. Paid credits enter that body's local exchange purse. Unpaid payroll uses the same `unpaidFees` balance and body-id repayment as site fees. The tables are `population`, `upkeep`, and `condition` on `GET /api/world/recipes`.
 
 Mines pull from deposits and the deposit does not shrink. Refineries and factories turn inputs into `propellant`, `refined_metals`, `life_support`, `machinery_parts`, `electronics`, and `biotech`. Inputs per tonne and the recipe's nominal rate are `production` on `GET /api/world/recipes`. The plant you own may have a different `capacity`. A propellant refinery stores output in your warehouse or a rented bay only. A full ground store stops that output. It does not fill a ship tank or a dry hold.

@@ -1,10 +1,14 @@
 import {
   BODIES,
   DEFAULT_EPOCH_S,
+  arcPosition,
+  bodyState,
+  norm,
   planRoutes,
   propellantForLoadedTank,
   semiMajorAxisAu,
   simTimeToIso,
+  sub,
   sunDistanceAu,
   tryBody,
   type RouteOption,
@@ -19,6 +23,7 @@ import {
   DEFAULT_OFFER_TTL_S,
   DEFAULT_SPEED,
   DEPOSITS,
+  BIOTECH_PER_PERSON_DAY,
   ELEC_PER_PERSON_DAY,
   EXCHANGE_CLAMP_MAX,
   EXCHANGE_CLAMP_MIN,
@@ -34,6 +39,7 @@ import {
   PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
   REFERENCE_PRICES,
+  SEEDED_RESIDENTS,
   SEEDED_YARD_PRICES,
   SHIP_CLASSES,
   isShipClass,
@@ -44,6 +50,8 @@ import {
   dailySiteFee,
   depositOf,
   driftExchangeMid,
+  outputEfficiency,
+  payrollPerPersonDay,
   exchangeAskPrice,
   exchangeBidPrice,
   exchangeBodyIds,
@@ -267,6 +275,8 @@ interface CorpLocation {
   }>;
   ships: ObserverShip[];
   inventory: Record<string, number>;
+  residents: number;
+  people: number;
 }
 
 type Listener = () => void;
@@ -2955,8 +2965,9 @@ export class Simulation {
     }
   }
 
-  private chargeSiteFees(days: number): void {
-    if (days <= 0) return;
+  private chargeSiteFees(days: number): Set<string> {
+    const crossed = new Set<string>();
+    if (days <= 0) return crossed;
     const sites = all<SiteRow>(this.db, "SELECT * FROM sites");
     const fees = new Map<string, { corpId: string; bodyId: string; fee: number }>();
     for (const site of sites) {
@@ -2988,6 +2999,7 @@ export class Simulation {
       const corp = this.requireCorp(corpId);
       const nextUnpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
       if (!(prevUnpaid <= 1e-8 && nextUnpaid > 1e-8)) continue;
+      crossed.add(corpId);
       this.log(
         "site_fee",
         `${corp.name} owes ${nextUnpaid} cr in unpaid site fees. Spending is blocked until those fees are paid. This tick charged ${result.charged} cr; ${result.paid} cr reached the local exchange.`,
@@ -3000,6 +3012,62 @@ export class Simulation {
             short: result.short,
             unpaidFees: nextUnpaid,
             credits: corp.credits,
+          },
+        },
+      );
+    }
+    for (const corp of all<{ id: string }>(this.db, "SELECT id FROM corporations")) this.releaseOverReserved(corp.id);
+    return crossed;
+  }
+
+  /**
+   * Daily payroll for total population. Same purse, negative-credit, and
+   * body-id repayment path as site fees. A private payroll event is written
+   * when payroll itself opens the arrears, or when it shorts on the same tick
+   * site fees opened them.
+   */
+  private chargePayroll(days: number, siteFeeCrossed: Set<string>): void {
+    if (days <= 0) return;
+    const corps = all<Corp>(this.db, "SELECT * FROM corporations ORDER BY id ASC");
+    for (const corp of corps) {
+      const population = this.population(corp.id);
+      if (population <= 0) continue;
+      const rate = payrollPerPersonDay(population);
+      const assignment = [...this.payrollAssignment(corp.id).entries()]
+        .filter(([, people]) => people > 0)
+        .sort((a, b) => a[0].localeCompare(b[0]));
+      const prevUnpaid = tons(Math.max(0, this.requireCorp(corp.id).unpaid_fees ?? 0));
+      let charged = 0;
+      let paid = 0;
+      let short = 0;
+      const bodies: Array<{ bodyId: string; people: number; charged: number; paid: number; short: number }> = [];
+      for (const [bodyId, people] of assignment) {
+        const result = this.chargeBodyFee(corp.id, bodyId, rate * people * days);
+        charged = tons(charged + result.charged);
+        paid = tons(paid + result.paid);
+        short = tons(short + result.short);
+        bodies.push({ bodyId, people, charged: result.charged, paid: result.paid, short: result.short });
+      }
+      const fresh = this.requireCorp(corp.id);
+      const nextUnpaid = tons(Math.max(0, fresh.unpaid_fees ?? 0));
+      const opened = prevUnpaid <= 1e-8 && nextUnpaid > 1e-8 && short > 1e-8;
+      const shared = short > 1e-8 && siteFeeCrossed.has(corp.id);
+      if (!opened && !shared) continue;
+      this.log(
+        "payroll",
+        `${corp.name} owes ${nextUnpaid} cr in unpaid payroll. Spending is blocked until those fees are paid. This tick charged ${charged} cr; ${paid} cr reached the local exchange.`,
+        {
+          corpId: corp.id,
+          public: false,
+          payload: {
+            population,
+            perPersonPerDay: tons(rate),
+            charged,
+            paid,
+            short,
+            unpaidFees: nextUnpaid,
+            credits: fresh.credits,
+            bodies,
           },
         },
       );
@@ -3333,24 +3401,32 @@ export class Simulation {
   private economy(step: number): void {
     const days = step / 86400;
     if (days <= 0) return;
-    this.chargeSiteFees(days);
+    const siteFeeCrossed = this.chargeSiteFees(days);
+    this.chargePayroll(days, siteFeeCrossed);
     this.refreshExchange();
     const corps = all<Corp>(this.db, "SELECT * FROM corporations");
     for (const corp of corps) {
       const bodies = new Set<string>();
       for (const fac of all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ? AND active = 1", corp.id)) bodies.add(fac.body_id);
       for (const ship of all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ? AND state = 'orbiting'", corp.id)) bodies.add(ship.body_id);
+      for (const row of this.residentRows(corp.id)) bodies.add(row.bodyId);
+      const efficiency = new Map<string, number>();
       for (const bodyId of bodies) {
         const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ? AND body_id = ? AND active = 1", corp.id, bodyId);
         const ships = all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ? AND body_id = ? AND state = 'orbiting'", corp.id, bodyId);
-        const people = facilities.reduce((s, f) => s + (WORKERS[f.kind] ?? 20), 0) + ships.reduce((s, sh) => s + sh.crew, 0);
+        const people = this.people(corp.id, bodyId);
         const lifeNeed = people * LIFE_PER_PERSON_DAY * days;
         const elecNeed = people * ELEC_PER_PERSON_DAY * days;
+        const bioNeed = people * BIOTECH_PER_PERSON_DAY * days;
         const lifeGot = lifeNeed > 0 ? this.draw(corp.id, bodyId, "life_support", lifeNeed) : 0;
-        this.draw(corp.id, bodyId, "electronics", elecNeed);
+        const elecGot = elecNeed > 0 ? this.draw(corp.id, bodyId, "electronics", elecNeed) : 0;
+        const bioGot = bioNeed > 0 ? this.draw(corp.id, bodyId, "biotech", bioNeed) : 0;
         const partsNeed = (facilities.length * PARTS_PER_FACILITY_DAY + ships.length * PARTS_PER_SHIP_DAY) * days;
         this.draw(corp.id, bodyId, "machinery_parts", partsNeed);
         const fulfill = lifeNeed <= 1e-9 ? 1 : lifeGot / lifeNeed;
+        const elecFulfill = elecNeed <= 1e-12 ? 1 : elecGot / elecNeed;
+        const bioFulfill = bioNeed <= 1e-12 ? 1 : bioGot / bioNeed;
+        efficiency.set(bodyId, outputEfficiency(elecFulfill, bioFulfill));
         for (const fac of facilities) {
           const condition =
             fulfill < 0.999
@@ -3364,25 +3440,26 @@ export class Simulation {
       }
       const flying = all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ? AND state = 'in_transit'", corp.id);
       for (const ship of flying) this.drawTransitUpkeep(ship, days);
-      this.produce(corp.id, days);
+      this.produce(corp.id, days, efficiency);
       for (const message of this.reservationAlerts(corp.id)) this.noteAlert(corp.id, message);
     }
     this.accrueRent(days);
   }
 
-  private produce(corpId: string, days: number): void {
+  private produce(corpId: string, days: number, efficiency: Map<string, number>): void {
     const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ? AND active = 1", corpId);
     for (const fac of facilities) {
+      const scale = efficiency.get(fac.body_id) ?? 1;
       const mine = MINE_OUTPUT[fac.kind];
       if (mine) {
         const rich = depositOf(fac.body_id, mine);
-        const desired = fac.capacity * rich * fac.condition * days;
+        const desired = fac.capacity * rich * fac.condition * scale * days;
         this.storeOutput(corpId, fac.body_id, mine, desired);
         continue;
       }
       const recipe = TRANSFORMS[fac.kind];
       if (!recipe) continue;
-      let out = fac.capacity * fac.condition * days;
+      let out = fac.capacity * fac.condition * scale * days;
       for (const [input, per] of Object.entries(recipe.inputs)) {
         if (!per) continue;
         out = Math.min(out, this.available(corpId, fac.body_id, input) / per);
@@ -3437,11 +3514,165 @@ export class Simulation {
 
   // --- reads -------------------------------------------------------------------
 
+  /** Static residents at one body. Missing rows are 0. The count does not change during the sim. */
+  residentCount(corpId: string, bodyId: string): number {
+    const row = get<{ count: number }>(this.db, "SELECT count FROM residents WHERE corp_id = ? AND body_id = ?", corpId, bodyId);
+    const count = Math.floor(Number(row?.count ?? 0));
+    return count > 0 ? count : 0;
+  }
+
+  private residentRows(corpId: string): Array<{ bodyId: string; count: number }> {
+    return all<{ body_id: string; count: number }>(
+      this.db,
+      "SELECT body_id, count FROM residents WHERE corp_id = ? AND count > 0 ORDER BY body_id ASC",
+      corpId,
+    ).map((row) => ({ bodyId: row.body_id, count: Math.max(0, Math.floor(Number(row.count) || 0)) }));
+  }
+
+  /**
+   * Workers at active facilities, crews of ships orbiting this body, and residents.
+   * Ships in transit are not included.
+   */
+  people(corpId: string, bodyId: string): number {
+    let n = this.residentCount(corpId, bodyId);
+    for (const fac of all<Facility>(
+      this.db,
+      "SELECT kind FROM facilities WHERE owner_corp_id = ? AND body_id = ? AND active = 1",
+      corpId,
+      bodyId,
+    )) {
+      n += WORKERS[fac.kind] ?? 20;
+    }
+    for (const ship of all<{ crew: number }>(
+      this.db,
+      "SELECT crew FROM ships WHERE owner_corp_id = ? AND body_id = ? AND state = 'orbiting'",
+      corpId,
+      bodyId,
+    )) {
+      n += ship.crew;
+    }
+    return n;
+  }
+
+  /** Local people on every body, plus crews of ships in transit. */
   population(corpId: string): number {
     let n = 0;
-    for (const fac of all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ? AND active = 1", corpId)) n += WORKERS[fac.kind] ?? 20;
-    for (const ship of all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ?", corpId)) n += ship.crew;
+    for (const fac of all<{ kind: string }>(this.db, "SELECT kind FROM facilities WHERE owner_corp_id = ? AND active = 1", corpId)) {
+      n += WORKERS[fac.kind] ?? 20;
+    }
+    for (const ship of all<{ crew: number }>(this.db, "SELECT crew FROM ships WHERE owner_corp_id = ?", corpId)) n += ship.crew;
+    for (const row of this.residentRows(corpId)) n += row.count;
     return n;
+  }
+
+  /** Body with the most local people. Ties use body id order. Null when nobody is on a body. */
+  private homeBody(corpId: string): string | null {
+    const ids = new Set<string>();
+    for (const fac of all<{ body_id: string }>(this.db, "SELECT body_id FROM facilities WHERE owner_corp_id = ? AND active = 1", corpId)) {
+      ids.add(fac.body_id);
+    }
+    for (const ship of all<{ body_id: string }>(this.db, "SELECT body_id FROM ships WHERE owner_corp_id = ? AND state = 'orbiting'", corpId)) {
+      ids.add(ship.body_id);
+    }
+    for (const row of this.residentRows(corpId)) ids.add(row.bodyId);
+    let best: string | null = null;
+    let bestN = 0;
+    for (const bodyId of [...ids].sort()) {
+      const n = this.people(corpId, bodyId);
+      if (n > bestN) {
+        best = bodyId;
+        bestN = n;
+      }
+    }
+    return best;
+  }
+
+  /** Heliocentric nearest body, excluding the Sun. Null when the ship has no position. */
+  private nearestBody(ship: Ship): string | null {
+    const plan = this.plan(ship);
+    let place: { x: number; y: number; z: number } | null = null;
+    if (plan && Number.isFinite(plan.mu) && Array.isArray(plan.r0) && Array.isArray(plan.v0)) {
+      const t = Math.min(Math.max(this.simTime, plan.departAt), plan.arriveAt);
+      place = arcPosition(
+        { frameId: plan.frameId, mu: plan.mu, departAt: plan.departAt, arriveAt: plan.arriveAt, r0: plan.r0, v0: plan.v0 },
+        t,
+      );
+    } else if (tryBody(ship.body_id)) {
+      place = bodyState(ship.body_id, this.simTime).r;
+    }
+    if (!place) return null;
+    let best: string | null = null;
+    let bestD = Number.POSITIVE_INFINITY;
+    for (const body of BODIES) {
+      if (!body.parentId) continue;
+      const distance = norm(sub(place, bodyState(body.id, this.simTime).r));
+      if (distance < bestD - 1e-3 || (Math.abs(distance - bestD) <= 1e-3 && (best == null || body.id < best))) {
+        best = body.id;
+        bestD = distance;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Where an in-transit crew's payroll is billed.
+   * Home body when the corporation has people on a body, otherwise the ship's
+   * last body, otherwise the nearest body, otherwise Earth.
+   */
+  private transitPayrollBody(ship: Ship, home: string | null): string {
+    if (home) return home;
+    const plan = this.plan(ship);
+    const last = plan?.fromBodyId ?? (tryBody(ship.body_id) ? ship.body_id : "");
+    if (last && tryBody(last)) return last;
+    return this.nearestBody(ship) ?? "earth";
+  }
+
+  /** Local people by body, with in-transit crews added to their charge body. */
+  private payrollAssignment(corpId: string): Map<string, number> {
+    const charges = new Map<string, number>();
+    const ids = new Set<string>();
+    for (const fac of all<{ body_id: string }>(this.db, "SELECT body_id FROM facilities WHERE owner_corp_id = ? AND active = 1", corpId)) {
+      ids.add(fac.body_id);
+    }
+    for (const ship of all<{ body_id: string }>(this.db, "SELECT body_id FROM ships WHERE owner_corp_id = ? AND state = 'orbiting'", corpId)) {
+      ids.add(ship.body_id);
+    }
+    for (const row of this.residentRows(corpId)) ids.add(row.bodyId);
+    for (const bodyId of ids) {
+      const n = this.people(corpId, bodyId);
+      if (n > 0) charges.set(bodyId, n);
+    }
+    const home = this.homeBody(corpId);
+    for (const ship of all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ? AND state = 'in_transit'", corpId)) {
+      if (ship.crew <= 0) continue;
+      const bodyId = this.transitPayrollBody(ship, home);
+      charges.set(bodyId, (charges.get(bodyId) ?? 0) + ship.crew);
+    }
+    return charges;
+  }
+
+  private payrollView(corpId: string): {
+    payrollPerPersonDay: number;
+    payrollPerDay: number;
+    payrollBodies: Array<{ bodyId: string; people: number; perDay: number }>;
+  } {
+    const population = this.population(corpId);
+    const rate = payrollPerPersonDay(population);
+    const payrollBodies = [...this.payrollAssignment(corpId).entries()]
+      .filter(([, people]) => people > 0)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([bodyId, people]) => ({ bodyId, people, perDay: tons(rate * people) }));
+    return {
+      payrollPerPersonDay: tons(rate),
+      payrollPerDay: tons(rate * population),
+      payrollBodies,
+    };
+  }
+
+  private seedResidents(corpId: string, bodyId: string, count: number): void {
+    const n = Math.floor(count);
+    if (n < 0) return;
+    run(this.db, "INSERT INTO residents (corp_id, body_id, count) VALUES (?, ?, ?)", corpId, bodyId, n);
   }
 
   briefing(corpId: string): unknown {
@@ -3455,6 +3686,7 @@ export class Simulation {
     for (const row of ships) bodies.add(row.body_id);
     for (const row of warehouses) bodies.add(row.body_id);
     for (const lease of leases) bodies.add(this.warehouse(lease.warehouse_id).body_id);
+    for (const row of this.residentRows(corpId)) bodies.add(row.bodyId);
     this.addSeizedBayBodies(corpId, bodies);
     this.sweepExpired();
     const sites = [...bodies].sort().map((bodyId) => ({
@@ -3528,6 +3760,9 @@ export class Simulation {
         creditReservations,
         goodsReservations,
         population: this.population(corp.id),
+        residents: this.residentRows(corp.id),
+        residentCount: this.residentRows(corp.id).reduce((sum, row) => sum + row.count, 0),
+        ...this.payrollView(corp.id),
       },
       facilitySites: this.facilitySitesForCorp(corpId, bodies),
       sites,
@@ -4116,6 +4351,8 @@ export class Simulation {
         name: c.name,
         credits: c.credits,
         population: this.population(c.id),
+        residentCount: this.residentRows(c.id).reduce((sum, row) => sum + row.count, 0),
+        ...this.payrollView(c.id),
         ships: get<{ n: number }>(this.db, "SELECT COUNT(*) AS n FROM ships WHERE owner_corp_id = ?", c.id)?.n ?? 0,
         facilities: get<{ n: number }>(this.db, "SELECT COUNT(*) AS n FROM facilities WHERE owner_corp_id = ?", c.id)?.n ?? 0,
         legacy: c.legacy === 1,
@@ -4133,6 +4370,10 @@ export class Simulation {
           name: string;
           credits: number;
           population: number;
+          residentCount: number;
+          payrollPerPersonDay: number;
+          payrollPerDay: number;
+          payrollBodies: Array<{ bodyId: string; people: number; perDay: number }>;
           ships: number;
           facilities: number;
           legacy: boolean;
@@ -4145,6 +4386,7 @@ export class Simulation {
     const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ?", corp.id);
     return {
       ...row,
+      residents: this.residentRows(corp.id),
       shipCount: row.ships,
       facilityCount: row.facilities,
       ships: ships.map((s) => this.shipView(s)),
@@ -4433,6 +4675,7 @@ export class Simulation {
     for (const row of warehouses) bodyIds.add(row.body_id);
     for (const row of ships) if (row.state !== "in_transit") bodyIds.add(row.body_id);
     for (const lease of leases) bodyIds.add(this.warehouse(lease.warehouse_id).body_id);
+    for (const row of this.residentRows(corpId)) bodyIds.add(row.bodyId);
     this.addSeizedBayBodies(corpId, bodyIds);
 
     const locations: CorpLocation[] = [...bodyIds].map((bodyId) => {
@@ -4483,12 +4726,14 @@ export class Simulation {
         bays,
         ships: atBody,
         inventory: this.inventoryMap(corpId, bodyId),
+        residents: this.residentCount(corpId, bodyId),
+        people: this.people(corpId, bodyId),
       };
     });
     locations.sort((a, b) => a.name.localeCompare(b.name));
 
-    const transit = ships
-      .filter((ship) => ship.state === "in_transit")
+    const flying = ships.filter((ship) => ship.state === "in_transit");
+    const transit = flying
       .map((ship) => this.observerShip(ship))
       .sort((a, b) => (a.flight?.arriveAt ?? 0) - (b.flight?.arriveAt ?? 0) || a.name.localeCompare(b.name));
     if (transit.length > 0) {
@@ -4502,6 +4747,8 @@ export class Simulation {
         bays: [],
         ships: transit,
         inventory: {},
+        residents: 0,
+        people: flying.reduce((sum, ship) => sum + ship.crew, 0),
       });
     }
     return locations;
@@ -4806,7 +5053,7 @@ export class Simulation {
         output: mine,
         inputs: {},
         tonnesPerDay: rate,
-        note: `Mine output is capacity × richness × condition (${fac.capacity} × ${richness} × ${fac.condition}), ${rate} t/day of ${mine}. Deposits do not deplete.`,
+        note: `Mine output before the population efficiency multiplier is capacity × richness × condition (${fac.capacity} × ${richness} × ${fac.condition}), ${rate} t/day of ${mine}. The sim then multiplies by efficiency from electronics and biotech fulfillment. Deposits do not deplete.`,
       };
     }
     const recipe = TRANSFORMS[fac.kind];
@@ -4820,7 +5067,7 @@ export class Simulation {
         output: recipe.out,
         inputs,
         tonnesPerDay: rate,
-        note: `Nominal output is capacity × condition (${fac.capacity} × ${fac.condition}), ${rate} t/day of ${recipe.out}, before inputs and free storage limit it.`,
+        note: `Nominal output before the population efficiency multiplier is capacity × condition (${fac.capacity} × ${fac.condition}), ${rate} t/day of ${recipe.out}. The sim multiplies by efficiency from electronics and biotech fulfillment, then inputs and free storage can limit it.`,
       };
     }
     return {
@@ -5551,6 +5798,17 @@ export class Simulation {
     this.insertShip(luna, "moon", "Compact Tanker", "tanker", SHIP_CLASSES.tanker!.tank, 48000);
     this.insertShip(mars, "mars", "Authority Hauler", "hauler", SHIP_CLASSES.hauler!.tank, 36000);
     this.insertShip(mars, "mars", "Tharsis Tug", "tug", SHIP_CLASSES.tug!.tank, null);
+
+    const legacyIds: Record<string, string> = {
+      "Terra Directorate": terra,
+      "Mars Authority": mars,
+      "Luna Compact": luna,
+    };
+    for (const row of SEEDED_RESIDENTS) {
+      const corpId = legacyIds[row.corp];
+      if (!corpId) throw new Error(`No seeded corporation for residents of ${row.corp}.`);
+      this.seedResidents(corpId, row.bodyId, row.count);
+    }
 
     this.seedExchange();
 

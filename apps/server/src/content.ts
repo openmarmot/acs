@@ -157,6 +157,45 @@ export const CONDITION_RECOVER_PER_DAY = 0.2;
 export const LIFE_PER_PERSON_DAY = 0.002;
 /** Tonnes of electronics one person consumes per game-day. */
 export const ELEC_PER_PERSON_DAY = 0.00008;
+/** Tonnes of biotech one person consumes per game-day. Not drawn by ships in transit. */
+export const BIOTECH_PER_PERSON_DAY = 0.00004;
+/**
+ * Facility output lost when electronics fulfillment is 0.
+ * The cut scales with (1 - fulfillment). It does not change condition.
+ */
+export const ELEC_OUTPUT_PENALTY = 0.1;
+/** Facility output lost when biotech fulfillment is 0. Same shape as the electronics penalty. */
+export const BIOTECH_OUTPUT_PENALTY = 0.05;
+export const OUTPUT_EFFICIENCY_MIN = 0.85;
+export const OUTPUT_EFFICIENCY_MAX = 1;
+/** Credits per person per game-day before the population scale. */
+export const BASE_PAYROLL_PER_PERSON_DAY = 2;
+/** Population at which the per-person rate has doubled. */
+export const PAYROLL_SCALE_POP = 5000;
+/**
+ * Starting residents. Only these counts differ for the seeded corporations.
+ * A corporation founded later starts at 0 on every body.
+ */
+export const SEEDED_RESIDENTS: ReadonlyArray<{ corp: string; bodyId: string; count: number }> = [
+  { corp: "Terra Directorate", bodyId: "earth", count: 4000 },
+  { corp: "Mars Authority", bodyId: "mars", count: 1800 },
+  { corp: "Luna Compact", bodyId: "moon", count: 1200 },
+];
+
+/** Output multiplier from electronics and biotech fulfillment. Clamped to 0.85–1. */
+export function outputEfficiency(electronicsFulfillment: number, biotechFulfillment: number): number {
+  const electronics = Math.min(1, Math.max(0, electronicsFulfillment));
+  const biotech = Math.min(1, Math.max(0, biotechFulfillment));
+  const raw = 1 - ELEC_OUTPUT_PENALTY * (1 - electronics) - BIOTECH_OUTPUT_PENALTY * (1 - biotech);
+  return Math.min(OUTPUT_EFFICIENCY_MAX, Math.max(OUTPUT_EFFICIENCY_MIN, raw));
+}
+
+/** Credits per person per game-day. Total burn is this times total population, so the bill scales super-linearly. */
+export function payrollPerPersonDay(totalPopulation: number): number {
+  const population = Math.max(0, totalPopulation);
+  return BASE_PAYROLL_PER_PERSON_DAY * (1 + population / PAYROLL_SCALE_POP);
+}
+
 /** Machinery-parts upkeep per facility per game-day, scaled by condition later. */
 export const PARTS_PER_FACILITY_DAY = 0.04;
 export const PARTS_PER_SHIP_DAY = 0.02;
@@ -493,14 +532,36 @@ export function worldRules(): Record<string, unknown> {
       dailyDrift: EXCHANGE_DAILY_DRIFT,
       targetFloorTons: EXCHANGE_TARGET_FLOOR,
       baseTargetTonsAtSiteCap10: { ...EXCHANGE_BASE_TARGET },
-      note: "Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Once per sim day, after site fees, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10). localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Site fees paid on a body, and later repayments of unpaid fees from sites on that body, enter that purse. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed.",
+      note: "Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Once per sim day, after site fees and payroll, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10). localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Site fees and payroll paid on a body, and later repayments of unpaid fees owed to that body, enter that purse. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed.",
     },
     population: {
       lifeSupportTonnesPerPersonPerDay: LIFE_PER_PERSON_DAY,
       electronicsTonnesPerPersonPerDay: ELEC_PER_PERSON_DAY,
+      biotechTonnesPerPersonPerDay: BIOTECH_PER_PERSON_DAY,
       workersByFacility: WORKERS,
       crewByShipClass: Object.fromEntries(Object.entries(SHIP_CLASSES).map(([id, spec]) => [id, spec.crew])),
-      note: "Population is the sum of facility workforces and ship crews. It is not a stock you buy. People consume life_support and electronics from containers at the body where they are. Ships in transit consume from their own hold. Unmet demand does not delete people.",
+      residents: {
+        table: "residents",
+        key: ["corpId", "bodyId"],
+        seeded: SEEDED_RESIDENTS.map((row) => ({ ...row })),
+        note: "Non-negative integer count, static. A new corporation starts at 0 on every body. Unmet demand does not change the count. The seeded rows are the only legacy difference.",
+      },
+      efficiency: {
+        electronicsPenaltyAtZeroFulfillment: ELEC_OUTPUT_PENALTY,
+        biotechPenaltyAtZeroFulfillment: BIOTECH_OUTPUT_PENALTY,
+        min: OUTPUT_EFFICIENCY_MIN,
+        max: OUTPUT_EFFICIENCY_MAX,
+        formula:
+          "1 - electronicsPenaltyAtZeroFulfillment * (1 - electronicsFulfillment) - biotechPenaltyAtZeroFulfillment * (1 - biotechFulfillment)",
+        note: "Multiplies mine and transform output along with condition. Fulfillment is the fraction of that commodity drawn for the people at the facility's body this step. Missing electronics or biotech does not change condition. Ships in transit do not draw biotech.",
+      },
+      payroll: {
+        baseCreditsPerPersonPerDay: BASE_PAYROLL_PER_PERSON_DAY,
+        scalePopulation: PAYROLL_SCALE_POP,
+        formula: "baseCreditsPerPersonPerDay * (1 + totalPopulation / scalePopulation)",
+        note: "Every corporation pays this rate times its total population. People at a body are active-facility workers, orbiting crews, and residents. In-transit crews are charged to the corporation's home body (most local people; a tie uses the earliest body id), otherwise that ship's last body, otherwise the nearest body, otherwise earth. Paid credits enter that body's local exchange purse. Unpaid payroll shares unpaidFees and unpaid-by-body with site fees and is repaid in body-id order. Nothing is minted.",
+      },
+      note: "people(corp, body) is active-facility workers plus orbiting crews plus residents at that body. Total population adds crews of ships in transit. People at a body consume life_support, electronics, and biotech from containers there. Ships in transit consume life_support and electronics from their hold and do not draw biotech. Unmet demand does not delete people or residents.",
     },
     upkeep: {
       machineryPartsTonnesPerFacilityPerDay: PARTS_PER_FACILITY_DAY,
@@ -511,10 +572,10 @@ export function worldRules(): Record<string, unknown> {
       floor: CONDITION_FLOOR,
       dropPerDayAtZeroLifeSupport: CONDITION_DROP_PER_DAY,
       recoveryPerDay: CONDITION_RECOVER_PER_DAY,
-      note: "Facility output scales with condition. When life-support fulfillment this step is below 1, condition falls by dropPerDayAtZeroLifeSupport * days * (1 - fulfillment), and not below floor. When the life-support draw is met, condition recovers by recoveryPerDay * days, up to 1. Electronics and machinery-parts shortages do not move condition.",
+      note: "Facility output scales with condition and with population.efficiency. When life-support fulfillment this step is below 1, condition falls by dropPerDayAtZeroLifeSupport * days * (1 - fulfillment), and not below floor. When the life-support draw is met, condition recovers by recoveryPerDay * days, up to 1. Electronics, biotech, and machinery-parts shortages do not move condition.",
     },
     depositsNote:
-      "Deposits do not deplete. Mine output in tonnes per day is capacity * richness * condition. Richness 0, or a missing deposit, means that mine cannot be built on that body. GET /api/world/bodies lists richness and depositsDeplete: false.",
+      "Deposits do not deplete. Mine output in tonnes per day is capacity * richness * condition * population.efficiency. Richness 0, or a missing deposit, means that mine cannot be built on that body. GET /api/world/bodies lists richness and depositsDeplete: false.",
     shipClasses,
     production,
     build: Object.entries(BUILD).map(([id, recipe]) => {
@@ -555,7 +616,7 @@ export function worldRules(): Record<string, unknown> {
         organicsMines: caps.organics,
         helium3Mines: caps.helium,
       })),
-      note: "An owned facility plot pays baseCreditsPerDay, plus addOnCreditsPerDay for the plant standing on it. An empty plot, and a facility job that has not finished, pay the base only. The fee does not scale with condition. It accrues with the sim tick the same way rent does, against the credit balance, and can drive credits below 0. unpaidFees is the part of those fees the local exchange has not received. The credits that were paid enter the purse of the body the site stands on. A later payment of unpaidFees returns to those same body purses. The exchange is not a corporation. Actions that cost credits are refused when credits are at or below 0, and when the balance after the cost would be below 0. Incoming credits pay unpaidFees first. Warehouses and ships do not use plots. A body missing from caps has site cap 0. Null mine caps mean that deposit is not on the body. Occupied plots are owned sites. Unclaimed capacity is not owned and pays nothing. POST /api/construction of a facility without siteId claims a new plot. siteId builds on an empty plot that corporation already owns. Scrap removes the plant and keeps the plot and any mine right. assetType site lists an empty plot.",
+      note: "An owned facility plot pays baseCreditsPerDay, plus addOnCreditsPerDay for the plant standing on it. An empty plot, and a facility job that has not finished, pay the base only. The fee does not scale with condition. It accrues with the sim tick the same way rent does, against the credit balance, and can drive credits below 0. unpaidFees is the part of those fees, and of payroll, the local exchange has not received. The credits that were paid enter the purse of the body the site stands on. A later payment of unpaidFees returns to those same body purses. The exchange is not a corporation. Actions that cost credits are refused when credits are at or below 0, and when the balance after the cost would be below 0. Incoming credits pay unpaidFees first. Warehouses and ships do not use plots. A body missing from caps has site cap 0. Null mine caps mean that deposit is not on the body. Occupied plots are owned sites. Unclaimed capacity is not owned and pays nothing. POST /api/construction of a facility without siteId claims a new plot. siteId builds on an empty plot that corporation already owns. Scrap removes the plant and keeps the plot and any mine right. assetType site lists an empty plot.",
     },
   };
 }

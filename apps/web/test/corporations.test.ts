@@ -29,6 +29,8 @@ function corp(partial: Partial<CorpBoardRow> & Pick<CorpBoardRow, "id" | "name">
   return {
     credits: 0,
     population: 0,
+    residentCount: 0,
+    payrollPerDay: 0,
     ships: 0,
     facilities: 0,
     legacy: false,
@@ -131,6 +133,25 @@ test("detail and event payloads drop broken rows and still return the corporatio
   assert.equal(detail?.locations[0]?.inventory.water_ice, 2);
   assert.equal(detail?.locations[1]?.kind, "in_transit");
   assert.equal(detail?.locations[1]?.bodyId, null);
+  assert.equal(detail?.residentCount, 0);
+  assert.equal(detail?.payrollPerDay, 0);
+
+  const settled = parseCorpDetail({
+    id: "corp_terra",
+    name: "Terra Directorate",
+    credits: 5_000_000,
+    population: 4314,
+    residentCount: 4000,
+    residents: [{ bodyId: "earth", count: 4000 }, { bodyId: "nope" }],
+    payrollPerDay: 16072.2384,
+    payrollPerPersonDay: 3.7256,
+    payrollBodies: [{ bodyId: "earth", people: 4314, perDay: 16072.2384 }],
+    locations: [],
+  });
+  assert.equal(settled?.residents.length, 1);
+  assert.equal(settled?.residents[0]?.count, 4000);
+  assert.equal(settled?.payrollPerDay, 16072.2384);
+  assert.equal(settled?.payrollBodies[0]?.people, 4314);
   assert.equal(parseCorpDetail({ name: "Alpha", locations: [] }), null);
   assert.equal(parseCorpDetail({ id: "corp_a", name: "Alpha" }), null);
 
