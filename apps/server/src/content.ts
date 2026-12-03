@@ -470,7 +470,7 @@ export const SITE_CAPS: Record<string, BodySiteCaps> = {
   iapetus: { sites: 5, water: 1, metal: 1, rare: null, organics: null, helium: 2 },
   titania: { sites: 5, water: 2, metal: 1, rare: null, organics: null, helium: 2 },
   oberon: { sites: 5, water: 2, metal: 1, rare: null, organics: null, helium: 2 },
-  bennu: { sites: 4, water: 1, metal: null, rare: null, organics: 2, helium: null },
+  bennu: { sites: 1, water: 1, metal: null, rare: null, organics: 1, helium: null },
   eros: { sites: 4, water: null, metal: 2, rare: 1, organics: null, helium: null },
   vesta: { sites: 4, water: null, metal: 2, rare: 1, organics: null, helium: null },
   pallas: { sites: 4, water: 1, metal: 2, rare: null, organics: null, helium: null },
