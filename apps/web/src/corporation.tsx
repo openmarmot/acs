@@ -3,6 +3,7 @@ import { activityBand, activityPhrase } from "./activity";
 import type { AssetRef } from "./asset";
 import { DealDesk } from "./deals";
 import { formatCredits, type SiteView } from "./control";
+import { ConditionMark } from "./condition";
 import { bodyLabel, flightBlurb, formatGoods, formatTons, formatWhen, statusLabel } from "./format";
 import { displayColor } from "./shipShape";
 
@@ -190,9 +191,10 @@ function LocationBlock(props: {
           }
         >
           <b>{row.name}</b>
+          <ConditionMark condition={row.condition} />
           <span className="muted">
             {" "}
-            · {row.kind.replaceAll("_", " ")} · {Math.round(row.condition * 100)}%
+            · {row.kind.replaceAll("_", " ")}
             {row.active ? "" : " · idle"}
             {row.askPrice != null ? ` · listed ${Math.round(row.askPrice).toLocaleString()} cr` : ""}
           </span>

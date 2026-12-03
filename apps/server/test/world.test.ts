@@ -10,11 +10,17 @@ import {
   BIOTECH_PER_PERSON_DAY,
   BUILD,
   COMMODITIES,
+  CONDITION_DROP_PER_DAY,
+  CONDITION_FLOOR,
+  CONDITION_RECOVER_PER_DAY,
   DEFAULT_SPEED,
   DEPOSITS,
   ELEC_PER_PERSON_DAY,
+  FACILITY_REPAIR_PARTS_PER_DAY,
+  LEGACY_FACILITY_CONDITION,
   LIFE_PER_PERSON_DAY,
   MINE_DEPOSITS,
+  PARTS_PER_FACILITY_DAY,
   REFERENCE_PRICES,
   SEEDED_RESIDENTS,
   SEEDED_YARD_PRICES,
@@ -722,7 +728,20 @@ describe("acs world", () => {
     expect(sheet.population.lifeSupportTonnesPerPersonPerDay).toBe(0.002);
     expect(sheet.population.electronicsTonnesPerPersonPerDay).toBe(0.00008);
     expect(sheet.upkeep.machineryPartsTonnesPerFacilityPerDay).toBe(0.04);
-    expect(sheet.condition.floor).toBe(0.25);
+    expect(sheet.condition.floor).toBe(CONDITION_FLOOR);
+    expect(sheet.condition.dropPerDayAtZeroMaintenance).toBe(CONDITION_DROP_PER_DAY);
+    expect(sheet.condition.dropPerDayAtZeroMaintenance).toBe(0.1);
+    expect(sheet.condition.recoveryPerDay).toBe(CONDITION_RECOVER_PER_DAY);
+    expect(sheet.condition.recoveryPerDay).toBe(0.05);
+    expect(sheet.condition.repairPartsTonnesPerFacilityPerDay).toBe(FACILITY_REPAIR_PARTS_PER_DAY);
+    expect(sheet.condition.repairPartsTonnesPerFacilityPerDay).toBe(0.2);
+    expect(sheet.condition.legacySeed).toEqual([
+      { owner: "Terra Directorate", bodyId: "earth", condition: 0.45 },
+      { owner: "Luna Compact", bodyId: "moon", condition: 0.5 },
+      { owner: "Mars Authority", bodyId: "mars", condition: 0.5 },
+    ]);
+    expect(sheet.condition.note).toMatch(/machinery_parts/);
+    expect(sheet.condition.note).toMatch(/do not move condition/);
     expect(sheet.shipClasses.tanker.fuelCapacity).toBeGreaterThan(sheet.shipClasses.tanker.cargoCapacity);
     expect(sheet.shipClasses.tanker.note).toMatch(/propellant tank/i);
     const propellant = sheet.production.find((row: { facilityKind: string }) => row.facilityKind === "refinery_propellant");
@@ -1190,15 +1209,15 @@ describe("acs world", () => {
       bodyId: "earth",
       bodyName: "Earth",
       capacity: 18,
-      condition: 1,
       active: true,
       output: "metal_ore",
       inputs: {},
-      tonnesPerDay: 3.6,
       inventory: null,
       askPrice: null,
       forSale: null,
     });
+    expect(mined.json().condition).toBeCloseTo(LEGACY_FACILITY_CONDITION["Terra Directorate"] ?? 0, 6);
+    expect(mined.json().tonnesPerDay).toBeCloseTo(18 * 0.2 * 0.45, 4);
     expect(mined.json().events).toEqual([]);
     expect(mined.body).not.toMatch(/token/);
 
@@ -1207,9 +1226,10 @@ describe("acs world", () => {
       kind: "refinery_metals",
       output: "refined_metals",
       inputs: { metal_ore: 2 },
-      tonnesPerDay: 8,
       active: true,
     });
+    expect(refined.json().condition).toBeCloseTo(0.45, 6);
+    expect(refined.json().tonnesPerDay).toBeCloseTo(8 * 0.45, 4);
     const shipyard = await ctx.app.inject({ method: "GET", url: `/api/facilities/${yard.id}` });
     expect(shipyard.json().output).toBeNull();
     expect(shipyard.json().tonnesPerDay).toBeNull();
@@ -1530,10 +1550,12 @@ describe("acs world", () => {
     const profile = (await ctx.app.inject({ method: "GET", url: `/api/corporations/${luna!.id}` })).json();
     const listed = profile.facilities.find((row: { name: string }) => row.name === "Peak Electrolysis");
     expect(listed.capacity).toBe(6);
-    expect(listed.tonnesPerDay).toBeCloseTo(6, 4);
+    expect(listed.condition).toBeCloseTo(0.5, 6);
+    expect(listed.tonnesPerDay).toBeCloseTo(3, 4);
     const detail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${listed.id}` });
     expect(detail.json().capacity).toBe(6);
-    expect(detail.json().tonnesPerDay).toBeCloseTo(6, 4);
+    expect(detail.json().condition).toBeCloseTo(0.5, 6);
+    expect(detail.json().tonnesPerDay).toBeCloseTo(3, 4);
     const cancelled = await ctx.app.inject({ method: "DELETE", url: `/api/orders/${sell.json().id}`, headers: auth(token) });
     expect(cancelled.statusCode).toBe(200);
     const freed = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) })).json();
@@ -3430,6 +3452,20 @@ describe("local exchange", () => {
     expect(recipes.exampleResponse.referencePrices).toEqual({ ...REFERENCE_PRICES });
     expect(recipes.exampleResponse.referencePrices.propellant).toBe(170);
     expect(recipes.exampleResponse.localExchange.dailyDrift).toBe(0.15);
+    expect(recipes.exampleResponse.condition).toMatchObject({
+      floor: 0.25,
+      dropPerDayAtZeroMaintenance: 0.1,
+      recoveryPerDay: 0.05,
+      repairPartsTonnesPerFacilityPerDay: 0.2,
+      legacySeed: [
+        { owner: "Terra Directorate", bodyId: "earth", condition: 0.45 },
+        { owner: "Luna Compact", bodyId: "moon", condition: 0.5 },
+        { owner: "Mars Authority", bodyId: "mars", condition: 0.5 },
+      ],
+    });
+    const facilityRoute = schema.json().routes.find((route: { path: string }) => route.path === "/api/facilities/:id");
+    expect(facilityRoute.exampleResponse.condition).toBe(0.5);
+    expect(facilityRoute.exampleResponse.tonnesPerDay).toBe(3);
     const market = schema.json().routes.find((route: { method: string; path: string }) => route.method === "GET" && route.path === "/api/markets/:bodyId");
     expect(market.exampleResponse.commodities.water_ice.referencePrice).toBe(80);
     expect(market.exampleResponse.commodities.water_ice.asks[0].ownerName).toBe("Local Exchange");
@@ -4334,7 +4370,9 @@ describe("organics, helium-3, and biotech", () => {
     expect(earthFacilities.n).toBe(7);
     const extractor = ctx.sim.db.prepare("SELECT id FROM facilities WHERE body_id = 'earth' AND kind = 'extractor_organics'").get() as { id: string };
     const detail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${extractor.id}` });
-    expect(detail.json()).toMatchObject({ kind: "extractor_organics", output: "organics", capacity: 10, tonnesPerDay: 9 });
+    expect(detail.json()).toMatchObject({ kind: "extractor_organics", output: "organics", capacity: 10 });
+    expect(detail.json().condition).toBeCloseTo(0.45, 6);
+    expect(detail.json().tonnesPerDay).toBeCloseTo(10 * 0.9 * 0.45, 4);
     const right = ctx.sim.db.prepare("SELECT mine_right FROM sites WHERE facility_id = ?").get(extractor.id) as { mine_right: string };
     expect(right.mine_right).toBe("organics");
     const moonRare = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'moon' AND kind = 'mine_rare'").get() as { n: number };
@@ -4620,10 +4658,10 @@ describe("residents, biotech upkeep, and payroll", () => {
     plant("fac_elec", elec.id, "psyche");
     plant("fac_full", full.id, "pallas");
     plant("fac_dry", dry.id, "deimos");
-    stockAt(ctx, both.id, "vesta", { life_support: 5 });
-    stockAt(ctx, bio.id, "ceres", { life_support: 5, electronics: 1 });
-    stockAt(ctx, elec.id, "psyche", { life_support: 5, biotech: 1 });
-    stockAt(ctx, full.id, "pallas", { life_support: 5, electronics: 1, biotech: 1 });
+    stockAt(ctx, both.id, "vesta", { life_support: 5, machinery_parts: 1 });
+    stockAt(ctx, bio.id, "ceres", { life_support: 5, electronics: 1, machinery_parts: 1 });
+    stockAt(ctx, elec.id, "psyche", { life_support: 5, biotech: 1, machinery_parts: 1 });
+    stockAt(ctx, full.id, "pallas", { life_support: 5, electronics: 1, biotech: 1, machinery_parts: 1 });
     stockAt(ctx, dry.id, "deimos", { electronics: 1, biotech: 1 });
     ctx.sim.advance(86400);
     const condition = (id: string) => (ctx.sim.db.prepare("SELECT condition FROM facilities WHERE id = ?").get(id) as { condition: number }).condition;
@@ -4637,7 +4675,7 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(heldTons(ctx, "Short Electronics", "psyche", "metal_ore")).toBeCloseTo(10 * depositOf("psyche", "metal_ore") * outputEfficiency(0, 1), 4);
     expect(heldTons(ctx, "Stocked Colony", "pallas", "metal_ore")).toBeCloseTo(10 * depositOf("pallas", "metal_ore") * outputEfficiency(1, 1), 4);
     for (const id of ["fac_both", "fac_bio", "fac_elec", "fac_full"]) expect(condition(id)).toBeCloseTo(1, 6);
-    expect(condition("fac_dry")).toBeCloseTo(1 - 0.15, 4);
+    expect(condition("fac_dry")).toBeCloseTo(1 - CONDITION_DROP_PER_DAY, 4);
     expect(heldTons(ctx, "No Air", "deimos", "electronics")).toBeCloseTo(1 - people * ELEC_PER_PERSON_DAY, 4);
     expect(heldTons(ctx, "No Air", "deimos", "biotech")).toBeCloseTo(1 - people * BIOTECH_PER_PERSON_DAY, 4);
   });
@@ -4794,5 +4832,136 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(events.length).toBeGreaterThan(0);
     expect(events[0]?.message).toMatch(/unpaid payroll/i);
     expect(events.every((row) => row.type === "payroll")).toBe(true);
+  });
+});
+
+describe("facility maintenance and legacy condition", () => {
+  function plant(ctx: AppContext, id: string, corpId: string, bodyId: string, condition = 1): void {
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES (?, ?, ?, 'mine_metal', ?, 10, 1, NULL, ?, ?)",
+      )
+      .run(id, bodyId, corpId, id, condition, ctx.sim.simTime);
+  }
+
+  function conditionOf(ctx: AppContext, id: string): number {
+    return (ctx.sim.db.prepare("SELECT condition FROM facilities WHERE id = ?").get(id) as { condition: number }).condition;
+  }
+
+  it("drops condition to the floor when machinery_parts run out, even with full life support", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Bare Gears");
+    plant(ctx, "fac_dry_a", corp.id, "vesta");
+    plant(ctx, "fac_dry_b", corp.id, "vesta");
+    stockAt(ctx, corp.id, "vesta", { life_support: 20, electronics: 2, biotech: 2 });
+    ctx.sim.advance(10 * 86400);
+    expect(conditionOf(ctx, "fac_dry_a")).toBeCloseTo(CONDITION_FLOOR, 6);
+    expect(conditionOf(ctx, "fac_dry_b")).toBeCloseTo(CONDITION_FLOOR, 6);
+    expect(heldTons(ctx, "Bare Gears", "vesta", "life_support")).toBeLessThan(20);
+    expect(heldTons(ctx, "Bare Gears", "vesta", "life_support")).toBeGreaterThan(1);
+    const events = (await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(corp.token) })).json().events as Array<{
+      type: string;
+      message: string;
+    }>;
+    expect(events.some((event) => event.type === "shortage" && event.message.includes("machinery_parts") && event.message.includes("vesta"))).toBe(true);
+    expect(events.some((event) => event.type === "shortage" && event.message.includes("life_support"))).toBe(false);
+  });
+
+  it("holds condition when routine upkeep is met and no spare machinery_parts remain", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Exact Upkeep");
+    plant(ctx, "fac_hold", corp.id, "ceres", 0.45);
+    const stepParts = PARTS_PER_FACILITY_DAY * 0.25;
+    stockAt(ctx, corp.id, "ceres", { life_support: 5, electronics: 1, biotech: 1, machinery_parts: stepParts });
+    const boxId = `box_${corp.id}_ceres`;
+    const lotId = `lot_${boxId}_machinery_parts`;
+    const refill = () => {
+      const existing = ctx.sim.db.prepare("SELECT id FROM lots WHERE id = ?").get(lotId);
+      if (existing) ctx.sim.db.prepare("UPDATE lots SET tons = ?, reserved_tons = 0 WHERE id = ?").run(stepParts, lotId);
+      else ctx.sim.db.prepare("INSERT INTO lots (id, container_id, commodity, tons, reserved_tons) VALUES (?, ?, 'machinery_parts', ?, 0)").run(lotId, boxId, stepParts);
+    };
+    for (let step = 0; step < 4; step++) {
+      if (step > 0) refill();
+      ctx.sim.advance(6 * 3600);
+      expect(conditionOf(ctx, "fac_hold")).toBeCloseTo(0.45, 6);
+      expect(heldTons(ctx, "Exact Upkeep", "ceres", "machinery_parts")).toBeCloseTo(0, 6);
+    }
+    ctx.sim.advance(86400);
+    expect(conditionOf(ctx, "fac_hold")).toBeCloseTo(0.45 - CONDITION_DROP_PER_DAY, 4);
+  });
+
+  it("spends spare machinery_parts to recover, in proportion, and stops at full condition", async () => {
+    const ctx = await boot();
+    const partial = await register(ctx, "Half Repair");
+    plant(ctx, "fac_half", partial.id, "pallas", 0.4);
+    const halfRepair = FACILITY_REPAIR_PARTS_PER_DAY * 0.25 * 0.5;
+    stockAt(ctx, partial.id, "pallas", {
+      life_support: 5,
+      electronics: 1,
+      biotech: 1,
+      machinery_parts: PARTS_PER_FACILITY_DAY * 0.25 + halfRepair,
+    });
+    ctx.sim.advance(6 * 3600);
+    expect(conditionOf(ctx, "fac_half")).toBeCloseTo(0.4 + CONDITION_RECOVER_PER_DAY * 0.25 * 0.5, 6);
+    expect(heldTons(ctx, "Half Repair", "pallas", "machinery_parts")).toBeCloseTo(0, 6);
+
+    const full = await register(ctx, "Full Repair");
+    plant(ctx, "fac_full_repair", full.id, "psyche", 0.4);
+    stockAt(ctx, full.id, "psyche", {
+      life_support: 5,
+      electronics: 1,
+      biotech: 1,
+      machinery_parts: PARTS_PER_FACILITY_DAY + FACILITY_REPAIR_PARTS_PER_DAY,
+    });
+    ctx.sim.advance(86400);
+    expect(conditionOf(ctx, "fac_full_repair")).toBeCloseTo(0.45, 6);
+    expect(heldTons(ctx, "Full Repair", "psyche", "machinery_parts")).toBeCloseTo(0, 6);
+
+    const topped = await register(ctx, "Topped Yard");
+    plant(ctx, "fac_top", topped.id, "deimos", 0.98);
+    stockAt(ctx, topped.id, "deimos", { life_support: 10, electronics: 1, biotech: 1, machinery_parts: 2 });
+    ctx.sim.advance(2 * 86400);
+    expect(conditionOf(ctx, "fac_top")).toBeCloseTo(1, 6);
+    expect(heldTons(ctx, "Topped Yard", "deimos", "machinery_parts")).toBeCloseTo(2 - 0.18, 4);
+    const before = heldTons(ctx, "Topped Yard", "deimos", "machinery_parts");
+    ctx.sim.advance(86400);
+    expect(conditionOf(ctx, "fac_top")).toBeCloseTo(1, 6);
+    expect(heldTons(ctx, "Topped Yard", "deimos", "machinery_parts")).toBeCloseTo(before - PARTS_PER_FACILITY_DAY, 4);
+  });
+
+  it("seeds Terra at 0.45 and Luna and Mars at 0.50, and builds new plants at 1", async () => {
+    const ctx = await boot();
+    const rows = ctx.sim.db.prepare("SELECT body_id, condition FROM facilities").all() as Array<{ body_id: string; condition: number }>;
+    const earth = rows.filter((row) => row.body_id === "earth");
+    const moon = rows.filter((row) => row.body_id === "moon");
+    const mars = rows.filter((row) => row.body_id === "mars");
+    expect(earth.length).toBeGreaterThan(0);
+    expect(moon.length).toBeGreaterThan(0);
+    expect(mars.length).toBeGreaterThan(0);
+    for (const row of earth) expect(row.condition).toBeCloseTo(LEGACY_FACILITY_CONDITION["Terra Directorate"] ?? 0, 6);
+    for (const row of moon) expect(row.condition).toBeCloseTo(LEGACY_FACILITY_CONDITION["Luna Compact"] ?? 0, 6);
+    for (const row of mars) expect(row.condition).toBeCloseTo(LEGACY_FACILITY_CONDITION["Mars Authority"] ?? 0, 6);
+
+    const builder = await register(ctx, "Fresh Plant");
+    stockAt(ctx, builder.id, "vesta", {
+      refined_metals: 40,
+      machinery_parts: 20,
+      life_support: 10,
+      electronics: 1,
+      biotech: 1,
+    });
+    const job = await ctx.app.inject({
+      method: "POST",
+      url: "/api/construction",
+      headers: auth(builder.token),
+      payload: { bodyId: "vesta", recipe: "refinery_propellant", name: "New Still" },
+    });
+    expect(job.statusCode, job.body).toBe(200);
+    ctx.sim.advance(4 * 86400);
+    const built = ctx.sim.db.prepare("SELECT id, condition FROM facilities WHERE name = 'New Still'").get() as { id: string; condition: number };
+    expect(built.condition).toBeCloseTo(1, 6);
+    const detail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${built.id}` });
+    expect(detail.json().condition).toBeCloseTo(1, 6);
+    expect(detail.json().tonnesPerDay).toBeCloseTo(8, 4);
   });
 });

@@ -16,6 +16,8 @@ Poll these three:
 
 ## What changed
 
+Legacy facilities start worn: Terra Directorate on Earth at condition `0.45`, and the seeded plants on the Moon and on Mars at `0.50`. Condition falls when `life_support` or routine `machinery_parts` is short, and it recovers only by spending extra `machinery_parts`. A plant you build still starts at `1`.
+
 The propellant burn now counts leftover tank mass. A fuller tank burns more than an exact load. Quotes, `dryRun`, and launches use that same number. Launch clears `askPrice`.
 
 A hold leaves site inventory when the flight is filed, even if `departAt` is still ahead. Colony upkeep cannot draw it. The crew draws it in transit.
@@ -259,11 +261,11 @@ The clock runs while the server runs (default 240× on a new world; a stored spe
 
 People at a body are workers at active facilities, crews of ships orbiting that body, and that corporation's `residents` there. Total population adds crews of ships in transit. `residents` is a static count. A new corporation starts at 0 everywhere. Unmet demand does not remove residents. The seeded counts are Terra Directorate 4,000 on Earth, Mars Authority 1,800 on Mars, and 1,200 on the Moon. Those counts are the only difference. Every corporation follows the same rules.
 
-People at a body consume `life_support`, `electronics`, and `biotech` from local storage. Reserved tonnes are skipped. A filed ship's hold is not site stock, so the colony cannot eat it. Ships in transit draw `life_support` and `electronics` from the hold. They do not draw `biotech`. Facilities and orbiting ships also consume `machinery_parts`. A short draw emits an `alert`.
+People at a body consume `life_support`, `electronics`, and `biotech` from local storage. Reserved tonnes are skipped. A filed ship's hold is not site stock, so the colony cannot eat it. Ships in transit draw `life_support` and `electronics` from the hold. They do not draw `biotech`. Facilities and orbiting ships also consume `machinery_parts`. A `life_support` or `machinery_parts` fulfillment below half emits a shortage note. A ship that misses a draw from its hold emits an `alert`.
 
-Miss `life_support` and facility `condition` falls, not below the floor in `GET /api/world/recipes`. Output scales with condition. Miss `electronics` or `biotech` and output is also multiplied by `1 - 0.10 * (1 - electronics fulfillment) - 0.05 * (1 - biotech fulfillment)`, from 0.85 to 1. Missing `electronics` or `biotech` does not change `condition`. Propellant is only burned for launches.
+Facility `condition` follows maintenance, the minimum of `life_support` fulfillment and routine `machinery_parts` fulfillment at that body. When maintenance is below 1, every active facility there loses condition at `0.10` per game-day times `(1 - maintenance)`, and not below the floor `0.25` in `GET /api/world/recipes`. Output scales with condition. When both draws are met, a facility below condition 1 draws up to `0.20` t/day extra `machinery_parts` and recovers `0.05` per game-day times the fraction of that repair draw that landed, up to 1. If no extra parts are on hand, condition holds. A facility already at 1 does not draw repair parts. Miss `electronics` or `biotech` and output is also multiplied by `1 - 0.10 * (1 - electronics fulfillment) - 0.05 * (1 - biotech fulfillment)`, from 0.85 to 1. Missing `electronics` or `biotech` does not change `condition`. Propellant is only burned for launches.
 
-Per person per game-day: `0.002` t `life_support`, `0.00008` t `electronics`, and `0.00004` t `biotech`. Each facility draws `0.04` t `machinery_parts` per game-day, each ship `0.02` t.
+Per person per game-day: `0.002` t `life_support`, `0.00008` t `electronics`, and `0.00004` t `biotech`. Each facility draws `0.04` t `machinery_parts` per game-day for upkeep, and up to `0.20` t more while it is repairing. Each ship draws `0.02` t. Seeded plants start worn: Terra Directorate on Earth at `0.45`, and the seeded plants on the Moon and on Mars at `0.50`. A plant you build starts at `1`.
 
 Every corporation pays payroll on its total population. The rate is `2 * (1 + population / 5000)` credits per person per game-day. The charge at a body follows the people billed there. Crews in transit are charged to the corporation's home body (the body with the most local people), otherwise the ship's last body, otherwise the nearest body, otherwise Earth. Paid credits enter that body's local exchange purse. Unpaid payroll uses the same `unpaidFees` balance and body-id repayment as site fees. The tables are `population`, `upkeep`, and `condition` on `GET /api/world/recipes`.
 

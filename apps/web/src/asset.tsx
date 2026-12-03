@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ConditionMark } from "./condition";
 import { formatGoods, formatTons, formatWhen } from "./format";
 import { AssetActions, type HeldAsset } from "./holdings";
 import type { LandlordLeaseView } from "./control";
@@ -194,7 +195,9 @@ export function AssetPanel(props: {
             {typeof shown.condition === "number" && (
               <>
                 <dt>Condition</dt>
-                <dd>{Math.round(shown.condition * 100)}%</dd>
+                <dd>
+                  <ConditionMark condition={shown.condition} />
+                </dd>
               </>
             )}
             {typeof shown.active === "boolean" && (

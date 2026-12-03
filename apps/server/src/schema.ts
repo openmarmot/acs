@@ -3,8 +3,15 @@ import {
   BIOTECH_OUTPUT_PENALTY,
   BIOTECH_PER_PERSON_DAY,
   COMMODITIES,
+  CONDITION_DROP_PER_DAY,
+  CONDITION_FLOOR,
+  CONDITION_RECOVER_PER_DAY,
   DEFAULT_SPEED,
   ELEC_OUTPUT_PENALTY,
+  FACILITY_REPAIR_PARTS_PER_DAY,
+  LEGACY_FACILITY_CONDITION,
+  PARTS_PER_FACILITY_DAY,
+  PARTS_PER_SHIP_DAY,
   PAYROLL_SCALE_POP,
   REFERENCE_PRICES,
   SEEDED_YARD_PRICES,
@@ -100,7 +107,7 @@ const routes: ApiRoute[] = [
     path: "/api/world/recipes",
     authRequired: false,
     summary:
-      "Build recipes, production, upkeep, ship classes, exchange fee, reference prices, local exchange spread, clamp, and daily drift, facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
+      "Build recipes, production, upkeep, facility condition (machinery_parts degradation, repair draw, and legacy seed), ship classes, exchange fee, reference prices, local exchange spread, clamp, and daily drift, facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
     exampleRequest: null,
     exampleResponse: {
       commodities: [...COMMODITIES],
@@ -140,6 +147,21 @@ const routes: ApiRoute[] = [
             { corp: "Luna Compact", bodyId: "moon", count: 1200 },
           ],
         },
+      },
+      upkeep: {
+        machineryPartsTonnesPerFacilityPerDay: PARTS_PER_FACILITY_DAY,
+        machineryPartsTonnesPerShipPerDay: PARTS_PER_SHIP_DAY,
+      },
+      condition: {
+        floor: CONDITION_FLOOR,
+        dropPerDayAtZeroMaintenance: CONDITION_DROP_PER_DAY,
+        recoveryPerDay: CONDITION_RECOVER_PER_DAY,
+        repairPartsTonnesPerFacilityPerDay: FACILITY_REPAIR_PARTS_PER_DAY,
+        legacySeed: [
+          { owner: "Terra Directorate", bodyId: "earth", condition: LEGACY_FACILITY_CONDITION["Terra Directorate"] },
+          { owner: "Luna Compact", bodyId: "moon", condition: LEGACY_FACILITY_CONDITION["Luna Compact"] },
+          { owner: "Mars Authority", bodyId: "mars", condition: LEGACY_FACILITY_CONDITION["Mars Authority"] },
+        ],
       },
     },
   },
@@ -333,9 +355,9 @@ const routes: ApiRoute[] = [
     path: "/api/facilities/:id",
     authRequired: false,
     summary:
-      "One facility. capacity is this plant's stored rate, not the build recipe. refinery_propellant output is stored in the owner's warehouse, then a rented bay, and stops when that ground room is full. It does not enter a ship tank or a dry hold.",
+      "One facility. capacity is this plant's stored rate at condition 1, not the build recipe. tonnesPerDay multiplies by condition. Legacy seeded plants start below 1. A newly built plant starts at 1. refinery_propellant output is stored in the owner's warehouse, then a rented bay, and stops when that ground room is full. It does not enter a ship tank or a dry hold.",
     exampleRequest: { path: { id: "fac_x" } },
-    exampleResponse: { id: "fac_x", name: "Peak Electrolysis", kind: "refinery_propellant", capacity: 6, tonnesPerDay: 6, condition: 1, output: "propellant", inputs: { water_ice: 1.6 } },
+    exampleResponse: { id: "fac_x", name: "Peak Electrolysis", kind: "refinery_propellant", capacity: 6, tonnesPerDay: 3, condition: 0.5, output: "propellant", inputs: { water_ice: 1.6 } },
   },
   {
     method: "GET",

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { BODIES, simTimeToIso } from "@acs/astro";
 import type { AssetRef } from "./asset";
+import { ConditionMark } from "./condition";
 import { classLabel } from "./fleet";
 import { bodyLabel, formatGoods, formatTons, formatWhen } from "./format";
 import {
@@ -102,6 +103,7 @@ interface FacilityRow {
   ownerId: string;
   ownerName: string;
   askPrice: number | null;
+  condition: number;
   active: boolean;
 }
 
@@ -1205,6 +1207,7 @@ export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyV
         return (
           <div key={site.id} className="asset" data-site-id={site.id}>
             <b>{label}</b>
+            {typeof site.condition === "number" && <ConditionMark condition={site.condition} />}
             <span className="muted">
               {" "}
               · {site.id} · {bodyLabel(site.bodyId)} · {site.empty ? "empty" : (site.facilityKind ?? "plant").replaceAll("_", " ")}
@@ -1477,6 +1480,7 @@ export function BodyHoldings(props: {
               onClick={() => props.onOpenAsset({ assetType: "facility", id: row.id, name: row.name, bodyId: row.bodyId })}
             >
               <b>{row.name}</b>
+              <ConditionMark condition={row.condition} />
               <span className="muted">
                 {" "}
                 · {row.kind.replaceAll("_", " ")} · {row.ownerName}

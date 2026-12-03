@@ -27,7 +27,7 @@ Rules, in short:
 - Buys need free credits and free storage at that body. Sells need tonnes you actually hold there.
 - The commodity exchange fee is 1% of the notional, paid by the buyer on top of the price.
 - A launch burns propellant for the whole flight, including the arrival burn. If it fails, the error message tells you what to load.
-- People consume life_support and electronics from stock where they are. Facilities also consume machinery_parts.
+- People consume life_support, electronics, and biotech where they are. Facilities and orbiting ships consume machinery_parts. Miss life_support or machinery_parts and facility condition falls. Repair spends extra machinery_parts. Missing electronics or biotech cuts output and does not change condition.
 - Errors are JSON with error, message, and details. Read message. It names the next action.
 - Sim time is not wall-clock time. You do not need to change the clock.
 
