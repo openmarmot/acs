@@ -487,7 +487,7 @@ class GlobeStage {
       this.globe!.visible = false;
       if (this.stationRoot) {
         this.stationRoot.visible = true;
-        poseStationYaw(this.stationRoot, spin);
+        poseStationYaw(this.stationRoot, Math.sin(spin) * 0.55);
       }
       this.glow!.visible = false;
       this.clouds!.visible = false;

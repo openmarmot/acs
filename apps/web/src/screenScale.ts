@@ -97,7 +97,7 @@ export function reticleFloorScale(opts: {
  */
 /**
  * A station's catalog radius is a habitat a few kilometers across. In the
- * Earth view that would be a point. This floor keeps the wheel readable
+ * Earth view that would be a point. This floor keeps the station readable
  * beside the Moon. A focused station is already magnified past the floor.
  */
 const STATION_LOCAL_FLOOR = 0.5;

@@ -10,10 +10,10 @@ import * as THREE from "three";
 export type StationConcept = "torus" | "drydock" | "spindle";
 
 /**
- * Stanford torus. A wheel reads as a station even on the small Earth-view
- * speck and on the solar-system card, and the glowing rim survives that scale.
+ * Modular drydock. The solar wings are the silhouette: eight ISS-style
+ * blankets on a cross-truss, with the slipway in the middle.
  */
-export const ACTIVE_STATION: StationConcept = "torus";
+export const ACTIVE_STATION: StationConcept = "drydock";
 
 interface Kit {
   steel: THREE.MeshStandardMaterial;
@@ -24,6 +24,7 @@ interface Kit {
   solar: THREE.MeshStandardMaterial;
   radiator: THREE.MeshStandardMaterial;
   dish: THREE.MeshStandardMaterial;
+  cell: THREE.MeshStandardMaterial;
 }
 
 function kit(): Kit {
@@ -64,11 +65,18 @@ function kit(): Kit {
       metalness: 0,
     }),
     solar: new THREE.MeshStandardMaterial({
-      color: 0x1a3f72,
-      metalness: 0.42,
-      roughness: 0.28,
-      emissive: 0x0a2248,
-      emissiveIntensity: 0.4,
+      color: 0x10233f,
+      metalness: 0.48,
+      roughness: 0.32,
+      emissive: 0x071628,
+      emissiveIntensity: 0.35,
+    }),
+    cell: new THREE.MeshStandardMaterial({
+      color: 0xd4893a,
+      metalness: 0.28,
+      roughness: 0.42,
+      emissive: 0x5a2e10,
+      emissiveIntensity: 0.45,
     }),
     radiator: new THREE.MeshStandardMaterial({
       color: 0xd7e0e7,
@@ -116,13 +124,31 @@ function cyl(
   return add(group, mesh);
 }
 
+function beam(
+  group: THREE.Group,
+  mat: THREE.Material,
+  from: readonly [number, number, number],
+  to: readonly [number, number, number],
+  thickness = 0.028,
+): THREE.Mesh {
+  const a = new THREE.Vector3(from[0], from[1], from[2]);
+  const b = new THREE.Vector3(to[0], to[1], to[2]);
+  const delta = b.clone().sub(a);
+  const length = Math.max(delta.length(), thickness);
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(thickness, thickness, length), mat);
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), delta.normalize());
+  return add(group, mesh);
+}
+
 function fit(group: THREE.Group): THREE.Group {
   const bounds = new THREE.Box3().setFromObject(group);
   const center = bounds.getCenter(new THREE.Vector3());
   for (const child of group.children) child.position.sub(center);
   const fitted = new THREE.Box3().setFromObject(group);
   const radius = fitted.getBoundingSphere(new THREE.Sphere()).radius;
-  group.scale.setScalar(0.94 / Math.max(radius, 1e-6));
+  // Stay inside the unit sphere the observer and the card cameras frame.
+  group.scale.setScalar(0.9 / Math.max(radius, 1e-6));
   return group;
 }
 
@@ -169,49 +195,102 @@ function torusStation(): THREE.Group {
   return fit(group);
 }
 
-/** Open gantry slipway on a truss spine, with work lights, modules, and solar wings. */
+/**
+ * Slipway in the middle, eight photovoltaic wings on a cross-truss.
+ * Every mast, rib, radiator, and module overlaps the piece it hangs from.
+ */
 function drydockStation(): THREE.Group {
   const group = new THREE.Group();
   const mats = kit();
-  const spine = 1.55;
-  const half = spine / 2;
-  for (const y of [-0.1, 0.1]) {
-    for (const z of [-0.1, 0.1]) box(group, mats.dark, spine, 0.02, 0.02, 0, y, z);
+
+  // Longitudinal spine. The cross-truss and the gantry sit on these rails.
+  const spine0 = -0.95;
+  const spine1 = 0.72;
+  for (const y of [-0.1, 0.1] as const) {
+    for (const z of [-0.1, 0.1] as const) {
+      beam(group, mats.dark, [spine0, y, z], [spine1, y, z], 0.026);
+    }
   }
-  for (let x = -half; x <= half + 1e-6; x += 0.28) {
-    box(group, mats.steel, 0.018, 0.2, 0.018, x, 0, 0.1);
-    box(group, mats.steel, 0.018, 0.2, 0.018, x, 0, -0.1);
-    box(group, mats.steel, 0.018, 0.018, 0.2, x, 0.1, 0);
-    box(group, mats.steel, 0.018, 0.018, 0.2, x, -0.1, 0);
+  for (let x = spine0; x <= spine1 + 1e-6; x += 0.3) {
+    beam(group, mats.steel, [x, -0.1, -0.1], [x, 0.1, -0.1]);
+    beam(group, mats.steel, [x, -0.1, 0.1], [x, 0.1, 0.1]);
+    beam(group, mats.steel, [x, 0.1, -0.1], [x, 0.1, 0.1]);
+    beam(group, mats.steel, [x, -0.1, -0.1], [x, -0.1, 0.1]);
   }
 
-  // Open slipway: uprights and a roof beam, no floor, so a hull can sit in the bay.
-  for (const x of [-0.42, -0.14, 0.14, 0.42]) {
-    box(group, mats.steel, 0.03, 0.46, 0.03, x, 0.28, 0.22);
-    box(group, mats.steel, 0.03, 0.46, 0.03, x, 0.28, -0.22);
-    box(group, mats.hull, 0.04, 0.03, 0.5, x, 0.5, 0);
-    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 10), mats.lamp);
-    lamp.position.set(x, 0.44, 0);
+  // Pressurized module wrapped around the port end of the spine.
+  cyl(group, mats.hull, 0.16, 0.5, -0.78, 0.12, 0, "x");
+  cyl(group, mats.steel, 0.1, 0.08, -1.06, 0.12, 0, "x");
+  box(group, mats.window, 0.22, 0.05, 0.14, -0.78, 0.27, 0);
+  box(group, mats.steel, 0.14, 0.16, 0.14, -0.48, 0.14, 0);
+
+  // Open slipway. Posts start on the top rails and meet the roof beams.
+  for (const x of [-0.42, -0.08, 0.26, 0.58]) {
+    for (const z of [-0.1, 0.1] as const) {
+      beam(group, mats.steel, [x, 0.1, z], [x, 0.58, z], 0.032);
+    }
+    beam(group, mats.hull, [x, 0.56, -0.1], [x, 0.56, 0.1], 0.03);
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.046, 12, 10), mats.lamp);
+    lamp.position.set(x, 0.52, 0);
     add(group, lamp);
   }
-  box(group, mats.hull, 0.92, 0.025, 0.03, 0, 0.5, 0.22);
-  box(group, mats.hull, 0.92, 0.025, 0.03, 0, 0.5, -0.22);
-  box(group, mats.dark, 0.7, 0.02, 0.02, 0, 0.22, 0.22);
-  box(group, mats.dark, 0.7, 0.02, 0.02, 0, 0.22, -0.22);
+  beam(group, mats.hull, [-0.42, 0.56, -0.1], [0.58, 0.56, -0.1], 0.03);
+  beam(group, mats.hull, [-0.42, 0.56, 0.1], [0.58, 0.56, 0.1], 0.03);
+  beam(group, mats.dark, [-0.42, 0.28, -0.1], [0.58, 0.28, -0.1], 0.02);
+  beam(group, mats.dark, [-0.42, 0.28, 0.1], [0.58, 0.28, 0.1], 0.02);
 
-  cyl(group, mats.hull, 0.12, 0.36, -1.02, 0.12, 0, "x");
-  box(group, mats.window, 0.18, 0.07, 0.12, -1.02, 0.22, 0);
-  box(group, mats.steel, 0.16, 0.2, 0.16, -0.78, 0.16, 0);
-  cyl(group, mats.dark, 0.045, 0.16, 0.95, 0.1, 0, "x");
-
-  box(group, mats.solar, 0.016, 0.62, 0.28, 1.18, 0.22, 0.34);
-  box(group, mats.solar, 0.016, 0.62, 0.28, 1.18, 0.22, -0.34);
-  cyl(group, mats.dark, 0.012, 0.62, 1.18, 0.22, 0, "z");
-  for (const z of [-0.34, 0.34]) {
-    for (const y of [0.02, 0.22, 0.42]) box(group, mats.steel, 0.02, 0.012, 0.26, 1.19, y, z);
+  // Radiators grown out of the spine, not hung in empty space.
+  for (const side of [-1, 1] as const) {
+    beam(group, mats.dark, [-0.15, 0.1, side * 0.1], [-0.15, 0.16, side * 0.5], 0.036);
+    box(group, mats.radiator, 0.46, 0.4, 0.02, -0.15, 0.16, side * 0.5);
   }
-  box(group, mats.radiator, 0.2, 0.36, 0.012, -0.4, 0.34, 0.42);
-  box(group, mats.radiator, 0.2, 0.36, 0.012, -0.4, 0.34, -0.42);
+
+  // Integrated truss along X, through the spine, out to the alpha joints.
+  const trussY = 0;
+  const trussZ = 0;
+  beam(group, mats.steel, [-2.15, trussY, trussZ], [2.15, trussY, trussZ], 0.055);
+  for (const y of [-0.06, 0.06] as const) {
+    for (const z of [-0.06, 0.06] as const) {
+      beam(group, mats.dark, [-2.05, y, z], [2.05, y, z], 0.02);
+    }
+  }
+  for (const x of [-1.7, -1.15, -0.55, 0.55, 1.15, 1.7]) {
+    beam(group, mats.steel, [x, -0.06, -0.06], [x, 0.06, 0.06], 0.02);
+    beam(group, mats.steel, [x, -0.06, 0.06], [x, 0.06, -0.06], 0.02);
+  }
+
+  // Eight blankets: a dual pair on each end, in front of the truss and behind it.
+  const wings: Array<[number, number, number]> = [];
+  for (const end of [-1, 1] as const) {
+    cyl(group, mats.dark, 0.09, 0.16, end * 1.28, 0, 0, "x");
+    for (const face of [-1, 1] as const) {
+      for (const deck of [-1, 1] as const) {
+        const x = end * (face > 0 ? 1.72 : 2.08);
+        const y = deck * 0.4;
+        const z = face * 0.42;
+        wings.push([x, y, z]);
+      }
+    }
+  }
+  for (const [x, y, z] of wings) {
+    beam(group, mats.steel, [Math.sign(x) * 1.28, 0, 0], [x, y, z], 0.034);
+    box(group, mats.solar, 1.25, 0.62, 0.022, x, y, z);
+    const cells = 4;
+    const span = 1.16;
+    const gap = 0.035;
+    const seg = (span - gap * (cells - 1)) / cells;
+    let cursor = x - span / 2 + seg / 2;
+    for (let i = 0; i < cells; i++) {
+      box(group, mats.cell, seg, 0.52, 0.014, cursor, y, z + Math.sign(z) * 0.014);
+      if (i < cells - 1) {
+        const rib = cursor + seg / 2 + gap / 2;
+        beam(group, mats.steel, [rib, y - 0.24, z], [rib, y + 0.24, z], 0.022);
+      }
+      cursor += seg + gap;
+    }
+    beam(group, mats.dark, [x - 0.5, y, z], [x + 0.5, y, z], 0.018);
+  }
+
   return fit(group);
 }
 

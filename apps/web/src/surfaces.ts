@@ -502,7 +502,8 @@ export function spinBody(node: BodyNode, t: number): void {
   const turn = ((t / period) % 1 + 1) % 1;
   const kind = getBody(node.id).kind;
   if (kind === "station") {
-    poseStationYaw(node.mesh, turn * Math.PI * 2);
+    // Rock in place so the solar wings stay face-on instead of edge-on.
+    poseStationYaw(node.mesh, Math.sin(turn * Math.PI * 2) * 0.6);
     return;
   }
   if (node.id === "bennu" || node.id === "eros" || node.id === "hektor" || node.id === "chariklo") {
