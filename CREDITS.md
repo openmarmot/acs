@@ -47,6 +47,46 @@ Notes on those files:
 
 Deimos credit, as requested by the archive: Stooke, P., Stooke Small Bodies Maps. NASA Planetary Data System. The map guide states the maps are public domain and should be credited.
 
+## Body descriptions (Grokipedia)
+
+The one- or two-sentence notes on each body, stored on `BODIES` in `packages/astro` and shown in the Solar System panel, the selected-body inspector, and `GET /api/world/bodies`, are condensed from articles on [Grokipedia](https://grokipedia.com). They are short summaries, not reproductions of those articles. Grokipedia is a SpaceXAI project; the site has its own terms.
+
+| Body | Article |
+| --- | --- |
+| Sun | [Sun](https://grokipedia.com/page/Sun) |
+| Mercury | [Mercury (planet)](https://grokipedia.com/page/Mercury_(planet)) |
+| Venus | [Venus](https://grokipedia.com/page/Venus) |
+| Earth | [Earth](https://grokipedia.com/page/Earth) |
+| Mars | [Mars](https://grokipedia.com/page/Mars) |
+| Jupiter | [Jupiter](https://grokipedia.com/page/Jupiter) |
+| Saturn | [Saturn](https://grokipedia.com/page/Saturn) |
+| Uranus | [Uranus](https://grokipedia.com/page/Uranus) |
+| Neptune | [Neptune](https://grokipedia.com/page/Neptune) |
+| Moon | [Moon](https://grokipedia.com/page/Moon) |
+| Phobos | [Phobos (moon)](https://grokipedia.com/page/Phobos_(moon)) |
+| Deimos | [Deimos (moon)](https://grokipedia.com/page/Deimos_(moon)) |
+| Io | [Io (moon)](https://grokipedia.com/page/Io_(moon)) |
+| Europa | [Europa (moon)](https://grokipedia.com/page/Europa_(moon)) |
+| Ganymede | [Ganymede (moon)](https://grokipedia.com/page/Ganymede_(moon)) |
+| Callisto | [Callisto (moon)](https://grokipedia.com/page/Callisto_(moon)) |
+| Titan | [Titan (moon)](https://grokipedia.com/page/Titan_(moon)) |
+| Enceladus | [Enceladus](https://grokipedia.com/page/Enceladus) |
+| Rhea | [Rhea (moon)](https://grokipedia.com/page/Rhea_(moon)) |
+| Iapetus | [Iapetus (moon)](https://grokipedia.com/page/Iapetus_(moon)) |
+| Titania | [Titania (moon)](https://grokipedia.com/page/Titania_(moon)) |
+| Oberon | [Oberon (moon)](https://grokipedia.com/page/Oberon_(moon)) |
+| Triton | [Triton (moon)](https://grokipedia.com/page/Triton_(moon)) |
+| Bennu | [101955 Bennu](https://grokipedia.com/page/101955_Bennu) |
+| Eros | [433 Eros](https://grokipedia.com/page/433_Eros) |
+| Ceres | [Ceres (dwarf planet)](https://grokipedia.com/page/Ceres_(dwarf_planet)) |
+| Vesta | [4 Vesta](https://grokipedia.com/page/4_Vesta) |
+| Pallas | [2 Pallas](https://grokipedia.com/page/2_Pallas) |
+| Psyche | [16 Psyche](https://grokipedia.com/page/16_Psyche) |
+| Hektor | [624 Hektor](https://grokipedia.com/page/624_Hektor) |
+| Chariklo | [10199 Chariklo](https://grokipedia.com/page/10199_Chariklo) |
+| Pluto | [Pluto](https://grokipedia.com/page/Pluto) |
+| Eris | [Eris (dwarf planet)](https://grokipedia.com/page/Eris_(dwarf_planet)) |
+
 ## No published global map
 
 Pallas, Psyche, Titania, and Oberon have no complete equirectangular map in this set. They use a procedural rocky texture generated in the browser (noise and craters). Psyche's palette is metallic; Titania and Oberon are icy gray. These are not photographs.

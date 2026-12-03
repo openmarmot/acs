@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getBody, semiMajorAxisAu, sunDistanceAu } from "@acs/astro";
+import { GrokipediaLink } from "./grokipediaLink";
 import { AssetPanel, type AssetRef } from "./asset";
 import { CommandCenter } from "./command";
 import { CreateCorpForm } from "./createCorp";
@@ -686,6 +687,10 @@ export function App() {
             {getBody(selected).kind}
             {getBody(selected).parentId ? ` of ${getBody(getBody(selected).parentId!).name}` : ""}. Click a body to focus its orbit.
           </p>
+          <p className="body-blurb" data-stat="description">
+            {getBody(selected).description}
+          </p>
+          <GrokipediaLink url={getBody(selected).grokipediaUrl} />
           {sunLine && (
             <p className="muted" data-stat="sun-distance">
               {sunLine}

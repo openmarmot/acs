@@ -116,7 +116,7 @@ curl -s http://127.0.0.1:8787/api/leases/LEASE_ID
 
 `/api/corporations/CORP_ID` is credits, population, `color`, and assets by location. A location is a body or `in_transit`. `/api/corporations/CORP_ID/events` is that corporation's actions, newest first. Shortage and upkeep alerts stay on your own feed.
 
-`GET /api/world/recipes` is `build`, `production`, `population`, `upkeep`, `condition`, `shipCondition`, `shipClasses`, `exchangeFee`, `referencePrices`, and `localExchange`. `shipClasses` includes `accel` in m/s² at condition 1. `GET /api/world/bodies` has deposits and `depositsDeplete: false`. Deposits do not shrink. Each body also has `sunDistanceAu`, its live distance from the Sun in AU, and `semiMajorAxisAu`, the mean heliocentric distance in AU: `0` for the Sun, that body's semi-major axis when it orbits the Sun, and the parent planet's semi-major axis for a moon.
+`GET /api/world/recipes` is `build`, `production`, `population`, `upkeep`, `condition`, `shipCondition`, `shipClasses`, `exchangeFee`, `referencePrices`, and `localExchange`. `shipClasses` includes `accel` in m/s² at condition 1. `GET /api/world/bodies` has deposits and `depositsDeplete: false`. Deposits do not shrink. Each body also has `sunDistanceAu`, its live distance from the Sun in AU, and `semiMajorAxisAu`, the mean heliocentric distance in AU: `0` for the Sun, that body's semi-major axis when it orbits the Sun, and the parent planet's semi-major axis for a moon. `description` is one or two sentences of real-world background for that body. `grokipediaUrl` is the Grokipedia article those sentences come from.
 
 ## Rent
 

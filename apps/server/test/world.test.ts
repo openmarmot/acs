@@ -152,6 +152,48 @@ describe("acs world", () => {
     expect(route.exampleResponse.bodies[0].semiMajorAxisAu).toEqual(expect.any(Number));
   });
 
+  it("returns a concise educational description for every body without dropping gameplay fields", async () => {
+    const ctx = await boot();
+    const res = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
+    expect(res.statusCode).toBe(200);
+    const rows = res.json() as Array<{
+      id: string;
+      description: string;
+      grokipediaUrl: string;
+      deposits: Record<string, number>;
+      depositsDeplete: boolean;
+      facilitySites: { cap: number };
+      sunDistanceAu: number;
+      semiMajorAxisAu: number;
+      depositNote: string;
+    }>;
+    expect(rows.map((row) => row.id).sort()).toEqual(BODIES.map((body) => body.id).sort());
+    for (const row of rows) {
+      const body = getBody(row.id);
+      const text = body.description;
+      expect(row.description).toBe(text);
+      expect(row.grokipediaUrl).toBe(body.grokipediaUrl);
+      expect(row.grokipediaUrl).toMatch(/^https:\/\/grokipedia\.com\/page\/[A-Za-z0-9_()]+$/);
+      expect(text.length).toBeGreaterThanOrEqual(80);
+      expect(text.length).toBeLessThanOrEqual(320);
+      const sentences = text.split(/[.!?](?=\s|$)/).filter((part) => part.trim() !== "");
+      expect(sentences.length).toBeGreaterThanOrEqual(1);
+      expect(sentences.length).toBeLessThanOrEqual(2);
+      expect(row.depositsDeplete).toBe(false);
+      expect(row.depositNote).toMatch(/do not deplete/i);
+      expect(row.facilitySites.cap).toEqual(expect.any(Number));
+      expect(row.sunDistanceAu).toEqual(expect.any(Number));
+      expect(row.semiMajorAxisAu).toEqual(expect.any(Number));
+      expect(row.deposits).toEqual(expect.any(Object));
+    }
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    const route = schema.json().routes.find((row: { path: string }) => row.path === "/api/world/bodies");
+    expect(route.summary).toMatch(/description/);
+    expect(route.summary).toMatch(/grokipediaUrl/);
+    expect(route.exampleResponse.bodies[0].description).toBe(getBody("earth").description);
+    expect(route.exampleResponse.bodies[0].grokipediaUrl).toBe(getBody("earth").grokipediaUrl);
+  });
+
   it("serves the playbook and rejects a missing token", async () => {
     const ctx = await boot();
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
