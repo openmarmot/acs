@@ -25,6 +25,7 @@ import {
   type FleetShip,
   type FleetSort,
 } from "./fleet";
+import { ConditionMark } from "./condition";
 import { bodyLabel, formatGoods, formatTons, formatWhen, statusLabel } from "./format";
 import { FullPanel } from "./FullPanel";
 import { attachShipPreview, retainShipStage } from "./shipPreview";
@@ -355,6 +356,7 @@ export function ShipsPanel(props: {
                   <SortHeader label="Class" title="Ship class" sort="class" query={query} onSort={(sort) => setQuery((current) => nextFleetSort(current, sort))} />
                   <SortHeader label="Owner" title="Owning corporation" sort="owner" query={query} onSort={(sort) => setQuery((current) => nextFleetSort(current, sort))} />
                   <SortHeader label="Status" title="Status and ETA" sort="status" query={query} onSort={(sort) => setQuery((current) => nextFleetSort(current, sort))} />
+                  <SortHeader label="Condition" title="Hull condition" sort="condition" query={query} onSort={(sort) => setQuery((current) => nextFleetSort(current, sort))} />
                   <SortHeader label="Propellant" title="Tank fill" sort="propellant" query={query} onSort={(sort) => setQuery((current) => nextFleetSort(current, sort))} />
                   <SortHeader label="Cargo" title="Hold fill" sort="cargo" query={query} onSort={(sort) => setQuery((current) => nextFleetSort(current, sort))} />
                   <SortHeader label="Crew" title="Crew aboard" sort="crew" query={query} onSort={(sort) => setQuery((current) => nextFleetSort(current, sort))} />
@@ -412,6 +414,7 @@ export function ShipsPanel(props: {
                       <td>
                         <PlaceCell ship={ship} simTime={simTime} />
                       </td>
+                      <td>{ship.condition == null ? <span className="muted">—</span> : <ConditionMark condition={ship.condition} />}</td>
                       <td>
                         <Gauge
                           ratio={tankRatio}

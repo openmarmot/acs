@@ -1,5 +1,6 @@
 import {
   add,
+  arcCoastSeconds,
   arcPosition,
   arcVelocity,
   bodyState,
@@ -82,7 +83,7 @@ export function arcViewHelio(arc: FlightArc, at: number, viewTime: number): Vec3
 /** Frame-relative state on the arc. This is what the conic bounds apply to. */
 function arcRelative(arc: FlightArc, at: number): Vec3 {
   const atSample = sampleAt(arc, at);
-  return propagate(tuple(arc.r0), tuple(arc.v0), atSample - arc.departAt, arc.mu).r;
+  return propagate(tuple(arc.r0), tuple(arc.v0), arcCoastSeconds(arc, atSample), arc.mu).r;
 }
 
 /**

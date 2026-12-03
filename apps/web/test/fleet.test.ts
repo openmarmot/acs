@@ -46,6 +46,7 @@ function hull(partial: Partial<FleetShip> & Pick<FleetShip, "id" | "name">): Fle
     cargo: {},
     dryMass: null,
     ispS: null,
+    condition: null,
     role: null,
     crew: 6,
     askPrice: null,
@@ -80,6 +81,7 @@ test("a ship list keeps tank, hold, crew, ask, and flight, and drops a broken ro
         cargoCapacity: 50,
         cargo: { water_ice: 4, propellant: 0, metal_ore: 0 },
         crew: 6,
+        condition: 0.5,
         askPrice: null,
         flight: coast,
       },
@@ -105,6 +107,7 @@ test("a ship list keeps tank, hold, crew, ask, and flight, and drops a broken ro
   assert.deepEqual(runner.cargo, { water_ice: 4 });
   assert.equal(cargoTons(runner.cargo), 4);
   assert.equal(runner.crew, 6);
+  assert.equal(runner.condition, 0.5);
   assert.equal(runner.askPrice, null);
   assert.equal(runner.status, "in_transit");
   assert.equal(runner.flight?.toBodyId, "moon");
@@ -114,6 +117,7 @@ test("a ship list keeps tank, hold, crew, ask, and flight, and drops a broken ro
   assert.equal(sale?.askPrice, 48000);
   assert.equal(sale?.status, "orbiting");
   assert.equal(sale?.crew, null);
+  assert.equal(sale?.condition, null);
   assert.equal(parseShipList(null), null);
   assert.equal(parseShipList({ ships: "no" }), null);
   assert.deepEqual(parseShipList({ ships: [] }), []);

@@ -3,6 +3,7 @@ import {
   DEFAULT_EPOCH_S,
   arcPosition,
   bodyState,
+  type FlightArc,
   norm,
   planRoutes,
   propellantForLoadedTank,
@@ -22,6 +23,7 @@ import {
   CONDITION_RECOVER_PER_DAY,
   FACILITY_REPAIR_PARTS_PER_DAY,
   LEGACY_FACILITY_CONDITION,
+  LEGACY_SHIP_CONDITION,
   DEFAULT_OFFER_TTL_S,
   DEFAULT_SPEED,
   DEPOSITS,
@@ -40,6 +42,12 @@ import {
   OPENING_EXCHANGE_STOCK,
   PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
+  SHIP_CONDITION_DROP_PER_DAY,
+  SHIP_CONDITION_FLOOR,
+  SHIP_RECOVER_PER_DAY,
+  SHIP_REPAIR_PARTS_PER_DAY,
+  SHIP_TRANSIT_WEAR_PER_DAY,
+  SHIPYARD_REPAIR_FACTOR,
   REFERENCE_PRICES,
   SEEDED_RESIDENTS,
   SEEDED_YARD_PRICES,
@@ -52,8 +60,12 @@ import {
   dailySiteFee,
   depositOf,
   driftExchangeMid,
+  clampShipCondition,
+  effectiveAccel,
+  effectiveIsp,
   outputEfficiency,
   payrollPerPersonDay,
+  shipCoastRate,
   exchangeAskPrice,
   exchangeBidPrice,
   exchangeBodyIds,
@@ -119,6 +131,7 @@ interface Ship {
   crew: number;
   ask_price: number | null;
   flight_json: string | null;
+  condition: number;
   created_sim_time: number;
 }
 
@@ -197,6 +210,8 @@ export interface FlightPlan {
   v0: [number, number, number];
   preference: string;
   propellantPerTonneDry: number;
+  /** Fraction of the ballistic coast speed. 1 is a fresh hull. */
+  coastRate?: number;
 }
 
 interface ObserverFlight {
@@ -234,6 +249,7 @@ interface ObserverShip {
   fuelCapacity: number;
   cargoCapacity: number;
   cargo: Record<string, number>;
+  condition: number;
   role: string | null;
   askPrice: number | null;
   forSale: { askPrice: number } | null;
@@ -2215,6 +2231,9 @@ export class Simulation {
       cargoTons: tons(solved.cargo),
       cargoCapacity: ship.cargo_capacity,
       ispS: ship.isp_s,
+      condition: this.shipPerformance(ship).condition,
+      effectiveIspS: this.shipPerformance(ship).effectiveIsp,
+      effectiveAccel: this.shipPerformance(ship).effectiveAccel,
       tankTons: tons(ship.tank_tons),
       tankCapacity: ship.tank_capacity,
       fuelCapacity: ship.tank_capacity,
@@ -2241,7 +2260,7 @@ export class Simulation {
       throw new ApiError(
         400,
         "insufficient_propellant",
-        `The ${leg.kind} route from ${ship.body_id} to ${solved.toBodyId} needs ${leg.propellantBurn.toFixed(2)} t of tank propellant for ${leg.deltaV.toFixed(2)} km/s (hull ${ship.dry_mass_tons} t + cargo ${solved.cargo.toFixed(2)} t, Isp ${ship.isp_s} s). That figure is the exact load. Leftover propellant is payload, so a fuller tank burns more, but the tank must hold at least this much. The tank has ${ship.tank_tons.toFixed(2)} t of ${ship.tank_capacity} t. Load propellant or unload cargo, or POST again with preference "faster" or "min_delta_v". GET /api/ships/${ship.id}/quote quotes this without burning.`,
+        `The ${leg.kind} route from ${ship.body_id} to ${solved.toBodyId} needs ${leg.propellantBurn.toFixed(2)} t of tank propellant for ${leg.deltaV.toFixed(2)} km/s (hull ${ship.dry_mass_tons} t + cargo ${solved.cargo.toFixed(2)} t, effective Isp ${leg.effectiveIspS.toFixed(0)} s at condition ${(this.shipPerformance(ship).condition * 100).toFixed(0)}%, class Isp ${ship.isp_s} s). That figure is the exact load. Leftover propellant is payload, so a fuller tank burns more, but the tank must hold at least this much. The tank has ${ship.tank_tons.toFixed(2)} t of ${ship.tank_capacity} t. Load propellant or unload cargo, or POST again with preference "faster" or "min_delta_v". GET /api/ships/${ship.id}/quote quotes this without burning.`,
         {
           needed: leg.propellantBurn,
           shortfall: leg.shortfall,
@@ -2260,8 +2279,8 @@ export class Simulation {
     const plan: FlightPlan = {
       toBodyId: solved.toBodyId,
       fromBodyId: ship.body_id,
-      departAt: option.departAt,
-      arriveAt: option.arriveAt,
+      departAt: leg.departAt,
+      arriveAt: leg.arriveAt,
       deltaV: option.deltaV,
       deltaVDepart: option.deltaVDepart,
       deltaVArrive: option.deltaVArrive,
@@ -2272,6 +2291,7 @@ export class Simulation {
       v0: option.v0,
       preference: option.kind,
       propellantPerTonneDry: option.propellantPerTonneDry,
+      coastRate: leg.coastRate,
     };
     const state = this.simTime + 1 >= plan.departAt ? "in_transit" : "orbiting";
     run(this.db, "UPDATE ships SET flight_json = ?, state = ? WHERE id = ?", JSON.stringify(plan), state, ship.id);
@@ -3446,6 +3466,7 @@ export class Simulation {
           }
           if (Math.abs(condition - fac.condition) > 1e-6) run(this.db, "UPDATE facilities SET condition = ? WHERE id = ?", condition, fac.id);
         }
+        this.applyOrbitingShipCondition(corp.id, bodyId, ships, days, repairing, maintFulfill);
         if (lifeNeed > 0.01 && lifeGot < lifeNeed * 0.5) {
           this.noteShortage(corp.id, bodyId, `${corp.name} is short on life_support at ${bodyId}. Population demand is unmet, so facility output is falling. Stock life_support in local storage.`);
         }
@@ -3612,10 +3633,16 @@ export class Simulation {
     let place: { x: number; y: number; z: number } | null = null;
     if (plan && Number.isFinite(plan.mu) && Array.isArray(plan.r0) && Array.isArray(plan.v0)) {
       const t = Math.min(Math.max(this.simTime, plan.departAt), plan.arriveAt);
-      place = arcPosition(
-        { frameId: plan.frameId, mu: plan.mu, departAt: plan.departAt, arriveAt: plan.arriveAt, r0: plan.r0, v0: plan.v0 },
-        t,
-      );
+      const arc: FlightArc = {
+        frameId: plan.frameId,
+        mu: plan.mu,
+        departAt: plan.departAt,
+        arriveAt: plan.arriveAt,
+        r0: plan.r0,
+        v0: plan.v0,
+        coastRate: plan.coastRate,
+      };
+      place = arcPosition(arc, t);
     } else if (tryBody(ship.body_id)) {
       place = bodyState(ship.body_id, this.simTime).r;
     }
@@ -4325,8 +4352,19 @@ export class Simulation {
         bodyId: s.body_id,
         askPrice: s.ask_price,
         crew: s.crew,
+        condition: clampShipCondition(s.condition ?? 1),
         flight: plan
-          ? { fromBodyId: plan.fromBodyId, toBodyId: plan.toBodyId, departAt: plan.departAt, arriveAt: plan.arriveAt, frameId: plan.frameId, mu: plan.mu, r0: plan.r0, v0: plan.v0 }
+          ? {
+              fromBodyId: plan.fromBodyId,
+              toBodyId: plan.toBodyId,
+              departAt: plan.departAt,
+              arriveAt: plan.arriveAt,
+              frameId: plan.frameId,
+              mu: plan.mu,
+              r0: plan.r0,
+              v0: plan.v0,
+              coastRate: plan.coastRate ?? 1,
+            }
           : null,
       };
     });
@@ -4794,6 +4832,7 @@ export class Simulation {
       fuelCapacity: ship.tank_capacity,
       cargoCapacity: ship.cargo_capacity,
       cargo: this.zeroFill(this.holdInventory(this.hold(ship.id).id)),
+      condition: clampShipCondition(ship.condition ?? 1),
       role: SHIP_CLASSES[ship.class]?.role ?? null,
       askPrice: ship.ask_price,
       forSale: ship.ask_price == null ? null : { askPrice: ship.ask_price },
@@ -4812,6 +4851,7 @@ export class Simulation {
       bodyId: ship.body_id,
       dryMassTons: ship.dry_mass_tons,
       ispS: ship.isp_s,
+      condition: clampShipCondition(ship.condition ?? 1),
       tank: ship.tank_tons,
       tankTons: ship.tank_tons,
       tankCapacity: ship.tank_capacity,
@@ -5221,7 +5261,10 @@ export class Simulation {
   }
 
   private flightLeg(ship: Ship, dry: number, option: RouteOption): FlightLeg {
-    const fuel = propellantForLoadedTank(dry, ship.tank_tons, option.deltaV, ship.isp_s);
+    const perf = this.shipPerformance(ship);
+    const fuel = propellantForLoadedTank(dry, ship.tank_tons, option.deltaV, perf.effectiveIsp);
+    const fullSpeed = perf.coastRate >= 1 - 1e-12;
+    const arriveAt = fullSpeed ? option.arriveAt : option.departAt + option.tofSeconds / perf.coastRate;
     return {
       kind: option.kind,
       deltaV: option.deltaV,
@@ -5232,11 +5275,75 @@ export class Simulation {
       shortfall: tons(fuel.shortfall),
       feasible: fuel.feasible,
       departAt: option.departAt,
-      arriveAt: option.arriveAt,
+      arriveAt,
       departIso: simTimeToIso(option.departAt),
-      arriveIso: simTimeToIso(option.arriveAt),
-      tofSeconds: option.tofSeconds,
+      arriveIso: simTimeToIso(arriveAt),
+      tofSeconds: arriveAt - option.departAt,
+      effectiveIspS: perf.effectiveIsp,
+      effectiveAccel: perf.effectiveAccel,
+      coastRate: fullSpeed ? 1 : perf.coastRate,
     };
+  }
+
+  /** Nameplate ratings scaled by the hull's condition. Coast rate is 1 on a fresh ship. */
+  private shipPerformance(ship: Ship): {
+    condition: number;
+    isp: number;
+    accel: number;
+    effectiveIsp: number;
+    effectiveAccel: number;
+    coastRate: number;
+  } {
+    const spec = SHIP_CLASSES[ship.class];
+    const condition = clampShipCondition(ship.condition ?? 1);
+    const isp = spec?.isp ?? ship.isp_s;
+    const accel = spec?.accel ?? 1;
+    return {
+      condition,
+      isp,
+      accel,
+      effectiveIsp: effectiveIsp(isp, condition),
+      effectiveAccel: effectiveAccel(accel, condition),
+      coastRate: shipCoastRate(condition),
+    };
+  }
+
+  /**
+   * Orbiting hulls wear when life support or routine parts are short, and recover
+   * when both are met and spare machinery_parts can be drawn. Any active shipyard
+   * on the body, whoever owns it, doubles the repair rate and the parts draw.
+   */
+  private applyOrbitingShipCondition(
+    corpId: string,
+    bodyId: string,
+    ships: Ship[],
+    days: number,
+    repairing: boolean,
+    maintFulfill: number,
+  ): void {
+    if (ships.length === 0 || days <= 0) return;
+    const yard = get<{ id: string }>(
+      this.db,
+      "SELECT id FROM facilities WHERE body_id = ? AND kind = 'shipyard' AND active = 1 LIMIT 1",
+      bodyId,
+    );
+    const factor = yard ? SHIPYARD_REPAIR_FACTOR : 1;
+    const ordered = [...ships].sort((a, b) => a.id.localeCompare(b.id));
+    for (const ship of ordered) {
+      let condition = clampShipCondition(ship.condition ?? 1);
+      if (!repairing) {
+        condition = Math.max(SHIP_CONDITION_FLOOR, condition - SHIP_CONDITION_DROP_PER_DAY * days * (1 - maintFulfill));
+      } else if (condition < 1 - 1e-9) {
+        const repairNeed = SHIP_REPAIR_PARTS_PER_DAY * factor * days;
+        const repairGot = repairNeed > 0 ? this.draw(corpId, bodyId, "machinery_parts", repairNeed) : 0;
+        const fraction = repairNeed > 1e-12 ? repairGot / repairNeed : 0;
+        condition = Math.min(1, condition + SHIP_RECOVER_PER_DAY * factor * days * fraction);
+      }
+      if (Math.abs(condition - ship.condition) > 1e-6) {
+        run(this.db, "UPDATE ships SET condition = ? WHERE id = ?", condition, ship.id);
+        ship.condition = condition;
+      }
+    }
   }
 
   private shipConveyance(ship: Ship): ShipConveyance {
@@ -5282,6 +5389,7 @@ export class Simulation {
     cargo: number;
     capacity: number;
     dryMass: number;
+    condition: number;
   } {
     const plan = this.plan(ship);
     return {
@@ -5295,6 +5403,7 @@ export class Simulation {
       cargo: tons(this.holdMass(ship.id)),
       capacity: ship.cargo_capacity,
       dryMass: ship.dry_mass_tons,
+      condition: clampShipCondition(ship.condition ?? 1),
     };
   }
 
@@ -5358,11 +5467,28 @@ export class Simulation {
       { commodity: "electronics", need: ship.crew * ELEC_PER_PERSON_DAY * days },
       { commodity: "machinery_parts", need: PARTS_PER_SHIP_DAY * days },
     ];
+    const drawn = new Map<Commodity, number>();
     const short: string[] = [];
     for (const line of lines) {
-      if (line.need <= 1e-12) continue;
+      if (line.need <= 1e-12) {
+        drawn.set(line.commodity, 0);
+        continue;
+      }
       const got = this.drawHold(ship.id, line.commodity, line.need);
+      drawn.set(line.commodity, got);
       if (got + 1e-6 < line.need) short.push(line.commodity);
+    }
+    const lifeNeed = ship.crew * LIFE_PER_PERSON_DAY * days;
+    const partsNeed = PARTS_PER_SHIP_DAY * days;
+    const lifeFulfill = lifeNeed <= 1e-12 ? 1 : (drawn.get("life_support") ?? 0) / lifeNeed;
+    const partsFulfill = partsNeed <= 1e-12 ? 1 : (drawn.get("machinery_parts") ?? 0) / partsNeed;
+    const neglect = 1 - Math.min(lifeFulfill, partsFulfill);
+    let condition = clampShipCondition(ship.condition ?? 1) - SHIP_TRANSIT_WEAR_PER_DAY * days;
+    if (neglect > 1e-9) condition -= SHIP_CONDITION_DROP_PER_DAY * days * neglect;
+    condition = Math.max(SHIP_CONDITION_FLOOR, Math.min(1, condition));
+    if (Math.abs(condition - ship.condition) > 1e-9) {
+      run(this.db, "UPDATE ships SET condition = ? WHERE id = ?", condition, ship.id);
+      ship.condition = condition;
     }
     if (short.length === 0) return;
     const dest = this.plan(ship)?.toBodyId ?? "its destination";
@@ -5697,13 +5823,14 @@ export class Simulation {
     return id;
   }
 
-  private insertShip(corpId: string, bodyId: string, name: string, cls: string, tank: number, ask: number | null): string {
+  private insertShip(corpId: string, bodyId: string, name: string, cls: string, tank: number, ask: number | null, condition = 1): string {
     const spec = SHIP_CLASSES[cls];
     if (!spec) throw new ApiError(500, "bad_class", `Unknown ship class ${cls}.`);
     const id = nid("ship");
+    const hull = clampShipCondition(condition);
     run(
       this.db,
-      "INSERT INTO ships (id, owner_corp_id, name, class, state, body_id, dry_mass_tons, isp_s, tank_tons, tank_capacity, cargo_capacity, crew, ask_price, flight_json, created_sim_time) VALUES (?, ?, ?, ?, 'orbiting', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+      "INSERT INTO ships (id, owner_corp_id, name, class, state, body_id, dry_mass_tons, isp_s, tank_tons, tank_capacity, cargo_capacity, crew, ask_price, flight_json, condition, created_sim_time) VALUES (?, ?, ?, ?, 'orbiting', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
       id,
       corpId,
       name,
@@ -5716,6 +5843,7 @@ export class Simulation {
       spec.cargo,
       spec.crew,
       ask,
+      hull,
       this.simTime,
     );
     run(
@@ -5816,11 +5944,14 @@ export class Simulation {
     this.stock(mars, "mars", "machinery_parts", 30);
     this.stock(mars, "mars", "organics", 80);
 
-    this.insertShip(terra, "earth", "Surplus Hauler", "hauler", SHIP_CLASSES.hauler!.tank, 35000);
-    this.insertShip(terra, "earth", "Directorate Runner", "hauler", 80, null);
-    this.insertShip(luna, "moon", "Compact Tanker", "tanker", SHIP_CLASSES.tanker!.tank, 48000);
-    this.insertShip(mars, "mars", "Authority Hauler", "hauler", SHIP_CLASSES.hauler!.tank, 36000);
-    this.insertShip(mars, "mars", "Tharsis Tug", "tug", SHIP_CLASSES.tug!.tank, null);
+    const terraHull = LEGACY_SHIP_CONDITION["Terra Directorate"] ?? 1;
+    const lunaHull = LEGACY_SHIP_CONDITION["Luna Compact"] ?? 1;
+    const marsHull = LEGACY_SHIP_CONDITION["Mars Authority"] ?? 1;
+    this.insertShip(terra, "earth", "Surplus Hauler", "hauler", SHIP_CLASSES.hauler!.tank, 35000, terraHull);
+    this.insertShip(terra, "earth", "Directorate Runner", "hauler", 80, null, terraHull);
+    this.insertShip(luna, "moon", "Compact Tanker", "tanker", SHIP_CLASSES.tanker!.tank, 48000, lunaHull);
+    this.insertShip(mars, "mars", "Authority Hauler", "hauler", SHIP_CLASSES.hauler!.tank, 36000, marsHull);
+    this.insertShip(mars, "mars", "Tharsis Tug", "tug", SHIP_CLASSES.tug!.tank, null, marsHull);
 
     const legacyIds: Record<string, string> = {
       "Terra Directorate": terra,
@@ -5934,6 +6065,9 @@ interface FlightLeg {
   departIso: string;
   arriveIso: string;
   tofSeconds: number;
+  effectiveIspS: number;
+  effectiveAccel: number;
+  coastRate: number;
 }
 
 interface FlightQuote {
@@ -5946,6 +6080,9 @@ interface FlightQuote {
   cargoTons: number;
   cargoCapacity: number;
   ispS: number;
+  condition: number;
+  effectiveIspS: number;
+  effectiveAccel: number;
   tankTons: number;
   tankCapacity: number;
   fuelCapacity: number;

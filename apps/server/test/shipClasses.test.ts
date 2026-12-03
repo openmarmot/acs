@@ -60,30 +60,30 @@ function stockAt(ctx: AppContext, corpId: string, bodyId: string, goods: Record<
   }
 }
 
-const ROSTER: Record<string, { dry: number; tank: number; cargo: number; isp: number; crew: number; days: number; credits: number; materials: Record<string, number> }> = {
-  skiff: { dry: 16, tank: 35, cargo: 8, isp: 500, crew: 2, days: 10, credits: 5000, materials: { refined_metals: 6, machinery_parts: 2 } },
-  barge: { dry: 55, tank: 95, cargo: 45, isp: 400, crew: 4, days: 15, credits: 9000, materials: { refined_metals: 18, machinery_parts: 5 } },
-  hopper: { dry: 24, tank: 55, cargo: 25, isp: 600, crew: 3, days: 14, credits: 11000, materials: { refined_metals: 12, machinery_parts: 4, electronics: 1 } },
-  tug: { dry: 28, tank: 90, cargo: 12, isp: 900, crew: 4, days: 15, credits: 14000, materials: { refined_metals: 14, machinery_parts: 6, electronics: 1 } },
-  hauler: { dry: 40, tank: 160, cargo: 50, isp: 900, crew: 6, days: 30, credits: 20000, materials: { refined_metals: 25, machinery_parts: 10, electronics: 2 } },
-  tanker: { dry: 55, tank: 280, cargo: 20, isp: 900, crew: 5, days: 35, credits: 28000, materials: { refined_metals: 30, machinery_parts: 12, electronics: 2 } },
-  clipper: { dry: 22, tank: 140, cargo: 15, isp: 1000, crew: 3, days: 28, credits: 26000, materials: { refined_metals: 18, machinery_parts: 10, electronics: 4 } },
-  scout: { dry: 18, tank: 180, cargo: 6, isp: 1400, crew: 2, days: 35, credits: 32000, materials: { refined_metals: 14, machinery_parts: 8, electronics: 6 } },
-  bulk_freighter: { dry: 110, tank: 380, cargo: 200, isp: 950, crew: 10, days: 70, credits: 65000, materials: { refined_metals: 75, machinery_parts: 28, electronics: 6 } },
-  supertanker: { dry: 120, tank: 650, cargo: 30, isp: 950, crew: 8, days: 75, credits: 75000, materials: { refined_metals: 80, machinery_parts: 30, electronics: 6 } },
-  ion_freighter: { dry: 65, tank: 180, cargo: 90, isp: 2000, crew: 6, days: 85, credits: 90000, materials: { refined_metals: 45, machinery_parts: 22, electronics: 14 } },
-  superfreighter: { dry: 220, tank: 700, cargo: 450, isp: 1100, crew: 16, days: 140, credits: 160000, materials: { refined_metals: 160, machinery_parts: 60, electronics: 16, helium_3: 2 } },
-  deep_liner: { dry: 140, tank: 450, cargo: 160, isp: 2800, crew: 12, days: 160, credits: 220000, materials: { refined_metals: 110, machinery_parts: 50, electronics: 30, helium_3: 4 } },
+const ROSTER: Record<string, { dry: number; tank: number; cargo: number; isp: number; accel: number; crew: number; days: number; credits: number; materials: Record<string, number> }> = {
+  skiff: { dry: 16, tank: 35, cargo: 8, isp: 500, accel: 0.05, crew: 2, days: 10, credits: 5000, materials: { refined_metals: 6, machinery_parts: 2 } },
+  barge: { dry: 55, tank: 95, cargo: 45, isp: 400, accel: 0.02, crew: 4, days: 15, credits: 9000, materials: { refined_metals: 18, machinery_parts: 5 } },
+  hopper: { dry: 24, tank: 55, cargo: 25, isp: 600, accel: 0.06, crew: 3, days: 14, credits: 11000, materials: { refined_metals: 12, machinery_parts: 4, electronics: 1 } },
+  tug: { dry: 28, tank: 90, cargo: 12, isp: 900, accel: 0.08, crew: 4, days: 15, credits: 14000, materials: { refined_metals: 14, machinery_parts: 6, electronics: 1 } },
+  hauler: { dry: 40, tank: 160, cargo: 50, isp: 900, accel: 0.04, crew: 6, days: 30, credits: 20000, materials: { refined_metals: 25, machinery_parts: 10, electronics: 2 } },
+  tanker: { dry: 55, tank: 280, cargo: 20, isp: 900, accel: 0.03, crew: 5, days: 35, credits: 28000, materials: { refined_metals: 30, machinery_parts: 12, electronics: 2 } },
+  clipper: { dry: 22, tank: 140, cargo: 15, isp: 1000, accel: 0.1, crew: 3, days: 28, credits: 26000, materials: { refined_metals: 18, machinery_parts: 10, electronics: 4 } },
+  scout: { dry: 18, tank: 180, cargo: 6, isp: 1400, accel: 0.09, crew: 2, days: 35, credits: 32000, materials: { refined_metals: 14, machinery_parts: 8, electronics: 6 } },
+  bulk_freighter: { dry: 110, tank: 380, cargo: 200, isp: 950, accel: 0.025, crew: 10, days: 70, credits: 65000, materials: { refined_metals: 75, machinery_parts: 28, electronics: 6 } },
+  supertanker: { dry: 120, tank: 650, cargo: 30, isp: 950, accel: 0.02, crew: 8, days: 75, credits: 75000, materials: { refined_metals: 80, machinery_parts: 30, electronics: 6 } },
+  ion_freighter: { dry: 65, tank: 180, cargo: 90, isp: 2000, accel: 0.012, crew: 6, days: 85, credits: 90000, materials: { refined_metals: 45, machinery_parts: 22, electronics: 14 } },
+  superfreighter: { dry: 220, tank: 700, cargo: 450, isp: 1100, accel: 0.022, crew: 16, days: 140, credits: 160000, materials: { refined_metals: 160, machinery_parts: 60, electronics: 16, helium_3: 2 } },
+  deep_liner: { dry: 140, tank: 450, cargo: 160, isp: 2800, accel: 0.045, crew: 12, days: 160, credits: 220000, materials: { refined_metals: 110, machinery_parts: 50, electronics: 30, helium_3: 4 } },
 };
 
 describe("ship classes", () => {
   it("publishes all 13 classes with their stats and build times", () => {
     expect(shipClassIds()).toEqual(Object.keys(ROSTER));
     const rules = worldRules();
-    const classes = rules.shipClasses as Record<string, { dryMassTons: number; tankCapacity: number; cargoCapacity: number; ispS: number; crew: number; role: string }>;
+    const classes = rules.shipClasses as Record<string, { dryMassTons: number; tankCapacity: number; cargoCapacity: number; ispS: number; accel: number; crew: number; role: string }>;
     const build = rules.build as Array<{ id: string; kind: string; days: number; credits: number; materials: Record<string, number>; shipClass?: string }>;
     for (const [id, spec] of Object.entries(ROSTER)) {
-      expect(SHIP_CLASSES[id]).toMatchObject({ dry: spec.dry, tank: spec.tank, cargo: spec.cargo, isp: spec.isp, crew: spec.crew });
+      expect(SHIP_CLASSES[id]).toMatchObject({ dry: spec.dry, tank: spec.tank, cargo: spec.cargo, isp: spec.isp, accel: spec.accel, crew: spec.crew });
       expect(BUILD[id]).toMatchObject({ kind: "ship", shipClass: id, days: spec.days, credits: spec.credits, materials: spec.materials, requiresShipyard: true });
       expect(BUILD[id]?.materials.electronics ?? 0).toBe(spec.materials.electronics ?? 0);
       if (!spec.materials.electronics) expect(BUILD[id]?.materials).not.toHaveProperty("electronics");
@@ -93,6 +93,7 @@ describe("ship classes", () => {
         fuelCapacity: spec.tank,
         cargoCapacity: spec.cargo,
         ispS: spec.isp,
+        accel: spec.accel,
         crew: spec.crew,
       });
       expect(typeof classes[id]?.role).toBe("string");

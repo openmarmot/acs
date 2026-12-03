@@ -17,6 +17,7 @@ export interface CorpShip {
   tank: number;
   tankCapacity: number;
   cargo: Record<string, number>;
+  condition?: number;
   flight: { fromBodyId: string; toBodyId: string; departIso: string; arriveIso: string } | null;
 }
 
@@ -112,6 +113,11 @@ function ShipBlock(props: { ship: CorpShip; onSelect: (ship: CorpShip) => void; 
         <div className="muted">
           Tank {formatTons(ship.tank)} / {formatTons(ship.tankCapacity)} t · hold {formatGoods(ship.cargo)}
         </div>
+        {typeof ship.condition === "number" && (
+          <div>
+            <ConditionMark condition={ship.condition} />
+          </div>
+        )}
       </button>
       {props.onFrame && (
         <button

@@ -37,6 +37,7 @@ export interface ShipView {
     mu: number;
     r0: [number, number, number];
     v0: [number, number, number];
+    coastRate?: number;
   } | null;
 }
 
