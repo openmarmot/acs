@@ -2,11 +2,12 @@ import { DEFAULT_EPOCH_S } from "@acs/astro";
 import * as THREE from "three";
 
 /**
- * Unit meshes for the near-Earth asteroids.
+ * Unit meshes for irregular asteroids.
  * The longest radius is 1, so a card preview and a focused view stay inside
- * the same frame as a sphere. Proportions follow the JPL extents: Bennu is a
- * squat spinning top, Eros a 34.4 × 11.2 × 11.2 km shoe.
- * A fixed yaw makes the 2026 start show the ridge and the long axis.
+ * the same frame as a sphere. Proportions follow published extents: Bennu is a
+ * squat spinning top, Eros a 34.4 × 11.2 × 11.2 km shoe, Hektor a contact
+ * binary about 403 × 201 km (lobes near 220 and 183 km).
+ * A fixed yaw makes the 2026 start show the ridge, the long axis, and the waist.
  */
 
 function fade(t: number): number {
@@ -49,6 +50,21 @@ function ellipsoid(x: number, y: number, z: number, a: number, b: number, c: num
   return 1 / Math.hypot(x / a, y / b, z / c);
 }
 
+/** Far intersection of a unit ray with an ellipsoid centered at (cx, 0, 0). */
+function lobeRadius(x: number, y: number, z: number, cx: number, a: number, b: number, c: number): number {
+  const a2 = a * a;
+  const b2 = b * b;
+  const c2 = c * c;
+  const quadA = (x * x) / a2 + (y * y) / b2 + (z * z) / c2;
+  if (!(quadA > 0)) return 0;
+  const quadB = (-2 * x * cx) / a2;
+  const quadC = (cx * cx) / a2 - 1;
+  const disc = quadB * quadB - 4 * quadA * quadC;
+  if (disc <= 0) return 0;
+  const far = (-quadB + Math.sqrt(disc)) / (2 * quadA);
+  return far > 0 ? far : 0;
+}
+
 function dent(x: number, y: number, z: number, cx: number, cy: number, cz: number, width: number, depth: number): number {
   const scale = Math.hypot(cx, cy, cz) || 1;
   const dot = Math.max(-1, Math.min(1, (x * cx + y * cy + z * cz) / scale));
@@ -78,6 +94,19 @@ function erosRadius(x: number, y: number, z: number): number {
   const crater = dent(x, y, z, 0.35, 0.2, 0.92, 0.62, 0.2);
   const grain = (fbm(x * 4.5, y * 7.5, z * 7.5) - 0.5) * 0.04;
   return Math.max(0.22, base - saddle - crater + grain);
+}
+
+/**
+ * D-type contact binary. X is the long axis.
+ * Two overlapped lobes, about 403 km tip to tip and 201 km across, with a waist.
+ */
+function hektorRadius(x: number, y: number, z: number): number {
+  const large = lobeRadius(x, y, z, -86, 120, 100, 96);
+  const small = lobeRadius(x, y, z, 96, 100, 84, 80);
+  const base = Math.max(large, small);
+  const grain = (fbm(x * 3.2, y * 4.4, z * 4.4) - 0.5) * 0.05 * base;
+  const crater = dent(x, y, z, -0.42, 0.22, 0.88, 0.5, 0.08) * base;
+  return Math.max(base * 0.4, base + grain - crater);
 }
 
 function epochTurn(hours: number): number {
@@ -121,5 +150,6 @@ function build(radiusAt: (x: number, y: number, z: number) => number, yaw: numbe
 export function asteroidGeometry(id: string): THREE.BufferGeometry | null {
   if (id === "bennu") return build(bennuRadius, openingYaw(4.296061, 0.08));
   if (id === "eros") return build(erosRadius, openingYaw(5.27, 0.1));
+  if (id === "hektor") return build(hektorRadius, openingYaw(6.924, 0.14));
   return null;
 }

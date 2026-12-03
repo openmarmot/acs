@@ -124,7 +124,7 @@ test("the reticle floor holds about 11px and does not change the hull", () => {
 
 test("dwarf planets and asteroids keep a fixed cap instead of growing as the camera retreats", () => {
   const cap = viewBodyRadius("mercury", FOCUS) * 0.75;
-  for (const id of ["bennu", "eros", "ceres", "vesta", "pallas", "psyche", "pluto"]) {
+  for (const id of ["bennu", "eros", "hektor", "ceres", "vesta", "pallas", "psyche", "pluto"]) {
     const shown = shownBodyRadius(getBody(id), FOCUS);
     assert.equal(shown, cap);
     assert.ok(shown < viewBodyRadius("mercury", FOCUS));
