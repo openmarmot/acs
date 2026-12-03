@@ -70,3 +70,47 @@ export function descriptionFor(id: string): string {
   }
   return BODY_DESCRIPTIONS[id as keyof typeof BODY_DESCRIPTIONS];
 }
+
+/** Article pages fetched for the notes above. Same URLs as CREDITS.md. */
+export const GROKIPEDIA_URLS = {
+  sun: "https://grokipedia.com/page/Sun",
+  mercury: "https://grokipedia.com/page/Mercury_(planet)",
+  venus: "https://grokipedia.com/page/Venus",
+  earth: "https://grokipedia.com/page/Earth",
+  mars: "https://grokipedia.com/page/Mars",
+  jupiter: "https://grokipedia.com/page/Jupiter",
+  saturn: "https://grokipedia.com/page/Saturn",
+  uranus: "https://grokipedia.com/page/Uranus",
+  neptune: "https://grokipedia.com/page/Neptune",
+  moon: "https://grokipedia.com/page/Moon",
+  phobos: "https://grokipedia.com/page/Phobos_(moon)",
+  deimos: "https://grokipedia.com/page/Deimos_(moon)",
+  io: "https://grokipedia.com/page/Io_(moon)",
+  europa: "https://grokipedia.com/page/Europa_(moon)",
+  ganymede: "https://grokipedia.com/page/Ganymede_(moon)",
+  callisto: "https://grokipedia.com/page/Callisto_(moon)",
+  titan: "https://grokipedia.com/page/Titan_(moon)",
+  enceladus: "https://grokipedia.com/page/Enceladus",
+  rhea: "https://grokipedia.com/page/Rhea_(moon)",
+  iapetus: "https://grokipedia.com/page/Iapetus_(moon)",
+  titania: "https://grokipedia.com/page/Titania_(moon)",
+  oberon: "https://grokipedia.com/page/Oberon_(moon)",
+  triton: "https://grokipedia.com/page/Triton_(moon)",
+  bennu: "https://grokipedia.com/page/101955_Bennu",
+  eros: "https://grokipedia.com/page/433_Eros",
+  ceres: "https://grokipedia.com/page/Ceres_(dwarf_planet)",
+  vesta: "https://grokipedia.com/page/4_Vesta",
+  pallas: "https://grokipedia.com/page/2_Pallas",
+  psyche: "https://grokipedia.com/page/16_Psyche",
+  hektor: "https://grokipedia.com/page/624_Hektor",
+  chariklo: "https://grokipedia.com/page/10199_Chariklo",
+  pluto: "https://grokipedia.com/page/Pluto",
+  eris: "https://grokipedia.com/page/Eris_(dwarf_planet)",
+} as const;
+
+export function grokipediaUrlFor(id: string): string {
+  if (!Object.prototype.hasOwnProperty.call(GROKIPEDIA_URLS, id)) {
+    throw new Error(`No Grokipedia article for body "${id}".`);
+  }
+  return GROKIPEDIA_URLS[id as keyof typeof GROKIPEDIA_URLS];
+}

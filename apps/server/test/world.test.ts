@@ -159,6 +159,7 @@ describe("acs world", () => {
     const rows = res.json() as Array<{
       id: string;
       description: string;
+      grokipediaUrl: string;
       deposits: Record<string, number>;
       depositsDeplete: boolean;
       facilitySites: { cap: number };
@@ -168,8 +169,11 @@ describe("acs world", () => {
     }>;
     expect(rows.map((row) => row.id).sort()).toEqual(BODIES.map((body) => body.id).sort());
     for (const row of rows) {
-      const text = getBody(row.id).description;
+      const body = getBody(row.id);
+      const text = body.description;
       expect(row.description).toBe(text);
+      expect(row.grokipediaUrl).toBe(body.grokipediaUrl);
+      expect(row.grokipediaUrl).toMatch(/^https:\/\/grokipedia\.com\/page\/[A-Za-z0-9_()]+$/);
       expect(text.length).toBeGreaterThanOrEqual(80);
       expect(text.length).toBeLessThanOrEqual(320);
       const sentences = text.split(/[.!?](?=\s|$)/).filter((part) => part.trim() !== "");
@@ -185,7 +189,9 @@ describe("acs world", () => {
     const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
     const route = schema.json().routes.find((row: { path: string }) => row.path === "/api/world/bodies");
     expect(route.summary).toMatch(/description/);
+    expect(route.summary).toMatch(/grokipediaUrl/);
     expect(route.exampleResponse.bodies[0].description).toBe(getBody("earth").description);
+    expect(route.exampleResponse.bodies[0].grokipediaUrl).toBe(getBody("earth").grokipediaUrl);
   });
 
   it("serves the playbook and rejects a missing token", async () => {

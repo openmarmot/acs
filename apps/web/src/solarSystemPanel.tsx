@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatCredits } from "./control";
+import { GrokipediaLink, shouldFocusCard } from "./grokipediaLink";
 import { FullPanel } from "./FullPanel";
 import { attachGlobe, retainGlobeStage } from "./globePreview";
 import {
@@ -58,14 +59,24 @@ function BodyCardButton(props: { card: BodyCard; onFocus: (id: string) => void }
       ? formatSunDistance(card.sunDistanceAu, card.semiMajorAxisAu)
       : null;
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       className="body-card"
       data-body-id={card.id}
       data-group={card.group}
       data-kind={card.kind}
       aria-label={`Frame ${card.name}`}
-      onClick={() => props.onFocus(card.id)}
+      onClick={(event) => {
+        if (!shouldFocusCard(event.target)) return;
+        props.onFocus(card.id);
+      }}
+      onKeyDown={(event) => {
+        if (!shouldFocusCard(event.target)) return;
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        props.onFocus(card.id);
+      }}
     >
       <BodyGlobe id={card.id} color={card.color} />
       <span className="body-copy">
@@ -74,6 +85,7 @@ function BodyCardButton(props: { card: BodyCard; onFocus: (id: string) => void }
         <span className="body-blurb" data-stat="description">
           {card.description}
         </span>
+        <GrokipediaLink url={card.grokipediaUrl} />
         <span className="body-stat" data-stat="radius">
           {radiusLine(card.radiusKm)}
         </span>
@@ -98,7 +110,7 @@ function BodyCardButton(props: { card: BodyCard; onFocus: (id: string) => void }
           {exchange}
         </span>
       </span>
-    </button>
+    </div>
   );
 }
 

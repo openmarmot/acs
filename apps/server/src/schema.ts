@@ -72,7 +72,7 @@ const routes: ApiRoute[] = [
     path: "/api/world/bodies",
     authRequired: false,
     summary:
-      "Bodies, deposits, depositsDeplete: false, facilitySites (cap, occupied, unclaimed, mine caps and counts), sunDistanceAu (live heliocentric distance from the Sun, AU), semiMajorAxisAu (mean heliocentric distance, AU: 0 for the Sun, the semi-major axis for Sun-orbiting bodies, the parent planet's semi-major axis for moons), and description (one or two educational sentences).",
+      "Bodies, deposits, depositsDeplete: false, facilitySites (cap, occupied, unclaimed, mine caps and counts), sunDistanceAu (live heliocentric distance from the Sun, AU), semiMajorAxisAu (mean heliocentric distance, AU: 0 for the Sun, the semi-major axis for Sun-orbiting bodies, the parent planet's semi-major axis for moons), description (one or two educational sentences), and grokipediaUrl (the Grokipedia article for that body).",
     exampleRequest: null,
     exampleResponse: {
       bodies: [
@@ -80,6 +80,7 @@ const routes: ApiRoute[] = [
           id: "earth",
           name: "Earth",
           description: getBody("earth").description,
+          grokipediaUrl: getBody("earth").grokipediaUrl,
           sunDistanceAu: 0.983,
           semiMajorAxisAu: 1,
           deposits: { metal_ore: 0.2, water_ice: 0.15, organics: 0.9 },

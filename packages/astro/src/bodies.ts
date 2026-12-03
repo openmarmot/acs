@@ -1,5 +1,5 @@
 import { AU_KM, CENTURY_S, MU_SUN } from "./constants.js";
-import { BODY_DESCRIPTIONS, descriptionFor } from "./descriptions.js";
+import { BODY_DESCRIPTIONS, GROKIPEDIA_URLS, descriptionFor, grokipediaUrlFor } from "./descriptions.js";
 import { stateFromMeanAnomaly, type KeplerElements } from "./kepler.js";
 import { add, norm, rad, sub, type Vec3, wrapPi } from "./math.js";
 
@@ -35,6 +35,8 @@ export interface BodyDef {
   name: string;
   /** One or two sentences condensed from the matching Grokipedia article. */
   description: string;
+  /** Grokipedia article for this body. */
+  grokipediaUrl: string;
   kind: BodyKind;
   parentId: string | null;
   /** GM of this body, km^3/s^2. */
@@ -160,7 +162,7 @@ const GM = {
  * Moons: published mean planetocentric elements (a, e, i, node, argument, mean anomaly).
  * Dwarf planets and asteroids: published mean heliocentric elements, two-body mean motion.
  */
-const CATALOG: Array<Omit<BodyDef, "description">> = [
+const CATALOG: Array<Omit<BodyDef, "description" | "grokipediaUrl">> = [
   { id: "sun", name: "Sun", kind: "star", parentId: null, mu: GM.sun, radiusKm: 695700, color: "#ffd27a", systemView: true, orbit: null },
 
   { id: "mercury", name: "Mercury", kind: "planet", parentId: "sun", mu: GM.mercury, radiusKm: 2439.7, color: "#c4b8a5", systemView: true, orbit: jpl("mercury") },
@@ -206,10 +208,16 @@ const CATALOG: Array<Omit<BodyDef, "description">> = [
   { id: "eris", name: "Eris", kind: "dwarf", parentId: "sun", mu: GM.eris, radiusKm: 1163, color: "#d5dee6", systemView: true, orbit: fixed(MU_SUN, 68.13986865 * AU_KM, 0.4325050983, 43.74050564, 36.12852074, 150.84480964, 194.290341) },
 ];
 
-export const BODIES: BodyDef[] = CATALOG.map((body) => ({ ...body, description: descriptionFor(body.id) }));
+export const BODIES: BodyDef[] = CATALOG.map((body) => ({
+  ...body,
+  description: descriptionFor(body.id),
+  grokipediaUrl: grokipediaUrlFor(body.id),
+}));
 
-if (Object.keys(BODY_DESCRIPTIONS).length !== BODIES.length) {
-  throw new Error("BODY_DESCRIPTIONS must list each body in BODIES once.");
+const described = Object.keys(BODY_DESCRIPTIONS).sort().join("\0");
+const linked = Object.keys(GROKIPEDIA_URLS).sort().join("\0");
+if (described !== linked || Object.keys(BODY_DESCRIPTIONS).length !== BODIES.length) {
+  throw new Error("BODY_DESCRIPTIONS and GROKIPEDIA_URLS must list each body in BODIES once.");
 }
 
 const BY_ID = new Map(BODIES.map((b) => [b.id, b]));

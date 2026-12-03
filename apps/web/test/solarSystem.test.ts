@@ -38,6 +38,7 @@ function live(partial: Partial<LiveBody> & { id: string }): LiveBody {
     parentId: "sun",
     radiusKm: 100,
     description: null,
+    grokipediaUrl: null,
     sunDistanceAu: null,
     semiMajorAxisAu: null,
     deposits: {},
@@ -341,6 +342,8 @@ test("every body card carries a concise description, with the catalog filling a 
     const card = cards.find((row) => row.id === body.id);
     assert.ok(card, body.id);
     assert.equal(card.description, body.description);
+    assert.equal(card.grokipediaUrl, body.grokipediaUrl);
+    assert.match(card.grokipediaUrl, /^https:\/\/grokipedia\.com\/page\/[A-Za-z0-9_()]+$/);
     assert.equal(seen.has(card.description), false, body.id);
     seen.add(card.description);
     assert.ok(card.description.length >= 80 && card.description.length <= 320, `${body.id} ${card.description.length}`);
@@ -366,6 +369,23 @@ test("every body card carries a concise description, with the catalog filling a 
   assert.equal(parsed?.[0]?.description, "Thick air and methane seas.");
   assert.equal(parsed?.[1]?.description, null);
   assert.equal(parsed?.[2]?.description, null);
+  const linked = parseBodiesPayload([
+    { id: "mars", grokipediaUrl: "  https://grokipedia.com/page/Mars  " },
+    { id: "venus", grokipediaUrl: "https://example.com/Venus" },
+    { id: "earth", grokipediaUrl: "https://grokipedia.com/page/Earth extra" },
+  ]);
+  assert.equal(linked?.[0]?.grokipediaUrl, "https://grokipedia.com/page/Mars");
+  assert.equal(linked?.[1]?.grokipediaUrl, null);
+  assert.equal(linked?.[2]?.grokipediaUrl, null);
+  const fromCatalog = assembleBodyCards({
+    bodies: linked?.filter((row) => row.id === "venus") ?? [],
+    markets: null,
+    snapshot: null,
+  });
+  assert.equal(
+    fromCatalog.find((card) => card.id === "venus")?.grokipediaUrl,
+    BODIES.find((body) => body.id === "venus")?.grokipediaUrl,
+  );
   const fallback = assembleBodyCards({
     bodies: parsed?.filter((row) => row.id === "rhea") ?? [],
     markets: null,

@@ -169,6 +169,8 @@ export interface LiveBody {
   radiusKm: number;
   /** Educational note from the bodies payload. Null when that payload omitted it. */
   description: string | null;
+  /** Grokipedia article from the bodies payload. Null when that payload omitted a valid URL. */
+  grokipediaUrl: string | null;
   /** Live heliocentric distance from the Sun, AU. Null until the bodies list loads. */
   sunDistanceAu: number | null;
   /** Mean heliocentric distance, AU. Null until the bodies list loads. */
@@ -201,6 +203,7 @@ export interface BodyCard {
   parentId: string | null;
   radiusKm: number;
   description: string;
+  grokipediaUrl: string;
   sunDistanceAu: number | null;
   semiMajorAxisAu: number | null;
   color: string;
@@ -226,6 +229,12 @@ function num(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function articleUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const url = value.trim();
+  return /^https:\/\/grokipedia\.com\/page\/[A-Za-z0-9_()]+$/.test(url) ? url : null;
+}
+
 export function parseBodiesPayload(body: unknown): LiveBody[] | null {
   const rows = Array.isArray(body) ? body : isRecord(body) && Array.isArray(body.bodies) ? body.bodies : null;
   if (!rows) return null;
@@ -248,6 +257,7 @@ export function parseBodiesPayload(body: unknown): LiveBody[] | null {
       parentId: typeof row.parentId === "string" && row.parentId !== "" ? row.parentId : null,
       radiusKm: num(row.radiusKm) ?? 0,
       description: description === "" ? null : description,
+      grokipediaUrl: articleUrl(row.grokipediaUrl),
       sunDistanceAu: num(row.sunDistanceAu),
       semiMajorAxisAu: num(row.semiMajorAxisAu),
       deposits,
@@ -325,6 +335,7 @@ export function assembleBodyCards(sources: {
       parentId: row ? row.parentId : body.parentId,
       radiusKm: row?.radiusKm ?? body.radiusKm,
       description: fromApi === "" ? body.description : fromApi,
+      grokipediaUrl: row?.grokipediaUrl ?? body.grokipediaUrl,
       sunDistanceAu: row?.sunDistanceAu ?? null,
       semiMajorAxisAu: row?.semiMajorAxisAu ?? null,
       color: body.color,

@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { BODIES, BODY_DESCRIPTIONS, descriptionFor, getBody } from "../src/index.js";
+import { BODIES, BODY_DESCRIPTIONS, GROKIPEDIA_URLS, descriptionFor, getBody, grokipediaUrlFor } from "../src/index.js";
 
 function sentenceCount(text: string): number {
   return text.split(/[.!?](?=\s|$)/).filter((part) => part.trim() !== "").length;
@@ -27,7 +28,24 @@ describe("body descriptions", () => {
     }
   });
 
+  it("points every body at its Grokipedia article and no other page", () => {
+    const credits = readFileSync(new URL("../../../CREDITS.md", import.meta.url), "utf8");
+    const ids = BODIES.map((body) => body.id);
+    expect(Object.keys(GROKIPEDIA_URLS).sort()).toEqual([...ids].sort());
+    const seen = new Set<string>();
+    for (const id of ids) {
+      const url = getBody(id).grokipediaUrl;
+      expect(url).toBe(grokipediaUrlFor(id));
+      expect(url).toBe(GROKIPEDIA_URLS[id as keyof typeof GROKIPEDIA_URLS]);
+      expect(url).toMatch(/^https:\/\/grokipedia\.com\/page\/[A-Za-z0-9_()]+$/);
+      expect(credits).toContain(url);
+      expect(seen.has(url)).toBe(false);
+      seen.add(url);
+    }
+  });
+
   it("refuses an unknown body", () => {
     expect(() => descriptionFor("nibiru")).toThrow(/No educational description/);
+    expect(() => grokipediaUrlFor("nibiru")).toThrow(/No Grokipedia article/);
   });
 });

@@ -724,6 +724,8 @@ th { color: var(--dim); font-weight: 500; }
   border: 1px solid var(--line);
   border-radius: 14px;
   color: inherit;
+  font: inherit;
+  cursor: pointer;
   text-align: left;
 }
 .body-card:hover { border-color: rgba(230, 177, 90, 0.7); }
@@ -748,10 +750,28 @@ th { color: var(--dim); font-weight: 500; }
   overflow-wrap: anywhere;
 }
 .dock .body-blurb {
-  margin: 0 0 10px;
+  margin: 0 0 6px;
   font-size: 13px;
   line-height: 1.5;
   color: var(--ink);
+}
+.grokipedia-link {
+  align-self: flex-start;
+  width: fit-content;
+  margin: 0 0 4px;
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  text-decoration: none;
+}
+.grokipedia-link:hover,
+.grokipedia-link:focus-visible {
+  color: var(--amber-2);
+  text-decoration: underline;
+}
+.dock .grokipedia-link {
+  display: inline-block;
+  margin: 0 0 10px;
 }
 .body-stat { font-size: 12px; line-height: 1.35; color: var(--dim); overflow-wrap: break-word; }
 .exchange-open { color: var(--good); }
