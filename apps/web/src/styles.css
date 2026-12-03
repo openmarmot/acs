@@ -253,6 +253,38 @@ th { color: var(--dim); font-weight: 500; }
   line-height: 1.45;
   resize: vertical;
 }
+.modal textarea.backstory-input {
+  min-height: 140px;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.backstory {
+  margin: 14px 0 2px;
+  max-width: 78ch;
+}
+.backstory .kicker { margin-top: 2px; }
+.backstory-text {
+  margin: 6px 0 0;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+.backstory-edit { margin-top: 8px; }
+.backstory textarea {
+  display: block;
+  width: 100%;
+  min-height: 140px;
+  margin-top: 8px;
+  background: #0b0d12;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.backstory-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 
 .sheet-back {

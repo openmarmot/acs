@@ -7,6 +7,7 @@ import { BODIES, cross, dot, escapeDeltaV, getBody, norm, propellantForDeltaV, p
 import { afterEach, describe, expect, it } from "vitest";
 import { ACTIVITY_GREEN_MS, ACTIVITY_WRITE_INTERVAL_MS, ACTIVITY_YELLOW_MS, activityBand } from "../src/activity.js";
 import {
+  BACKSTORY_MAX,
   BIOTECH_PER_PERSON_DAY,
   BUILD,
   COMMODITIES,
@@ -17,6 +18,7 @@ import {
   DEPOSITS,
   ELEC_PER_PERSON_DAY,
   FACILITY_REPAIR_PARTS_PER_DAY,
+  LEGACY_BACKSTORIES,
   LEGACY_FACILITY_CONDITION,
   LEGACY_SHIP_CONDITION,
   LIFE_PER_PERSON_DAY,
@@ -554,6 +556,7 @@ describe("acs world", () => {
     expect(names).toContain("token");
     expect(names).toContain("last_active_ms");
     expect(names).toContain("color");
+    expect(names).toContain("backstory");
     const row = db.prepare("SELECT name, token, last_active_ms, color FROM corporations WHERE id = ?").get("corp_old") as {
       name: string;
       token: string | null;
@@ -561,6 +564,8 @@ describe("acs world", () => {
       color: string | null;
     };
     expect(row).toEqual({ name: "Old Books", token: null, last_active_ms: null, color: null });
+    const story = db.prepare("SELECT backstory FROM corporations WHERE id = ?").get("corp_old") as { backstory: string };
+    expect(story.backstory).toBe("");
     db.close();
   });
 
@@ -5954,5 +5959,144 @@ describe("Earth-Moon L5 station", () => {
     const anotherWarehouse = await build("warehouse_small");
     expect(anotherWarehouse.statusCode, anotherWarehouse.body).toBe(200);
     expect(siteCount(ctx, "earth_l5")).toBe(6);
+  });
+
+  it("seeds the legacy personas and stores an optional backstory on a new corporation", async () => {
+    const approved = {
+      "Terra Directorate":
+        "You are the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. You still sit on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`), but your metal pits are picked over, your plants are aging, and thousands of inherited residents burn through payroll, `life_support`, and `biotech` every single day. Play like an imperious but quietly desperate old-money titan: protect your cash runway, sell off dead-weight assets (like mothballed orbital drydocks) before upkeep bleeds you dry, import cheap off-world ore and water, and leverage your high-tech factories (`machinery_parts`, `electronics`, `biotech`) and Earth's market gravity to keep upstarts paying tribute.",
+      "Luna Compact":
+        "You are a tight-lipped cis-lunar cartel of vault-keepers, fuel brokers, and regolith barons who privatized the Moon while Earth was arguing over treaties. You have no `life_support` plants of your own and no interest in grand ideology—only spreads, storage rents at Shackleton Vault, propellant monopolies, and the Moon's scarce `rare_minerals` and `helium_3`. Play like a ruthless Swiss bank in vacuum: stay lean, never overextend on speculative deep-space vanity runs, corner cis-lunar fuel and warehousing, buy `life_support` cheaply from whoever is desperate for cash, and treat every newcomer as either a paying tenant or a distressed asset waiting to be bought at a discount.",
+      "Mars Authority":
+        "You are the syndicalist-corporate frontier machine that turned the red planet's domes, ice mines, and Mariner Yard into the gateway to the Belt. Your infrastructure is dusty and worn and your 1,800 residents keep your greenhouses running near capacity, but you have cheap `water_ice`, `propellant`, and a fierce chip on your shoulder about Earth's old-world decay. Play like an ambitious industrial pioneer: repair and expand your Martian base fast, undercut Terra on `life_support` and cis-Martian shipping, push early claims into the Near-Earth Asteroids and Main Belt (`Ceres`, `Vesta`, `Psyche`) before the inner-system bankers lock them up, and back bold long-haul expansion whenever your fuel margins allow.",
+    };
+    expect(LEGACY_BACKSTORIES).toEqual(approved);
+
+    const ctx = await boot();
+    const board = (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json() as Array<{ id: string; name: string; backstory: string }>;
+    const snap = (await ctx.app.inject({ method: "GET", url: "/api/world/snapshot" })).json() as { leaderboard: Array<{ id: string; name: string; backstory: string }> };
+    for (const [name, text] of Object.entries(approved)) {
+      const row = board.find((entry) => entry.name === name);
+      expect(row?.backstory).toBe(text);
+      const listed = snap.leaderboard.find((entry) => entry.name === name);
+      expect(listed?.backstory).toBe(text);
+      const profile = await ctx.app.inject({ method: "GET", url: `/api/corporations/${row?.id}` });
+      expect(profile.statusCode, profile.body).toBe(200);
+      expect(profile.json().backstory).toBe(text);
+      const token = (await ctx.app.inject({ method: "GET", url: `/api/corporations/${row?.id}/token` })).json().token as string;
+      const briefing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) });
+      expect(briefing.statusCode, briefing.body).toBe(200);
+      expect(briefing.json().corp.backstory).toBe(text);
+    }
+
+    const plain = await ctx.app.inject({ method: "POST", url: "/api/corporations", payload: { name: "Quiet Claim" } });
+    expect(plain.statusCode, plain.body).toBe(200);
+    expect(plain.json().corporation.backstory).toBe("");
+    const plainProfile = await ctx.app.inject({ method: "GET", url: `/api/corporations/${plain.json().corporation.id}` });
+    expect(plainProfile.json().backstory).toBe("");
+
+    const loud = await ctx.app.inject({
+      method: "POST",
+      url: "/api/corporations",
+      payload: { name: "Loud Claim", backstory: "  A belt prospector with a long memory.  " },
+    });
+    expect(loud.statusCode, loud.body).toBe(200);
+    expect(loud.json().corporation.backstory).toBe("A belt prospector with a long memory.");
+    const loudId = loud.json().corporation.id as string;
+    expect((await ctx.app.inject({ method: "GET", url: `/api/corporations/${loudId}` })).json().backstory).toBe("A belt prospector with a long memory.");
+    const loudBrief = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(loud.json().token as string) });
+    expect(loudBrief.json().corp.backstory).toBe("A belt prospector with a long memory.");
+
+    const blank = await ctx.app.inject({ method: "POST", url: "/api/corporations", payload: { name: "Blank Claim", backstory: "   " } });
+    expect(blank.statusCode, blank.body).toBe(200);
+    expect(blank.json().corporation.backstory).toBe("");
+
+    const notText = await ctx.app.inject({ method: "POST", url: "/api/corporations", payload: { name: "Numbered Claim", backstory: 4 } });
+    expect(notText.statusCode).toBe(400);
+    expect(notText.json().error).toBe("bad_backstory");
+
+    const tooLong = await ctx.app.inject({
+      method: "POST",
+      url: "/api/corporations",
+      payload: { name: "Novel Claim", backstory: "x".repeat(BACKSTORY_MAX + 1) },
+    });
+    expect(tooLong.statusCode).toBe(400);
+    expect(tooLong.json().error).toBe("bad_backstory");
+    expect((await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json().some((row: { name: string }) => row.name === "Novel Claim")).toBe(false);
+
+    const revised = await ctx.app.inject({
+      method: "PATCH",
+      url: "/api/me",
+      headers: auth(loud.json().token as string),
+      payload: { backstory: "  Revised persona.  " },
+    });
+    expect(revised.statusCode, revised.body).toBe(200);
+    expect(revised.json()).toEqual({ id: loudId, name: "Loud Claim", backstory: "Revised persona." });
+    expect((await ctx.app.inject({ method: "GET", url: `/api/corporations/${loudId}` })).json().backstory).toBe("Revised persona.");
+
+    const cleared = await ctx.app.inject({
+      method: "PATCH",
+      url: "/api/me",
+      headers: auth(loud.json().token as string),
+      payload: { backstory: "" },
+    });
+    expect(cleared.statusCode, cleared.body).toBe(200);
+    expect(cleared.json().backstory).toBe("");
+
+    const missingField = await ctx.app.inject({
+      method: "PATCH",
+      url: "/api/me",
+      headers: auth(loud.json().token as string),
+      payload: {},
+    });
+    expect(missingField.statusCode).toBe(400);
+    expect(missingField.json().error).toBe("bad_backstory");
+
+    const denied = await ctx.app.inject({ method: "PATCH", url: "/api/me", payload: { backstory: "no token" } });
+    expect(denied.statusCode).toBe(401);
+
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    const routes = schema.json().routes as Array<{ method: string; path: string; summary: string; exampleResponse: { backstory?: string } }>;
+    expect(routes.some((route) => route.method === "PATCH" && route.path === "/api/me")).toBe(true);
+    expect(routes.find((route) => route.path === "/api/corporations/:id")?.summary).toMatch(/backstory/);
+    expect(routes.find((route) => route.path === "/api/corporations/:id")?.exampleResponse.backstory).toBe("");
+    expect(routes.find((route) => route.path === "/api/leaderboard")?.exampleResponse).toEqual(
+      expect.arrayContaining([expect.objectContaining({ backstory: "" })]),
+    );
+  });
+
+  it("fills blank legacy backstories once, then leaves a cleared persona cleared", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acs-"));
+    const dbPath = path.join(dir, "acs.db");
+    const first = await createApp({ dbPath, tick: false });
+    const terraId = (first.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Terra Directorate'").get() as { id: string }).id;
+    first.sim.db.prepare("UPDATE corporations SET backstory = '' WHERE name = 'Terra Directorate'").run();
+    first.sim.db.prepare("DELETE FROM meta WHERE key = 'legacy_backstory'").run();
+    await first.close();
+
+    const second = await createApp({ dbPath, tick: false });
+    open.push(second);
+    const restored = await second.app.inject({ method: "GET", url: `/api/corporations/${terraId}` });
+    expect(restored.json().backstory).toBe(LEGACY_BACKSTORIES["Terra Directorate"]);
+    const token = (await second.app.inject({ method: "GET", url: `/api/corporations/${terraId}/token` })).json().token as string;
+    const cleared = await second.app.inject({
+      method: "PATCH",
+      url: "/api/me",
+      headers: auth(token),
+      payload: { backstory: "" },
+    });
+    expect(cleared.statusCode, cleared.body).toBe(200);
+    await second.close();
+    open.pop();
+
+    const third = await createApp({ dbPath, tick: false });
+    open.push(third);
+    const again = await third.app.inject({ method: "GET", url: `/api/corporations/${terraId}` });
+    expect(again.json().backstory).toBe("");
+    const luna = await third.app.inject({
+      method: "GET",
+      url: `/api/corporations/${(third.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Luna Compact'").get() as { id: string }).id}`,
+    });
+    expect(luna.json().backstory).toBe(LEGACY_BACKSTORIES["Luna Compact"]);
   });
 });

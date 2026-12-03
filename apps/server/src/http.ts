@@ -327,7 +327,16 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
 
   app.post("/api/corporations", async (req) => {
     const body = jsonBody(req.body);
-    return sim.registerCorp(String(body.name ?? ""));
+    const backstory = Object.prototype.hasOwnProperty.call(body, "backstory") ? body.backstory : undefined;
+    return sim.registerCorp(String(body.name ?? ""), backstory);
+  });
+  app.patch("/api/me", async (req) => {
+    const corp = auth(req.headers.authorization);
+    const body = jsonBody(req.body);
+    if (!Object.prototype.hasOwnProperty.call(body, "backstory")) {
+      throw new ApiError(400, "bad_backstory", 'Send {"backstory":"..."}. An empty string clears the persona.');
+    }
+    return sim.setBackstory(corp.id, body.backstory);
   });
   app.post("/api/sim/clock", async (req) => {
     auth(req.headers.authorization, { activity: false });

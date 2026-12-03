@@ -196,9 +196,9 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/leaderboard",
     authRequired: false,
-    summary: "Corporations by credits, with color, lastActiveMs, residentCount, and payrollPerDay.",
+    summary: "Corporations by credits, with color, backstory, lastActiveMs, residentCount, and payrollPerDay. backstory is the persona, or an empty string.",
     exampleRequest: null,
-    exampleResponse: [{ id: "corp_x", name: "Helios Mining", credits: 100000, color: "#2a9aaa", lastActiveMs: null, population: 0, residentCount: 0, payrollPerDay: 0 }],
+    exampleResponse: [{ id: "corp_x", name: "Helios Mining", credits: 100000, color: "#2a9aaa", backstory: "", lastActiveMs: null, population: 0, residentCount: 0, payrollPerDay: 0 }],
   },
   {
     method: "GET",
@@ -363,12 +363,13 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/corporations/:id",
     authRequired: false,
-    summary: "Public profile, including residents by body, daily payroll, and each facility's capacity and tonnesPerDay.",
+    summary: "Public profile, including backstory, residents by body, daily payroll, and each facility's capacity and tonnesPerDay. backstory is the persona, or an empty string.",
     exampleRequest: { path: { id: "corp_x" } },
     exampleResponse: {
       id: "corp_x",
       name: "Helios Mining",
       color: "#2a9aaa",
+      backstory: "",
       shipCount: 1,
       facilityCount: 1,
       population: 4000,
@@ -426,11 +427,19 @@ const routes: ApiRoute[] = [
     },
   },
   {
+    method: "PATCH",
+    path: "/api/me",
+    authRequired: true,
+    summary: "Replace this corporation's backstory. An empty string clears it. At most 2000 characters after trimming.",
+    exampleRequest: { headers: json, body: { backstory: "A lean hauler cooperative out of Vesta." } },
+    exampleResponse: { id: "corp_x", name: "Helios Mining", backstory: "A lean hauler cooperative out of Vesta." },
+  },
+  {
     method: "GET",
     path: "/api/me/briefing",
     authRequired: true,
     summary:
-      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, and alerts. corp has credits, unpaidFees, spendingBlocked, residents, residentCount, payrollPerDay, payrollPerPersonDay, and payrollBodies. unpaidFees covers site fees and payroll the local exchange has not received. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
+      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, and alerts. corp has credits, unpaidFees, spendingBlocked, backstory, residents, residentCount, payrollPerDay, payrollPerPersonDay, and payrollBodies. backstory is the persona, or an empty string. unpaidFees covers site fees and payroll the local exchange has not received. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
     exampleRequest: { headers: token },
     exampleResponse: {
       fleet: [{ id: "ship_x", name: "Runner", state: "orbiting", bodyId: "earth", from: null, to: null, tank: 80, cargo: 4, capacity: 50, dryMass: 40 }],

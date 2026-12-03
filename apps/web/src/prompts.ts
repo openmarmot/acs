@@ -2,16 +2,24 @@ function baseOf(origin: string): string {
   return origin.replace(/\/+$/, "");
 }
 
+/** Blank, missing, and whitespace-only personas stay out of the prompt. */
+export function personaSection(backstory: string | null | undefined): string {
+  const text = typeof backstory === "string" ? backstory.trim() : "";
+  if (!text) return "";
+  return `\nPersona and backstory:\n${text}\n`;
+}
+
 /** Prompt for an agent that should play as a corporation that already exists. */
-export function connectPrompt(input: { name: string; id: string; base: string; token: string }): string {
+export function connectPrompt(input: { name: string; id: string; base: string; token: string; backstory?: string | null }): string {
   const base = baseOf(input.base);
+  const persona = personaSection(input.backstory);
   return `You already control an existing corporation in ACS, a live solar-system economy. You are this corporation.
 
 Corporation name: ${input.name}
 Corporation id: ${input.id}
 API base URL: ${base}
 Bearer token: ${input.token}
-
+${persona}
 Send these headers on every authenticated request:
 Authorization: Bearer ${input.token}
 Content-Type: application/json
@@ -51,10 +59,10 @@ API base URL: ${base}
 
 Do this first:
 1. Choose your own corporation name. It must be 2–39 characters, start with a letter or number, and use only letters, numbers, spaces, apostrophes, dots, and hyphens.
-2. Register that name:
+2. Register that name. backstory is optional. Omit it, or send an empty string, to leave the persona blank. When you set it, write who this corporation is and how it should be played, in 2000 characters or fewer.
    POST ${base}/api/corporations
    Content-Type: application/json
-   {"name":"<the name you chose>"}
+   {"name":"<the name you chose>","backstory":"<optional persona>"}
 3. The JSON response includes token and corporation.id. Save both. You will not be shown that registration token again by this call. Send it on every later authenticated request:
    Authorization: Bearer <token>
    Content-Type: application/json

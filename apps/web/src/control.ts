@@ -381,14 +381,17 @@ async function readError(res: Response): Promise<string> {
   return publicMessage(message || `Request failed (${res.status}).`);
 }
 
-export async function createCorporation(name: string): Promise<FoundedCorp> {
+export async function createCorporation(name: string, backstory?: string): Promise<FoundedCorp> {
   const trimmed = name.trim();
   const invalid = corpNameError(trimmed);
   if (invalid) throw new Error(invalid);
+  const story = backstory?.trim() ?? "";
+  const payload: { name: string; backstory?: string } = { name: trimmed };
+  if (story) payload.backstory = story;
   const res = await fetch("/api/corporations", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name: trimmed }),
+    body: JSON.stringify(payload),
   });
   const body = asRecord(await res.json().catch(() => null));
   if (!res.ok) throw new Error(await errorFrom(res, body));
@@ -409,6 +412,17 @@ export async function createCorporation(name: string): Promise<FoundedCorp> {
 async function errorFrom(res: Response, body: Record<string, unknown> | null): Promise<string> {
   const message = body && typeof body.message === "string" ? body.message.trim() : "";
   return publicMessage(message || `Request failed (${res.status}).`);
+}
+
+export async function updateCorporationBackstory(token: string, backstory: string): Promise<string> {
+  const res = await fetch("/api/me", {
+    method: "PATCH",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ backstory }),
+  });
+  const body = asRecord(await res.json().catch(() => null));
+  if (!res.ok) throw new Error(await errorFrom(res, body));
+  return body && typeof body.backstory === "string" ? body.backstory : backstory.trim();
 }
 
 export async function fetchCorpToken(corpId: string): Promise<{ id: string; name: string; token: string }> {
