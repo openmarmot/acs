@@ -95,8 +95,16 @@ export function reticleFloorScale(opts: {
  * fixed exaggeration, still smaller than Mercury, and the camera scales them
  * with everything else. Planet and moon focuses are unchanged.
  */
+/**
+ * A station's catalog radius is a habitat a few kilometers across. In the
+ * Earth view that would be a point. This floor keeps the station readable
+ * beside the Moon. A focused station is already magnified past the floor.
+ */
+const STATION_LOCAL_FLOOR = 0.5;
+
 export function shownBodyRadius(body: BodyDef, focus: ViewFocus): number {
   const real = viewBodyRadius(body.id, focus);
+  if (body.kind === "station" && focus.level !== "system") return Math.max(real, STATION_LOCAL_FLOOR);
   if (focus.level !== "system" || (body.kind !== "dwarf" && body.kind !== "asteroid")) return real;
   const cap = viewBodyRadius("mercury", focus) * 0.75;
   return Math.max(real, cap);

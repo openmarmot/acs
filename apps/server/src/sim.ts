@@ -5905,6 +5905,7 @@ export class Simulation {
     this.seedFacility(terra, "earth", "factory_electronics", "Guayaquil Electronics", 1.2, null, earthCondition);
     this.seedFacility(terra, "earth", "factory_life_support", "Amazon Closed Loop", 5, null, earthCondition);
     this.postYardPrices(this.seedFacility(terra, "earth", "shipyard", "Kourou Yard", 1, null, earthCondition), SEEDED_YARD_PRICES);
+    this.seedFacility(terra, "earth_l5", "shipyard", "Lagrange Slipway 1", 1, 45000, CONDITION_FLOOR);
 
     this.seedFacility(luna, "moon", "mine_water", "Shackleton Ice", 10, null, moonCondition);
     this.seedFacility(luna, "moon", "mine_metal", "Mare Regolith", 8, null, moonCondition);

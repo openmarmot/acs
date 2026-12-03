@@ -34,6 +34,7 @@ import {
 import type { SiteView } from "./control";
 import { formatCredits } from "./control";
 import { bodyLabel } from "./format";
+import { KindBadge, kindOf } from "./kindBadge";
 import { FullPanel } from "./FullPanel";
 import { displayColor } from "./shipShape";
 
@@ -270,7 +271,10 @@ function AssetTable(props: { bodies: readonly BodyHoldings[] }) {
       <tbody>
         {rows.map((row) => (
           <tr key={row.bodyId}>
-            <td>{row.name}</td>
+            <td>
+              {row.name}
+              <KindBadge kind={kindOf(row.bodyId)} />
+            </td>
             <td className="num">{row.facilities}</td>
             <td className="num">{row.warehouses}</td>
             <td className="num">{row.ships}</td>

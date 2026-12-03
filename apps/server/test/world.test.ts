@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BODIES, getBody, propellantForDeltaV, propellantForLoadedTank, semiMajorAxisAu, sunDistanceAu } from "@acs/astro";
+import { BODIES, cross, dot, escapeDeltaV, getBody, norm, propellantForDeltaV, propellantForLoadedTank, relativeState, semiMajorAxisAu, sunDistanceAu } from "@acs/astro";
 import { afterEach, describe, expect, it } from "vitest";
 import { ACTIVITY_GREEN_MS, ACTIVITY_WRITE_INTERVAL_MS, ACTIVITY_YELLOW_MS, activityBand } from "../src/activity.js";
 import {
@@ -119,7 +119,7 @@ describe("acs world", () => {
     const res = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
     expect(res.statusCode).toBe(200);
     const rows = res.json() as Array<{ id: string; sunDistanceAu: number; semiMajorAxisAu: number }>;
-    expect(rows).toHaveLength(33);
+    expect(rows).toHaveLength(34);
     const byId = new Map(rows.map((row) => [row.id, row]));
     const t = ctx.sim.simTime;
     const sun = byId.get("sun");
@@ -609,7 +609,7 @@ describe("acs world", () => {
     expect(terraBody.credits).toBe(5_000_000);
     expect(terraBody.population).toBeGreaterThan(0);
     expect(terraBody.shipCount).toBe(2);
-    expect(terraBody.facilityCount).toBe(7);
+    expect(terraBody.facilityCount).toBe(8);
     const earth = terraBody.locations.find((location: { bodyId: string | null }) => location.bodyId === "earth");
     expect(earth.name).toBe("Earth");
     expect(earth.warehouses[0].name).toBe("Quito Depot");
@@ -3550,17 +3550,22 @@ describe("local exchange", () => {
     const ctx = await boot();
     const before = worldMoney(ctx);
     const pop = (name: string) => ctx.sim.population((ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = ?").get(name) as { id: string }).id);
+    const terraId = (ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Terra Directorate'").get() as { id: string }).id;
     const terraPay = payrollPerPersonDay(pop("Terra Directorate")) * pop("Terra Directorate");
+    const terraEarthPay = payrollPerPersonDay(pop("Terra Directorate")) * ctx.sim.people(terraId, "earth");
+    const terraL5Pay = payrollPerPersonDay(pop("Terra Directorate")) * ctx.sim.people(terraId, "earth_l5");
     const lunaPay = payrollPerPersonDay(pop("Luna Compact")) * pop("Luna Compact");
     const marsPay = payrollPerPersonDay(pop("Mars Authority")) * pop("Mars Authority");
+    const l5Fee = dailySiteFee("shipyard");
     ctx.sim.advance(86400);
     const after = worldMoney(ctx);
-    expect(purseOf(ctx, "earth").credits).toBeCloseTo(1090 + terraPay, 3);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(1090 + terraEarthPay, 3);
+    expect(purseOf(ctx, "earth_l5").credits).toBeCloseTo(l5Fee + terraL5Pay, 3);
     expect(purseOf(ctx, "moon").credits).toBeCloseTo(450 + lunaPay, 3);
     expect(purseOf(ctx, "mars").credits).toBeCloseTo(785 + marsPay, 3);
     expect(purseOf(ctx, "ceres").credits).toBe(0);
     expect(after.combined).toBeCloseTo(before.combined, 3);
-    expect(after.collector - before.collector).toBeCloseTo(1090 + 450 + 785 + terraPay + lunaPay + marsPay, 3);
+    expect(after.collector - before.collector).toBeCloseTo(1090 + l5Fee + 450 + 785 + terraPay + lunaPay + marsPay, 3);
     for (const bodyId of ["earth", "moon", "mars"]) {
       const purse = purseOf(ctx, bodyId);
       const committed = ctx.sim.db
@@ -4317,7 +4322,7 @@ describe("shipyard prices and build costs", () => {
     expect(moon.json().shipyards).toEqual([]);
     const snap = await ctx.app.inject({ method: "GET", url: "/api/world/snapshot" });
     const seeded = snap.json().shipyards.map((yard: { name: string }) => yard.name).sort();
-    expect(seeded).toEqual(["Kourou Yard", "Mariner Yard"]);
+    expect(seeded).toEqual(["Kourou Yard", "Lagrange Slipway 1", "Mariner Yard"]);
     const buyer = await register(ctx, "Moon Hull");
     stockAt(ctx, buyer.id, "moon", HAULER_GOODS);
     const missing = await ctx.app.inject({
@@ -4625,8 +4630,14 @@ describe("residents, biotech upkeep, and payroll", () => {
         ctx.sim.db.prepare("SELECT kind FROM facilities WHERE owner_corp_id = ? AND active = 1").all(row.id) as Array<{ kind: string }>
       ).reduce((sum, fac) => sum + (WORKERS[fac.kind] ?? 20), 0);
       const crews = (ctx.sim.db.prepare("SELECT COALESCE(SUM(crew), 0) AS n FROM ships WHERE owner_corp_id = ?").get(row.id) as { n: number }).n;
-      expect(ctx.sim.people(row.id, bodyId)).toBe(workers + crews + count);
-      expect(ctx.sim.population(row.id)).toBe(ctx.sim.people(row.id, bodyId));
+      const workersHere = (
+        ctx.sim.db.prepare("SELECT kind FROM facilities WHERE owner_corp_id = ? AND body_id = ? AND active = 1").all(row.id, bodyId) as Array<{ kind: string }>
+      ).reduce((sum, fac) => sum + (WORKERS[fac.kind] ?? 20), 0);
+      const crewsHere = (
+        ctx.sim.db.prepare("SELECT COALESCE(SUM(crew), 0) AS n FROM ships WHERE owner_corp_id = ? AND body_id = ? AND state = 'orbiting'").get(row.id, bodyId) as { n: number }
+      ).n;
+      expect(ctx.sim.people(row.id, bodyId)).toBe(workersHere + crewsHere + count);
+      expect(ctx.sim.population(row.id)).toBe(workers + crews + count);
       expect(profile.json().population).toBe(ctx.sim.population(row.id));
       expect(profile.json().payrollPerDay).toBeCloseTo(payrollPerPersonDay(profile.json().population) * profile.json().population, 4);
       const location = profile.json().locations.find((place: { bodyId: string | null }) => place.bodyId === bodyId);
@@ -4784,7 +4795,7 @@ describe("residents, biotech upkeep, and payroll", () => {
     const lunaId = (ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Luna Compact'").get() as { id: string }).id;
     const terraId = (ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Terra Directorate'").get() as { id: string }).id;
     const lunaPay = payrollPerPersonDay(ctx.sim.population(lunaId)) * ctx.sim.population(lunaId);
-    const terraPay = payrollPerPersonDay(ctx.sim.population(terraId)) * ctx.sim.population(terraId);
+    const terraEarthPay = payrollPerPersonDay(ctx.sim.population(terraId)) * ctx.sim.people(terraId, "earth");
     const moonBefore = purseOf(ctx, "moon").credits;
     const ceresBefore = purseOf(ctx, "ceres").credits;
     const earthBefore = purseOf(ctx, "earth").credits;
@@ -4798,7 +4809,7 @@ describe("residents, biotech upkeep, and payroll", () => {
       3,
     );
     expect(purseOf(ctx, "moon").credits - moonBefore).toBeCloseTo(450 + lunaPay, 3);
-    expect(purseOf(ctx, "earth").credits - earthBefore).toBeCloseTo(1090 + terraPay + payrollPerPersonDay(roverPop) * 4, 3);
+    expect(purseOf(ctx, "earth").credits - earthBefore).toBeCloseTo(1090 + terraEarthPay + payrollPerPersonDay(roverPop) * 4, 3);
     const hold = (commodity: string) =>
       (
         ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM lots WHERE container_id = 'box_home' AND commodity = ?").get(commodity) as {
@@ -5807,5 +5818,141 @@ describe("dwarf planet Eris", () => {
     expect(full.json().error).toBe("site_cap");
     expect(full.json().message).toMatch(/site cap is 6/);
     expect(siteCount(ctx, "eris")).toBe(6);
+  });
+});
+
+describe("Earth-Moon L5 station", () => {
+  function separationDeg(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number {
+    const c = dot(a, b) / (norm(a) * norm(b));
+    return (Math.acos(Math.min(1, Math.max(-1, c))) * 180) / Math.PI;
+  }
+
+  it("publishes the station, a worn Terra slipway, and finite routes", async () => {
+    const ctx = await boot();
+    const body = getBody("earth_l5");
+    expect(body.kind).toBe("station");
+    expect(body.name).toBe("Earth-Moon L5");
+    expect(body.parentId).toBe("earth");
+    expect(body.mu).toBe(0);
+    expect(body.description.length).toBeGreaterThanOrEqual(80);
+    expect(body.grokipediaUrl).toBe("https://grokipedia.com/page/Lagrange_point");
+    expect(DEPOSITS.earth_l5).toEqual({});
+    expect(SITE_CAPS.earth_l5).toEqual({ sites: 6, water: null, metal: null, rare: null, organics: null, helium: null });
+    expect(escapeDeltaV("earth_l5")).toBe(0);
+    expect(escapeDeltaV("earth_l5")).toBeLessThan(escapeDeltaV("moon"));
+    expect(escapeDeltaV("earth_l5")).toBeLessThan(escapeDeltaV("earth"));
+
+    for (const t of [0, ctx.sim.simTime]) {
+      const sep = separationDeg(relativeState("moon", t).r, relativeState("earth_l5", t).r);
+      expect(sep).toBeGreaterThan(50);
+      expect(sep).toBeLessThan(70);
+    }
+
+    const listed = (await ctx.app.inject({ method: "GET", url: "/api/world/bodies" })).json() as Array<{
+      id: string;
+      name: string;
+      kind: string;
+      description: string;
+      grokipediaUrl: string;
+      deposits: Record<string, number>;
+      facilitySites: { cap: number; occupied: number; unclaimed: number; mineCaps: Record<string, number | null> };
+    }>;
+    expect(listed).toHaveLength(BODIES.length);
+    const row = listed.find((entry) => entry.id === "earth_l5");
+    expect(row).toMatchObject({
+      name: "Earth-Moon L5",
+      kind: "station",
+      description: body.description,
+      grokipediaUrl: body.grokipediaUrl,
+      deposits: {},
+    });
+    expect(row?.facilitySites).toMatchObject({
+      cap: 6,
+      occupied: 1,
+      unclaimed: 5,
+      mineCaps: { water_ice: null, metal_ore: null, rare_minerals: null, organics: null, helium_3: null },
+    });
+
+    const rules = worldRules();
+    const caps = (rules.facilitySites as { caps: Array<Record<string, unknown>> }).caps;
+    expect(caps.find((entry) => entry.bodyId === "earth_l5")).toEqual({
+      bodyId: "earth_l5",
+      sites: 6,
+      waterMines: null,
+      metalMines: null,
+      rareMines: null,
+      organicsMines: null,
+      helium3Mines: null,
+    });
+    const served = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    expect(served.json().facilitySites.caps.find((entry: { bodyId: string }) => entry.bodyId === "earth_l5").sites).toBe(6);
+
+    const yard = ctx.sim.db.prepare(
+      `SELECT f.name, f.kind, f.condition, f.ask_price, f.body_id, c.name AS owner
+       FROM facilities f JOIN corporations c ON c.id = f.owner_corp_id
+       WHERE f.name = 'Lagrange Slipway 1'`,
+    ).get() as { name: string; kind: string; condition: number; ask_price: number; body_id: string; owner: string };
+    expect(yard).toMatchObject({ name: "Lagrange Slipway 1", kind: "shipyard", body_id: "earth_l5", owner: "Terra Directorate", ask_price: 45000 });
+    expect(yard.condition).toBeCloseTo(0.25, 6);
+    expect(yard.condition).toBeCloseTo(CONDITION_FLOOR, 6);
+    expect(siteCount(ctx, "earth_l5")).toBe(1);
+    expect((ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM warehouses WHERE body_id = 'earth_l5'").get() as { n: number }).n).toBe(0);
+    expect((ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM body_stock WHERE body_id = 'earth_l5'").get() as { n: number }).n).toBe(0);
+
+    for (const other of ["earth", "moon", "mars", "bennu", "ceres"]) {
+      for (const [from, to] of [
+        ["earth_l5", other],
+        [other, "earth_l5"],
+      ] as const) {
+        const plan = await ctx.app.inject({ method: "GET", url: `/api/routes/plan?from=${from}&to=${to}` });
+        expect(plan.statusCode, `${from}->${to} ${plan.body}`).toBe(200);
+        const options = plan.json().options as Array<{ deltaV: number; deltaVDepart: number; deltaVArrive: number }>;
+        expect(options.length).toBeGreaterThan(0);
+        for (const option of options) {
+          expect(Number.isFinite(option.deltaV)).toBe(true);
+          expect(Number.isFinite(option.deltaVDepart)).toBe(true);
+          expect(Number.isFinite(option.deltaVArrive)).toBe(true);
+          expect(option.deltaV).toBeGreaterThan(0);
+        }
+      }
+    }
+  });
+
+  it("refuses mines at L5 and fills the six bays with plants, not warehouses", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Slipway Hands");
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 500000, reserved_credits = 0 WHERE id = ?").run(corp.id);
+    stockAt(ctx, corp.id, "earth_l5", { refined_metals: 200, machinery_parts: 80, electronics: 20 });
+    const build = (recipe: string) =>
+      ctx.app.inject({
+        method: "POST",
+        url: "/api/construction",
+        headers: auth(corp.token),
+        payload: { bodyId: "earth_l5", recipe },
+      });
+
+    for (const recipe of ["mine_water", "mine_metal", "mine_rare", "extractor_organics", "harvester_helium_3"]) {
+      const denied = await build(recipe);
+      expect(denied.statusCode, denied.body).toBe(400);
+      expect(denied.json().error).toBe("no_deposit");
+    }
+    expect(siteCount(ctx, "earth_l5")).toBe(1);
+
+    const warehouse = await build("warehouse_small");
+    expect(warehouse.statusCode, warehouse.body).toBe(200);
+    expect(siteCount(ctx, "earth_l5")).toBe(1);
+
+    for (const recipe of ["refinery_propellant", "refinery_metals", "factory_life_support", "factory_parts", "shipyard"]) {
+      const planted = await build(recipe);
+      expect(planted.statusCode, planted.body).toBe(200);
+    }
+    expect(siteCount(ctx, "earth_l5")).toBe(6);
+    const full = await build("factory_electronics");
+    expect(full.statusCode).toBe(400);
+    expect(full.json().error).toBe("site_cap");
+    expect(full.json().message).toMatch(/site cap is 6/);
+    const anotherWarehouse = await build("warehouse_small");
+    expect(anotherWarehouse.statusCode, anotherWarehouse.body).toBe(200);
+    expect(siteCount(ctx, "earth_l5")).toBe(6);
   });
 });

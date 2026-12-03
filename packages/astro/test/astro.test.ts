@@ -8,7 +8,12 @@ import {
   getBody,
   lambert,
   MU_SUN,
+  circularVelocity,
+  cross,
+  dot,
+  escapeDeltaV,
   norm,
+  parkingRadiusKm,
   planRoutes,
   propagate,
   propellantForDeltaV,
@@ -280,6 +285,75 @@ describe("high-eccentricity transfer propagation", () => {
       const dt = ((opt!.arriveAt - opt!.departAt) * i) / 56;
       const rm = norm(propagate(r0, v0, dt, opt!.mu).r);
       expect(radiusOnConic(rm, r0, v0, opt!.mu)).toBe(true);
+    }
+  });
+});
+
+describe("Earth-Moon L5", () => {
+  function separationDeg(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number {
+    const c = dot(a, b) / (norm(a) * norm(b));
+    return (Math.acos(Math.min(1, Math.max(-1, c))) * 180) / Math.PI;
+  }
+
+  it("locks a massless station 60° behind the Moon and keeps transfers finite", () => {
+    const station = getBody("earth_l5");
+    const moon = getBody("moon");
+    expect(station.kind).toBe("station");
+    expect(station.name).toBe("Earth-Moon L5");
+    expect(station.parentId).toBe("earth");
+    expect(station.systemView).toBe(false);
+    expect(station.mu).toBe(0);
+    expect(station.radiusKm).toBe(4);
+    expect(station.orbit?.model).toBe("fixed");
+    expect(moon.orbit?.model).toBe("fixed");
+    if (station.orbit?.model !== "fixed" || moon.orbit?.model !== "fixed") return;
+    expect(station.orbit.mu).toBe(moon.orbit.mu);
+    expect(station.orbit.aKm).toBe(moon.orbit.aKm);
+    expect(station.orbit.e).toBe(moon.orbit.e);
+    expect(station.orbit.iDeg).toBe(moon.orbit.iDeg);
+    expect(station.orbit.omDeg).toBe(moon.orbit.omDeg);
+    expect(station.orbit.wDeg).toBe(moon.orbit.wDeg);
+    expect(station.orbit.MDeg).toBeCloseTo(moon.orbit.MDeg - 60, 8);
+    expect(escapeDeltaV("earth_l5")).toBe(0);
+    expect(escapeDeltaV("earth_l5")).toBeLessThan(escapeDeltaV("moon"));
+    expect(escapeDeltaV("moon")).toBeLessThan(escapeDeltaV("earth"));
+    expect(Number.isFinite(parkingRadiusKm("earth_l5"))).toBe(true);
+    expect(parkingRadiusKm("earth_l5")).toBeGreaterThan(0);
+
+    const parked = circularVelocity({ x: 20, y: 0, z: 0 }, 0, { x: 0, y: 0, z: 1 });
+    expect(parked).toEqual({ x: 0, y: 0, z: 0 });
+    const coast = propagate({ x: 1000, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, 30, 0);
+    expect(coast.r).toEqual({ x: 1000, y: 0, z: 0 });
+    expect(coast.v).toEqual({ x: 0, y: 1, z: 0 });
+
+    for (const t of [0, 12 * 86400, 40 * 86400]) {
+      const moonRel = relativeState("moon", t);
+      const l5Rel = relativeState("earth_l5", t);
+      expect(norm(l5Rel.r)).toBeGreaterThan(350_000);
+      expect(norm(l5Rel.r)).toBeLessThan(420_000);
+      const sep = separationDeg(moonRel.r, l5Rel.r);
+      expect(sep).toBeGreaterThan(50);
+      expect(sep).toBeLessThan(70);
+      const ahead = cross(l5Rel.r, moonRel.r);
+      const spin = cross(l5Rel.r, l5Rel.v);
+      expect(dot(ahead, spin)).toBeGreaterThan(0);
+    }
+
+    for (const other of ["earth", "moon", "mars", "bennu", "ceres"]) {
+      for (const [from, to] of [
+        ["earth_l5", other],
+        [other, "earth_l5"],
+      ] as const) {
+        const options = planRoutes(from, to, 0);
+        expect(options.length).toBeGreaterThan(0);
+        for (const option of options) {
+          expect(Number.isFinite(option.deltaV)).toBe(true);
+          expect(Number.isFinite(option.deltaVDepart)).toBe(true);
+          expect(Number.isFinite(option.deltaVArrive)).toBe(true);
+          expect(option.deltaV).toBeGreaterThan(0);
+          expect(option.deltaV).toBeLessThan(80);
+        }
+      }
     }
   });
 });

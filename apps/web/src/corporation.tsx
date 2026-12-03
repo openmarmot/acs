@@ -5,6 +5,7 @@ import { DealDesk } from "./deals";
 import { formatCredits, type SiteView } from "./control";
 import { ConditionMark } from "./condition";
 import { bodyLabel, flightBlurb, formatGoods, formatTons, formatWhen, statusLabel } from "./format";
+import { KindBadge, kindOf } from "./kindBadge";
 import { displayColor } from "./shipShape";
 
 export interface CorpShip {
@@ -157,7 +158,10 @@ function LocationBlock(props: {
   return (
     <section className="loc">
       <div className="loc-head">
-        <h3>{location.name}</h3>
+        <h3>
+          {location.name}
+          {location.bodyId && <KindBadge kind={kindOf(location.bodyId)} />}
+        </h3>
         {location.bodyId && props.onFrameBody && (
           <button
             type="button"

@@ -1,9 +1,9 @@
 import { AU_KM, CENTURY_S, MU_SUN } from "./constants.js";
 import { BODY_DESCRIPTIONS, GROKIPEDIA_URLS, descriptionFor, grokipediaUrlFor } from "./descriptions.js";
-import { stateFromMeanAnomaly, type KeplerElements } from "./kepler.js";
+import { meanMotion, stateFromMeanAnomaly, type KeplerElements } from "./kepler.js";
 import { add, norm, rad, sub, type Vec3, wrapPi } from "./math.js";
 
-export type BodyKind = "star" | "planet" | "moon" | "dwarf" | "asteroid";
+export type BodyKind = "star" | "planet" | "moon" | "dwarf" | "asteroid" | "station";
 
 /** Fixed two-body elements at J2000, argument of periapsis (not longitude). */
 interface FixedOrbit {
@@ -175,6 +175,9 @@ const CATALOG: Array<Omit<BodyDef, "description" | "grokipediaUrl">> = [
   { id: "neptune", name: "Neptune", kind: "planet", parentId: "sun", mu: GM.neptune, radiusKm: 24622, color: "#5b7cfa", systemView: true, orbit: jpl("neptune") },
 
   { id: "moon", name: "Moon", kind: "moon", parentId: "earth", mu: GM.moon, radiusKm: 1737.4, color: "#d5d8e0", systemView: false, orbit: fixed(GM.earth, 384399, 0.0549, 5.145, 125.08, 318.15, 135.27) },
+  // Trailing Earth–Moon L5: the Moon's elements, mean anomaly 60° behind, so the station stays locked there.
+  // mu is 0. A habitat a few kilometers across has no gravity well, so escape Δv is 0.
+  { id: "earth_l5", name: "Earth-Moon L5", kind: "station", parentId: "earth", mu: 0, radiusKm: 4, color: "#9ec9d6", systemView: false, orbit: fixed(GM.earth, 384399, 0.0549, 5.145, 125.08, 318.15, 135.27 - 60) },
   { id: "phobos", name: "Phobos", kind: "moon", parentId: "mars", mu: GM.phobos, radiusKm: 11.27, color: "#b7a89a", systemView: false, orbit: fixed(GM.mars, 9376, 0.0151, 1.093, 82.0, 280.0, 40.0) },
   { id: "deimos", name: "Deimos", kind: "moon", parentId: "mars", mu: GM.deimos, radiusKm: 6.2, color: "#a89888", systemView: false, orbit: fixed(GM.mars, 23463.2, 0.00033, 0.93, 80.0, 240.0, 160.0) },
 
@@ -251,7 +254,7 @@ export function isAncestor(ancestorId: string, bodyId: string): boolean {
 function elementsAt(orbit: FixedOrbit | JplOrbit, t: number): KeplerElements & { n: number } {
   if (orbit.model === "fixed") {
     const a = orbit.aKm;
-    const n = Math.sqrt(orbit.mu / (a * a * a));
+    const n = meanMotion(orbit.mu, a);
     return {
       mu: orbit.mu,
       a,
@@ -272,7 +275,7 @@ function elementsAt(orbit: FixedOrbit | JplOrbit, t: number): KeplerElements & {
   const varpi = rad(orbit.el[4]! + orbit.rates[4]! * T);
   const Om = rad(orbit.el[5]! + orbit.rates[5]! * T);
   const a = aAu * AU_KM;
-  const n = Math.sqrt(orbit.mu / (a * a * a));
+  const n = meanMotion(orbit.mu, a);
   return {
     mu: orbit.mu,
     a,
@@ -355,6 +358,21 @@ export function parkingRadiusKm(id: string): number {
   if (body.kind === "planet" && body.radiusKm > 20000) return body.radiusKm * 6;
   const alt = body.radiusKm > 1000 ? 300 : Math.max(15, body.radiusKm * 0.2);
   return body.radiusKm + alt;
+}
+
+/**
+ * Burn from circular parking to escape, km/s.
+ * A body with no gravity, or no parking radius, costs nothing to leave.
+ * mu <= 0 never divides.
+ */
+export function escapeDeltaV(id: string): number {
+  const body = getBody(id);
+  const r = parkingRadiusKm(id);
+  if (!(body.mu > 0) || !(r > 0)) return 0;
+  const circular = Math.sqrt(body.mu / r);
+  const escape = Math.sqrt((2 * body.mu) / r);
+  const dv = escape - circular;
+  return Number.isFinite(dv) && dv > 0 ? dv : 0;
 }
 
 export function distanceKm(id: string, t: number): number {

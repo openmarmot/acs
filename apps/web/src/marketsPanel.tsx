@@ -1,4 +1,6 @@
 import { simTimeToIso } from "@acs/astro";
+import { bodyChoiceLabel } from "./format";
+import { KindBadge, kindOf } from "./kindBadge";
 import { useEffect, useMemo, useState } from "react";
 import { BarChart, ChartFrame, DepthChart, LineChart, Sparkline, type LineSeries } from "./charts";
 import { commodityLabel, formatCredits } from "./control";
@@ -192,8 +194,9 @@ function MatrixTable(props: {
                 >
                   <td>
                     <button type="button" className="rowbtn namebtn" onClick={() => props.onSelect(cell)}>
-                      {cell.bodyName}
-                      {!cell.active && <span className="muted"> closed</span>}
+                    {cell.bodyName}
+                    <KindBadge kind={kindOf(cell.bodyId)} />
+                    {!cell.active && <span className="muted"> closed</span>}
                     </button>
                   </td>
                   {showCommodity && <td>{commodityLabel(cell.commodity)}</td>}
@@ -359,6 +362,7 @@ function Comparison(props: {
                 >
                   <td>
                     {cell.bodyName}
+                    <KindBadge kind={kindOf(cell.bodyId)} />
                     {!cell.active && <span className="muted"> closed</span>}
                   </td>
                   <td className="num">{money(cell.midPrice)}</td>
@@ -599,7 +603,7 @@ export function MarketsOverview(props: { esc: boolean; onClose: () => void; onFo
               <option value="all">All exchanges</option>
               {bodies.map((body) => (
                 <option key={body.id} value={body.id}>
-                  {body.name}
+                  {bodyChoiceLabel({ name: body.name, kind: kindOf(body.id) ?? "" })}
                 </option>
               ))}
             </select>

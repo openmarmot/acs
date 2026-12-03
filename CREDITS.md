@@ -63,6 +63,7 @@ The one- or two-sentence notes on each body, stored on `BODIES` in `packages/ast
 | Uranus | [Uranus](https://grokipedia.com/page/Uranus) |
 | Neptune | [Neptune](https://grokipedia.com/page/Neptune) |
 | Moon | [Moon](https://grokipedia.com/page/Moon) |
+| Earth-Moon L5 | [Lagrange point](https://grokipedia.com/page/Lagrange_point) |
 | Phobos | [Phobos (moon)](https://grokipedia.com/page/Phobos_(moon)) |
 | Deimos | [Deimos (moon)](https://grokipedia.com/page/Deimos_(moon)) |
 | Io | [Io (moon)](https://grokipedia.com/page/Io_(moon)) |

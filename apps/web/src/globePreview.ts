@@ -1,6 +1,7 @@
 import { getBody, type BodyDef } from "@acs/astro";
 import * as THREE from "three";
 import { CHARIKLO_OBLIQUITY_DEG, asteroidGeometry, charikloRings } from "./asteroidShape";
+import { createStation, poseStationYaw } from "./stationShape";
 import { previewSpinRadians } from "./solarSystem";
 import { proceduralTexture } from "./surfaces";
 
@@ -166,6 +167,7 @@ class GlobeStage {
   private pixels: Uint8Array | null = null;
   private readback: "draw" | "pixels" = "draw";
   private checkedReadback = false;
+  private stationRoot: THREE.Group | null = null;
 
   constructor() {
     try {
@@ -215,6 +217,9 @@ class GlobeStage {
       const geo = asteroidGeometry(id);
       if (geo) this.rockGeos.set(id, geo);
     }
+    const stationRoot = createStation();
+    stationRoot.visible = false;
+    this.stationRoot = stationRoot;
     const globe = new THREE.Mesh(sphereGeo, rockMat);
     const chariklo = charikloRings("card");
     chariklo.visible = false;
@@ -262,7 +267,7 @@ class GlobeStage {
     glow.scale.set(2.15, 2.15, 1);
     glow.visible = false;
     glow.renderOrder = 1;
-    pivot.add(globe, clouds, rings, glow);
+    pivot.add(globe, clouds, rings, glow, stationRoot);
     scene.add(pivot);
 
     this.scene = scene;
@@ -468,7 +473,7 @@ class GlobeStage {
   private applyBody(id: string, now: number): void {
     const body = getBody(id);
     if (this.globe && this.sphereGeo) this.globe.geometry = this.rockGeos.get(body.id) ?? this.sphereGeo;
-    this.ensureMap(body);
+    if (body.kind !== "station") this.ensureMap(body);
     if (body.id === "earth") this.ensureClouds();
     if (body.id === "saturn") this.ensureRings();
     const map = this.maps.get(body.id) ?? null;
@@ -478,6 +483,20 @@ class GlobeStage {
     this.globe!.rotation.y = spin;
     if (this.charikloRings) this.charikloRings.visible = body.id === "chariklo";
     this.clouds!.rotation.y = spin * 1.22;
+    if (body.kind === "station") {
+      this.globe!.visible = false;
+      if (this.stationRoot) {
+        this.stationRoot.visible = true;
+        poseStationYaw(this.stationRoot, Math.sin(spin) * 0.55);
+      }
+      this.glow!.visible = false;
+      this.clouds!.visible = false;
+      this.rings!.visible = false;
+      if (this.charikloRings) this.charikloRings.visible = false;
+      return;
+    }
+    this.globe!.visible = true;
+    if (this.stationRoot) this.stationRoot.visible = false;
     if (body.kind === "star") {
       this.globe!.material = this.sunMat!;
       this.sunMat!.map = map;
@@ -494,6 +513,8 @@ class GlobeStage {
     this.rockMat!.color.set(map ? tintFor(body.id) : body.color);
     this.rockMat!.roughness = roughnessFor(body);
     this.rockMat!.metalness = metalnessFor(body.id);
+    this.rockMat!.emissive.set(0x000000);
+    this.rockMat!.emissiveIntensity = 0;
     this.rockMat!.needsUpdate = true;
     this.glow!.visible = false;
     this.clouds!.visible = body.id === "earth" && this.cloudMap != null;

@@ -15,6 +15,7 @@ import {
   type Vec3,
   type ViewFocus,
 } from "@acs/astro";
+import { framesLocally } from "./solarSystem.ts";
 
 /**
  * A coasting hull is drawn in a planet or moon focus only while its display
@@ -135,7 +136,7 @@ function focusOnBody(bodyId: string): { focus: ViewFocus; selectedId: string } {
   try {
     const body = getBody(bodyId);
     if (body.kind === "star") return { focus: { level: "system" }, selectedId: "sun" };
-    if (body.kind === "moon") return { focus: { level: "moon", id: bodyId }, selectedId: bodyId };
+    if (framesLocally(body.kind)) return { focus: { level: "moon", id: bodyId }, selectedId: bodyId };
     return { focus: { level: "planet", id: bodyId }, selectedId: bodyId };
   } catch {
     return { focus: { level: "system" }, selectedId: "sun" };

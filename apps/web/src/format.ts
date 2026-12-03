@@ -1,8 +1,13 @@
 import { getBody } from "@acs/astro";
 
+/** Dropdown and prose label. A station carries a kind mark so it is not read as a moon. */
+export function bodyChoiceLabel(body: { name: string; kind: string }): string {
+  return body.kind === "station" ? `${body.name} · Station` : body.name;
+}
+
 export function bodyLabel(id: string): string {
   try {
-    return getBody(id).name;
+    return bodyChoiceLabel(getBody(id));
   } catch {
     return id;
   }

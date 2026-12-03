@@ -36,9 +36,20 @@ export function eccentricAnomaly(M: number, e: number): number {
   return E;
 }
 
+/**
+ * Mean motion, rad/s.
+ * Zero when mu or the semi-major axis cannot form an ellipse, so a massless
+ * body never produces NaN from a divide by zero.
+ */
+export function meanMotion(mu: number, a: number): number {
+  if (!(mu > 0) || !(a > 0)) return 0;
+  const n = Math.sqrt(mu / (a * a * a));
+  return Number.isFinite(n) ? n : 0;
+}
+
 /** Elliptic position and velocity in the central body's equatorial/ecliptic frame. */
 export function keplerState(el: KeplerElements, t: number): { r: Vec3; v: Vec3 } {
-  const n = Math.sqrt(el.mu / (el.a * el.a * el.a));
+  const n = meanMotion(el.mu, el.a);
   const M = el.M0 + n * (t - el.epoch);
   return stateFromMeanAnomaly(el, M, n);
 }
@@ -366,6 +377,7 @@ export function propellantForLoadedTank(
 /** Circular-orbit velocity at position `r`, prograde about hint angular-momentum direction. */
 export function circularVelocity(r: Vec3, mu: number, hHint: Vec3): Vec3 {
   const rn = norm(r);
+  if (!(rn > 0) || !(mu > 0)) return { x: 0, y: 0, z: 0 };
   const rhat = scale(r, 1 / rn);
   let h = norm(hHint) < 1e-9 ? { x: 0, y: 0, z: 1 } : hHint;
   let tangential = cross(normalize(h), rhat);
@@ -373,5 +385,7 @@ export function circularVelocity(r: Vec3, mu: number, hHint: Vec3): Vec3 {
     tangential = cross({ x: 0, y: 0, z: 1 }, rhat);
     if (norm(tangential) < 1e-8) tangential = cross({ x: 0, y: 1, z: 0 }, rhat);
   }
-  return scale(normalize(tangential), Math.sqrt(mu / rn));
+  const speed = Math.sqrt(mu / rn);
+  if (!Number.isFinite(speed)) return { x: 0, y: 0, z: 0 };
+  return scale(normalize(tangential), speed);
 }
