@@ -158,10 +158,10 @@ test("detail and event payloads drop broken rows and still return the corporatio
   const voiced = parseCorpDetail({
     id: "corp_terra",
     name: "Terra Directorate",
-    backstory: "  You are the corporate receiver of Old Earth.  ",
+    backstory: "  Terra Directorate is the corporate receiver of Old Earth.  ",
     locations: [],
   });
-  assert.equal(voiced?.backstory, "You are the corporate receiver of Old Earth.");
+  assert.equal(voiced?.backstory, "Terra Directorate is the corporate receiver of Old Earth.");
   assert.equal(parseCorpDetail({ id: "corp_a", name: "Alpha", backstory: 4, locations: [] })?.backstory, "");
   assert.equal(parseCorpDetail({ name: "Alpha", locations: [] }), null);
   assert.equal(parseCorpDetail({ id: "corp_a", name: "Alpha" }), null);

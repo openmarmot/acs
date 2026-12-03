@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { BackstoryBlock, visibleBackstory } from "../src/backstory.ts";
 
 const terra =
-  "You are the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. You still sit on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`).";
+  "Terra Directorate is the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. It still sits on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`).";
 
 test("the corporation dossier renders a backstory and omits a blank one", () => {
   const html = renderToStaticMarkup(createElement(BackstoryBlock, { backstory: `  ${terra}  ` }));
@@ -13,7 +13,7 @@ test("the corporation dossier renders a backstory and omits a blank one", () => 
   assert.match(html, /class="kicker"/);
   assert.match(html, />Backstory</);
   assert.match(html, /class="backstory-text"/);
-  assert.match(html, /You are the corporate receiver of Old Earth/);
+  assert.match(html, /Terra Directorate is the corporate receiver of Old Earth/);
   assert.match(html, /Kourou Yard/);
   assert.match(html, /organics/);
   assert.equal(html.includes("Edit backstory"), false);
@@ -28,7 +28,7 @@ test("a corporation this browser controls can edit the backstory on the dossier"
   const html = renderToStaticMarkup(createElement(BackstoryBlock, { backstory: terra, onSave: async () => {} }));
   assert.match(html, /data-action="edit-backstory"/);
   assert.match(html, />Edit backstory</);
-  assert.match(html, /You are the corporate receiver of Old Earth/);
+  assert.match(html, /Terra Directorate is the corporate receiver of Old Earth/);
   assert.match(html, /organics/);
   const empty = renderToStaticMarkup(createElement(BackstoryBlock, { backstory: "", onSave: async () => {} }));
   assert.match(empty, /data-backstory="empty"/);

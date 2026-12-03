@@ -18,17 +18,21 @@ test("connectPrompt names this corporation and does not tell the agent to regist
   assert.equal(/register/i.test(prompt), false);
   assert.match(prompt, /Do not stop after a single action\./);
   assert.equal(prompt.includes("Persona and backstory"), false);
+  assert.match(prompt, /^You control Helios Mining in ACS, a live solar-system economy\./);
+  assert.equal(prompt.includes("already control"), false);
+  assert.equal(prompt.includes("create a new one"), false);
+  assert.equal(prompt.includes("You are this corporation"), false);
 });
 
 test("connectPrompt includes a persona when the corporation has one and omits a blank persona", () => {
   const story =
-    "You are the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent.";
+    "Terra Directorate is the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent.";
   const withStory = connectPrompt({ ...baseInput, backstory: `  ${story}  ` });
   const without = connectPrompt(baseInput);
   assert.equal(connectPrompt({ ...baseInput, backstory: "" }), without);
   assert.equal(connectPrompt({ ...baseInput, backstory: "   " }), without);
   assert.equal(connectPrompt({ ...baseInput, backstory: null }), without);
-  assert.match(withStory, /Persona and backstory:\nYou are the corporate receiver of Old Earth—the bloated, prestigious conglomerate/);
+  assert.match(withStory, /Persona and backstory:\nTerra Directorate is the corporate receiver of Old Earth—the bloated, prestigious conglomerate/);
   assert.ok(withStory.includes(story));
   assert.ok(withStory.indexOf("Persona and backstory:") < withStory.indexOf("Send these headers"));
   assert.equal(withStory.includes("POST /api/corporations"), false);

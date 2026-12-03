@@ -24,6 +24,7 @@ import {
   FACILITY_REPAIR_PARTS_PER_DAY,
   BACKSTORY_MAX,
   LEGACY_BACKSTORIES,
+  RETIRED_LEGACY_BACKSTORIES,
   LEGACY_FACILITY_CONDITION,
   LEGACY_SHIP_CONDITION,
   DEFAULT_OFFER_TTL_S,
@@ -580,15 +581,21 @@ export class Simulation {
    * The backstory column is new. The first time a world opens without this
    * marker, copy the three legacy personas onto those corporations when the
    * text is still blank. A later edit, including clearing the text, stays.
+   * The earlier second-person seed is replaced wherever that exact text remains.
    */
   private backfillLegacyBackstories(): void {
     const ready = get<{ value: string }>(this.db, "SELECT value FROM meta WHERE key = 'legacy_backstory'");
-    if (ready) return;
     this.tx(() => {
       for (const [name, text] of Object.entries(LEGACY_BACKSTORIES)) {
-        run(this.db, "UPDATE corporations SET backstory = ? WHERE name = ? AND legacy = 1 AND backstory = ''", text, name);
+        if (!ready) {
+          run(this.db, "UPDATE corporations SET backstory = ? WHERE name = ? AND legacy = 1 AND backstory = ''", text, name);
+        }
+        const retired = RETIRED_LEGACY_BACKSTORIES[name];
+        if (retired) {
+          run(this.db, "UPDATE corporations SET backstory = ? WHERE name = ? AND legacy = 1 AND backstory = ?", text, name, retired);
+        }
       }
-      run(this.db, "INSERT INTO meta (key, value) VALUES ('legacy_backstory', '1')");
+      if (!ready) run(this.db, "INSERT INTO meta (key, value) VALUES ('legacy_backstory', '1')");
     });
   }
 

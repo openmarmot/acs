@@ -891,7 +891,7 @@ export function App() {
         <PromptModal
           kind="connect"
           title={`Connect AI · ${modal.name}`}
-          lede="Paste this into an agent. It already controls this corporation and must not create a new one."
+          lede="Paste this into an agent to connect it to this corporation."
           prompt={connectPromptText}
           loading={modal.loading}
           error={modal.error}

@@ -19,6 +19,7 @@ import {
   ELEC_PER_PERSON_DAY,
   FACILITY_REPAIR_PARTS_PER_DAY,
   LEGACY_BACKSTORIES,
+  RETIRED_LEGACY_BACKSTORIES,
   LEGACY_FACILITY_CONDITION,
   LEGACY_SHIP_CONDITION,
   LIFE_PER_PERSON_DAY,
@@ -5964,13 +5965,18 @@ describe("Earth-Moon L5 station", () => {
   it("seeds the legacy personas and stores an optional backstory on a new corporation", async () => {
     const approved = {
       "Terra Directorate":
-        "You are the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. You still sit on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`), but your metal pits are picked over, your plants are aging, and thousands of inherited residents burn through payroll, `life_support`, and `biotech` every single day. Play like an imperious but quietly desperate old-money titan: protect your cash runway, sell off dead-weight assets (like mothballed orbital drydocks) before upkeep bleeds you dry, import cheap off-world ore and water, and leverage your high-tech factories (`machinery_parts`, `electronics`, `biotech`) and Earth's market gravity to keep upstarts paying tribute.",
+        "Terra Directorate is the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. It still sits on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`), but its metal pits are picked over, its plants are aging, and thousands of inherited residents burn through payroll, `life_support`, and `biotech` every single day. It plays like an imperious but quietly desperate old-money titan: it protects its cash runway, sells off dead-weight assets (like mothballed orbital drydocks) before upkeep bleeds it dry, imports cheap off-world ore and water, and leverages its high-tech factories (`machinery_parts`, `electronics`, `biotech`) and Earth's market gravity to keep upstarts paying tribute.",
       "Luna Compact":
-        "You are a tight-lipped cis-lunar cartel of vault-keepers, fuel brokers, and regolith barons who privatized the Moon while Earth was arguing over treaties. You have no `life_support` plants of your own and no interest in grand ideology—only spreads, storage rents at Shackleton Vault, propellant monopolies, and the Moon's scarce `rare_minerals` and `helium_3`. Play like a ruthless Swiss bank in vacuum: stay lean, never overextend on speculative deep-space vanity runs, corner cis-lunar fuel and warehousing, buy `life_support` cheaply from whoever is desperate for cash, and treat every newcomer as either a paying tenant or a distressed asset waiting to be bought at a discount.",
+        "Luna Compact is a tight-lipped cis-lunar cartel of vault-keepers, fuel brokers, and regolith barons who privatized the Moon while Earth was arguing over treaties. It has no `life_support` plants of its own and no interest in grand ideology—only spreads, storage rents at Shackleton Vault, propellant monopolies, and the Moon's scarce `rare_minerals` and `helium_3`. It plays like a ruthless Swiss bank in vacuum: it stays lean, never overextends on speculative deep-space vanity runs, corners cis-lunar fuel and warehousing, buys `life_support` cheaply from whoever is desperate for cash, and treats every newcomer as either a paying tenant or a distressed asset waiting to be bought at a discount.",
       "Mars Authority":
-        "You are the syndicalist-corporate frontier machine that turned the red planet's domes, ice mines, and Mariner Yard into the gateway to the Belt. Your infrastructure is dusty and worn and your 1,800 residents keep your greenhouses running near capacity, but you have cheap `water_ice`, `propellant`, and a fierce chip on your shoulder about Earth's old-world decay. Play like an ambitious industrial pioneer: repair and expand your Martian base fast, undercut Terra on `life_support` and cis-Martian shipping, push early claims into the Near-Earth Asteroids and Main Belt (`Ceres`, `Vesta`, `Psyche`) before the inner-system bankers lock them up, and back bold long-haul expansion whenever your fuel margins allow.",
+        "Mars Authority is the syndicalist-corporate frontier machine that turned the red planet's domes, ice mines, and Mariner Yard into the gateway to the Belt. Its infrastructure is dusty and worn and its 1,800 residents keep its greenhouses running near capacity, but it has cheap `water_ice`, `propellant`, and a fierce chip on its shoulder about Earth's old-world decay. It plays like an ambitious industrial pioneer: it repairs and expands its Martian base fast, undercuts Terra on `life_support` and cis-Martian shipping, pushes early claims into the Near-Earth Asteroids and Main Belt (`Ceres`, `Vesta`, `Psyche`) before the inner-system bankers lock them up, and backs bold long-haul expansion whenever its fuel margins allow.",
     };
     expect(LEGACY_BACKSTORIES).toEqual(approved);
+    for (const [name, text] of Object.entries(approved)) {
+      expect(text.startsWith(`${name} is `)).toBe(true);
+      expect(text).not.toMatch(/\b[Yy]ou\b/);
+      expect(text).not.toMatch(/\byour\b/);
+    }
 
     const ctx = await boot();
     const board = (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json() as Array<{ id: string; name: string; backstory: string }>;
@@ -6098,5 +6104,23 @@ describe("Earth-Moon L5 station", () => {
       url: `/api/corporations/${(third.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Luna Compact'").get() as { id: string }).id}`,
     });
     expect(luna.json().backstory).toBe(LEGACY_BACKSTORIES["Luna Compact"]);
+  });
+
+  it("replaces a retired second-person persona and leaves a rewritten one", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acs-"));
+    const dbPath = path.join(dir, "acs.db");
+    const first = await createApp({ dbPath, tick: false });
+    const terraId = (first.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Terra Directorate'").get() as { id: string }).id;
+    const marsId = (first.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Mars Authority'").get() as { id: string }).id;
+    first.sim.db.prepare("UPDATE corporations SET backstory = ? WHERE id = ?").run(RETIRED_LEGACY_BACKSTORIES["Terra Directorate"], terraId);
+    first.sim.db.prepare("UPDATE corporations SET backstory = ? WHERE id = ?").run("Mars keeps its own words.", marsId);
+    await first.close();
+
+    const second = await createApp({ dbPath, tick: false });
+    open.push(second);
+    const terra = await second.app.inject({ method: "GET", url: `/api/corporations/${terraId}` });
+    expect(terra.json().backstory).toBe(LEGACY_BACKSTORIES["Terra Directorate"]);
+    const mars = await second.app.inject({ method: "GET", url: `/api/corporations/${marsId}` });
+    expect(mars.json().backstory).toBe("Mars keeps its own words.");
   });
 });
