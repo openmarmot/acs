@@ -137,6 +137,11 @@ const GM = {
    * G = 6.67430e-20 km^3 kg^-1 s^-2. The satellite is a negligible fraction. km^3/s^2.
    */
   hektor: 0.52822,
+  /**
+   * Leiva et al. 2017 AJ mass 6.3e18 kg, inside the 6–8e18 kg occultation range.
+   * G = 6.67430e-20 km^3 kg^-1 s^-2. JPL lists GM as n.a. km^3/s^2.
+   */
+  chariklo: 0.42048,
   pluto: 869.61,
 };
 
@@ -177,7 +182,7 @@ export const BODIES: BodyDef[] = [
   { id: "triton", name: "Triton", kind: "moon", parentId: "neptune", mu: GM.triton, radiusKm: 1353.4, color: "#d7cfc4", systemView: false, orbit: fixed(GM.neptune, 354759, 0.000016, 156.865, 177.6, 344.0, 352.0) },
 
   // J2000.0 osculating elements, heliocentric ecliptic, JPL Horizons.
-  // Radii are the JPL volume-equivalent spheres (Bennu diameter 0.48444 km, Eros 16.84 km, Hektor 225 km).
+  // Radii are the JPL volume-equivalent spheres (Bennu diameter 0.48444 km, Eros 16.84 km, Hektor 225 km, Chariklo Horizons RAD 151 km).
   { id: "bennu", name: "Bennu", kind: "asteroid", parentId: "sun", mu: GM.bennu, radiusKm: 0.24222, color: "#8e98a6", systemView: true, orbit: fixed(MU_SUN, 1.128923 * AU_KM, 0.204652, 6.0255, 2.1785, 65.6719, 35.418) },
   { id: "eros", name: "Eros", kind: "asteroid", parentId: "sun", mu: GM.eros, radiusKm: 8.42, color: "#d2b48c", systemView: true, orbit: fixed(MU_SUN, 1.458339 * AU_KM, 0.222759, 10.8284, 304.4157, 178.6459, 57.6923) },
   { id: "ceres", name: "Ceres", kind: "dwarf", parentId: "sun", mu: GM.ceres, radiusKm: 469.7, color: "#c8c2b4", systemView: true, orbit: fixed(MU_SUN, 2.7658 * AU_KM, 0.0785, 10.593, 80.305, 73.597, 77.372) },
@@ -185,6 +190,7 @@ export const BODIES: BodyDef[] = [
   { id: "pallas", name: "Pallas", kind: "asteroid", parentId: "sun", mu: GM.pallas, radiusKm: 256, color: "#b9b3a6", systemView: true, orbit: fixed(MU_SUN, 2.7724 * AU_KM, 0.2302, 34.93, 173.09, 310.05, 78.2) },
   { id: "psyche", name: "Psyche", kind: "asteroid", parentId: "sun", mu: GM.psyche, radiusKm: 113, color: "#e4c98a", systemView: true, orbit: fixed(MU_SUN, 2.9214 * AU_KM, 0.14, 3.1, 150.3, 228.0, 280.0) },
   { id: "hektor", name: "Hektor", kind: "asteroid", parentId: "sun", mu: GM.hektor, radiusKm: 112.5, color: "#6e3828", systemView: true, orbit: fixed(MU_SUN, 5.209383 * AU_KM, 0.023137, 18.2102, 342.7908, 179.2554, 313.6517) },
+  { id: "chariklo", name: "Chariklo", kind: "asteroid", parentId: "sun", mu: GM.chariklo, radiusKm: 151, color: "#6d757e", systemView: true, orbit: fixed(MU_SUN, 15.751560 * AU_KM, 0.16998884, 23.390016, 300.441654, 241.602928, 337.237434) },
   { id: "pluto", name: "Pluto", kind: "dwarf", parentId: "sun", mu: GM.pluto, radiusKm: 1188.3, color: "#d2bfae", systemView: true, orbit: fixed(MU_SUN, 39.482 * AU_KM, 0.2488, 17.16, 110.299, 113.834, 14.53) },
 ];
 

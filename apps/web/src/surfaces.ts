@@ -1,6 +1,6 @@
 import { BODIES, type BodyDef } from "@acs/astro";
 import * as THREE from "three";
-import { asteroidGeometry } from "./asteroidShape";
+import { CHARIKLO_OBLIQUITY_DEG, asteroidGeometry, charikloRings } from "./asteroidShape";
 
 export interface BodyNode {
   id: string;
@@ -58,6 +58,7 @@ const SPIN_S: Record<string, number> = {
   bennu: 4.296061 * 3600,
   eros: 5.27 * 3600,
   hektor: 6.924 * 3600,
+  chariklo: 7.004 * 3600,
 };
 
 /** Axial tilt relative to the ecliptic, degrees. Saturn's rings share this pivot. */
@@ -77,6 +78,7 @@ const loader = new THREE.TextureLoader();
 
 function roughnessFor(body: BodyDef): number {
   if (body.id === "bennu") return 0.96;
+  if (body.id === "chariklo") return 0.93;
   if (body.id === "hektor") return 0.94;
   if (body.id === "eros") return 0.82;
   if (body.id === "europa" || body.id === "enceladus" || body.id === "triton") return 0.36;
@@ -163,6 +165,7 @@ function fbm(x: number, y: number, seed: number): number {
 
 function palette(id: string): { low: number[]; high: number[]; speckle: boolean; craters: number; rim: string } {
   if (id === "bennu") return { low: [10, 10, 12], high: [62, 60, 56], speckle: true, craters: 40, rim: "rgba(120, 116, 108, 0.22)" };
+  if (id === "chariklo") return { low: [14, 16, 18], high: [118, 126, 134], speckle: true, craters: 70, rim: "rgba(198, 210, 220, 0.32)" };
   if (id === "hektor") return { low: [22, 10, 7], high: [118, 52, 30], speckle: false, craters: 84, rim: "rgba(176, 84, 48, 0.3)" };
   if (id === "eros") return { low: [92, 68, 46], high: [198, 162, 118], speckle: false, craters: 96, rim: "rgba(255, 228, 196, 0.2)" };
   if (id === "psyche") return { low: [48, 44, 36], high: [196, 176, 122], speckle: true, craters: 28, rim: "rgba(255, 255, 255, 0.14)" };
@@ -171,7 +174,7 @@ function palette(id: string): { low: number[]; high: number[]; speckle: boolean;
   return { low: [58, 52, 46], high: [154, 144, 128], speckle: false, craters: 64, rim: "rgba(255, 255, 255, 0.1)" };
 }
 
-/** Rocky fallback for bodies with no published global map (Bennu, Eros, Hektor, Pallas, Psyche, Titania, Oberon). */
+/** Rocky fallback for bodies with no published global map (Bennu, Eros, Hektor, Chariklo, Pallas, Psyche, Titania, Oberon). */
 export function proceduralTexture(id: string): THREE.CanvasTexture {
   const width = 768;
   const height = 384;
@@ -198,6 +201,9 @@ export function proceduralTexture(id: string): THREE.CanvasTexture {
         if (grain > 0.86) t = Math.min(1, t + 0.32);
       } else if (id === "hektor") {
         t *= 0.74 + 0.26 * grain;
+      } else if (id === "chariklo") {
+        t *= 0.58 + 0.28 * grain;
+        if (grain > 0.9) t = Math.min(1, t + 0.34);
       } else if (speckle && grain > 0.92) t = Math.min(1, t + 0.35);
       const i = (y * width + x) * 4;
       image.data[i] = low[0]! + (high[0]! - low[0]!) * t;
@@ -211,7 +217,7 @@ export function proceduralTexture(id: string): THREE.CanvasTexture {
   for (let i = 0; i < craters; i++) {
     const cx = rng(i + 1) * width;
     const cy = rng(i + 40) * height;
-    const r = 2 + rng(i + 80) * (id === "bennu" ? 8 : id === "hektor" ? 16 : id === "eros" ? 22 : speckle ? 10 : 18);
+    const r = 2 + rng(i + 80) * (id === "bennu" ? 8 : id === "chariklo" ? 14 : id === "hektor" ? 16 : id === "eros" ? 22 : speckle ? 10 : 18);
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fillStyle = `rgba(0, 0, 0, ${0.16 + rng(i + 7) * (id === "bennu" ? 0.35 : 0.25)})`;
@@ -284,6 +290,7 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
     const pivot = new THREE.Group();
     const tilt = OBLIQUITY_DEG[body.id];
     if (tilt) pivot.rotation.z = (tilt * Math.PI) / 180;
+    if (body.id === "chariklo") pivot.rotation.x = (CHARIKLO_OBLIQUITY_DEG * Math.PI) / 180;
     const material =
       body.kind === "star"
         ? new THREE.MeshBasicMaterial({ color: body.color, toneMapped: false })
@@ -295,6 +302,7 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
     const shape = asteroidGeometry(body.id);
     const mesh = new THREE.Mesh(shape ?? (body.kind === "star" ? sunGeo : sphereGeo), material);
     mesh.userData.bodyId = body.id;
+    if (body.id === "chariklo") mesh.add(charikloRings("observer"));
     pivot.add(mesh);
     const node: BodyNode = { id: body.id, pivot, mesh, pickRadius: 0.7, shown: 1, disposed: false };
     attachRaycast(node);
@@ -455,7 +463,7 @@ export function setRingRadii(node: BodyNode, inner: number, outer: number): void
 export function spinBody(node: BodyNode, t: number): void {
   const period = SPIN_S[node.id] ?? 1.4 * 86400;
   const turn = ((t / period) % 1 + 1) % 1;
-  if (node.id === "bennu" || node.id === "eros" || node.id === "hektor") {
+  if (node.id === "bennu" || node.id === "eros" || node.id === "hektor" || node.id === "chariklo") {
     node.mesh.rotation.y = turn * Math.PI * 2;
     return;
   }

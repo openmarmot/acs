@@ -1,6 +1,6 @@
 import { getBody, type BodyDef } from "@acs/astro";
 import * as THREE from "three";
-import { asteroidGeometry } from "./asteroidShape";
+import { CHARIKLO_OBLIQUITY_DEG, asteroidGeometry, charikloRings } from "./asteroidShape";
 import { previewSpinRadians } from "./solarSystem";
 import { proceduralTexture } from "./surfaces";
 
@@ -61,6 +61,7 @@ interface GlobeTarget {
 
 function roughnessFor(body: BodyDef): number {
   if (body.id === "bennu") return 0.96;
+  if (body.id === "chariklo") return 0.93;
   if (body.id === "hektor") return 0.94;
   if (body.id === "eros") return 0.82;
   if (body.id === "europa" || body.id === "enceladus" || body.id === "triton") return 0.36;
@@ -143,6 +144,7 @@ class GlobeStage {
   private globe: THREE.Mesh | null = null;
   private clouds: THREE.Mesh | null = null;
   private rings: THREE.Mesh | null = null;
+  private charikloRings: THREE.Group | null = null;
   private glow: THREE.Sprite | null = null;
   private rockMat: THREE.MeshStandardMaterial | null = null;
   private sunMat: THREE.MeshBasicMaterial | null = null;
@@ -208,11 +210,15 @@ class GlobeStage {
     const sunMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, toneMapped: false });
     const sphereGeo = new THREE.SphereGeometry(1, 48, 32);
     this.sphereGeo = sphereGeo;
-    for (const id of ["bennu", "eros", "hektor"]) {
+    for (const id of ["bennu", "eros", "hektor", "chariklo"]) {
       const geo = asteroidGeometry(id);
       if (geo) this.rockGeos.set(id, geo);
     }
     const globe = new THREE.Mesh(sphereGeo, rockMat);
+    const chariklo = charikloRings("card");
+    chariklo.visible = false;
+    globe.add(chariklo);
+    this.charikloRings = chariklo;
     const clouds = new THREE.Mesh(
       globe.geometry,
       new THREE.MeshStandardMaterial({
@@ -467,7 +473,9 @@ class GlobeStage {
     const map = this.maps.get(body.id) ?? null;
     const spin = previewSpinRadians(body.id, now);
     this.pivot!.rotation.z = ((OBLIQUITY_DEG[body.id] ?? 0) * Math.PI) / 180;
+    this.pivot!.rotation.x = body.id === "chariklo" ? (CHARIKLO_OBLIQUITY_DEG * Math.PI) / 180 : 0;
     this.globe!.rotation.y = spin;
+    if (this.charikloRings) this.charikloRings.visible = body.id === "chariklo";
     this.clouds!.rotation.y = spin * 1.22;
     if (body.kind === "star") {
       this.globe!.material = this.sunMat!;
@@ -477,6 +485,7 @@ class GlobeStage {
       this.glow!.visible = true;
       this.clouds!.visible = false;
       this.rings!.visible = false;
+      if (this.charikloRings) this.charikloRings.visible = false;
       return;
     }
     this.globe!.material = this.rockMat!;

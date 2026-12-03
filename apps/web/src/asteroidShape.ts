@@ -6,9 +6,17 @@ import * as THREE from "three";
  * The longest radius is 1, so a card preview and a focused view stay inside
  * the same frame as a sphere. Proportions follow published extents: Bennu is a
  * squat spinning top, Eros a 34.4 × 11.2 × 11.2 km shoe, Hektor a contact
- * binary about 403 × 201 km (lobes near 220 and 183 km).
+ * binary about 403 × 201 km (lobes near 220 and 183 km), Chariklo the Leiva
+ * et al. 2017 triaxial ellipsoid 148 × 132 × 102 km.
  * A fixed yaw makes the 2026 start show the ridge, the long axis, and the waist.
  */
+
+/** Leiva et al. 2017 AJ ring pole, about 62° from the ecliptic pole. Applied about X so the rings open toward the cameras. */
+export const CHARIKLO_OBLIQUITY_DEG = 62;
+
+/** Braga-Ribas et al. 2014 / Leiva et al. 2017 ring radii over the 148 km long axis. */
+const CHARIKLO_C1R = 390.6 / 148;
+const CHARIKLO_C2R = 404.8 / 148;
 
 function fade(t: number): number {
   return t * t * (3 - 2 * t);
@@ -109,6 +117,58 @@ function hektorRadius(x: number, y: number, z: number): number {
   return Math.max(base * 0.4, base + grain - crater);
 }
 
+/**
+ * Icy centaur. Y is the short spin axis.
+ * Triaxial and oblate: 148 × 132 km equator, 102 km pole, plus a few craters.
+ */
+function charikloRadius(x: number, y: number, z: number): number {
+  const base = ellipsoid(x, y, z, 148, 102, 132);
+  const grain = (fbm(x * 3.4, y * 5.1, z * 3.6) - 0.5) * 0.045 * base;
+  const ice = (fbm(x * 9.5, y * 8.2, z * 9.1) - 0.72) * 0.03 * base;
+  const crater =
+    dent(x, y, z, 0.74, 0.16, 0.38, 0.52, 0.065) * base +
+    dent(x, y, z, -0.4, -0.2, 0.8, 0.4, 0.048) * base +
+    dent(x, y, z, 0.1, 0.35, -0.86, 0.34, 0.04) * base;
+  return Math.max(base * 0.62, base + grain + Math.max(0, ice) - crater);
+}
+
+function ringBand(inner: number, outer: number, color: number, opacity: number): THREE.Mesh {
+  const mesh = new THREE.Mesh(
+    new THREE.RingGeometry(inner, outer, 160, 1),
+    new THREE.MeshBasicMaterial({
+      color,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  mesh.raycast = () => undefined;
+  mesh.renderOrder = 3;
+  return mesh;
+}
+
+/**
+ * Chariklo's C1R and C2R.
+ * The observer uses the published radii. The card frames the same pair just
+ * outside the unit body, the way Saturn's thumbnail compresses its rings,
+ * so both lines stay inside the preview camera.
+ */
+export function charikloRings(frame: "card" | "observer"): THREE.Group {
+  const group = new THREE.Group();
+  group.name = "chariklo-rings";
+  if (frame === "card") {
+    group.add(ringBand(1.12, 1.24, 0xf4f7fb, 0.96));
+    group.add(ringBand(1.36, 1.44, 0xc5d0da, 0.7));
+  } else {
+    group.add(ringBand(CHARIKLO_C1R - 0.03, CHARIKLO_C1R + 0.03, 0xf4f7fb, 0.96));
+    group.add(ringBand(CHARIKLO_C2R - 0.015, CHARIKLO_C2R + 0.015, 0xc5d0da, 0.78));
+  }
+  group.rotation.x = Math.PI / 2;
+  return group;
+}
+
 function epochTurn(hours: number): number {
   const period = hours * 3600;
   return ((DEFAULT_EPOCH_S / period) % 1 + 1) % 1;
@@ -151,5 +211,6 @@ export function asteroidGeometry(id: string): THREE.BufferGeometry | null {
   if (id === "bennu") return build(bennuRadius, openingYaw(4.296061, 0.08));
   if (id === "eros") return build(erosRadius, openingYaw(5.27, 0.1));
   if (id === "hektor") return build(hektorRadius, openingYaw(6.924, 0.14));
+  if (id === "chariklo") return build(charikloRadius, openingYaw(7.004, 0.16));
   return null;
 }
