@@ -53,6 +53,7 @@ export {
   type Vec3,
 } from "./math.js";
 export {
+  arcCoastSeconds,
   arcPosition,
   arcVelocity,
   planRoutes,

@@ -33,6 +33,19 @@ export interface FlightArc {
   arriveAt: number;
   r0: [number, number, number];
   v0: [number, number, number];
+  /**
+   * Fraction of the ballistic coast speed. 1 follows the Lambert arc in real time.
+   * A worn hull stores a rate below 1 and a later arriveAt, so the same arc is flown more slowly
+   * and the ship is at the intercept when sim time reaches arriveAt.
+   */
+  coastRate?: number;
+}
+
+/** Seconds along the ballistic arc at sim time `t`. A missing or invalid coast rate is full speed. */
+export function arcCoastSeconds(arc: FlightArc, t: number): number {
+  const rate = arc.coastRate;
+  const scale = typeof rate === "number" && Number.isFinite(rate) && rate > 0 ? rate : 1;
+  return (t - arc.departAt) * scale;
 }
 
 function tup(p: Vec3): [number, number, number] {
@@ -234,13 +247,13 @@ export function planRoutes(fromBodyId: string, toBodyId: string, simTime: number
 
 /** Heliocentric position of a ship coasting on a filed arc. */
 export function arcPosition(arc: FlightArc, t: number): Vec3 {
-  const rel = propagate(fromTup(arc.r0), fromTup(arc.v0), t - arc.departAt, arc.mu).r;
+  const rel = propagate(fromTup(arc.r0), fromTup(arc.v0), arcCoastSeconds(arc, t), arc.mu).r;
   if (arc.frameId === "sun") return rel;
   return add(bodyState(arc.frameId, t).r, rel);
 }
 
 export function arcVelocity(arc: FlightArc, t: number): Vec3 {
-  const rel = propagate(fromTup(arc.r0), fromTup(arc.v0), t - arc.departAt, arc.mu).v;
+  const rel = propagate(fromTup(arc.r0), fromTup(arc.v0), arcCoastSeconds(arc, t), arc.mu).v;
   if (arc.frameId === "sun") return rel;
   return add(bodyState(arc.frameId, t).v, rel);
 }

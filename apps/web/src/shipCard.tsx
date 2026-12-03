@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { parseShipAction, type ShipActionView, type SiteView } from "./control";
+import { ConditionMark } from "./condition";
 import { bodyLabel, formatTons, formatWhen, statusLabel } from "./format";
 import { ShipOps } from "./shipOps";
 import { displayColor } from "./shipShape";
@@ -31,6 +32,7 @@ interface ShipDetail {
   bodyName: string;
   dryMassTons: number;
   ispS: number;
+  condition?: number;
   tankTons: number;
   fuelCapacity: number;
   cargoCapacity: number;
@@ -139,6 +141,14 @@ export function ShipCard(props: {
             </dd>
             <dt>State</dt>
             <dd>{statusLabel(shown.status)}</dd>
+            {typeof shown.condition === "number" && (
+              <>
+                <dt>Condition</dt>
+                <dd>
+                  <ConditionMark condition={shown.condition} />
+                </dd>
+              </>
+            )}
             {!underway && (
               <>
                 <dt>Location</dt>

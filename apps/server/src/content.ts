@@ -219,7 +219,75 @@ export function payrollPerPersonDay(totalPopulation: number): number {
 
 /** Machinery-parts upkeep per facility per game-day, scaled by condition later. */
 export const PARTS_PER_FACILITY_DAY = 0.04;
+/** Routine machinery-parts upkeep per orbiting or in-transit ship per game-day. */
 export const PARTS_PER_SHIP_DAY = 0.02;
+/** Ship condition never falls below this. A worn hull can still depart. */
+export const SHIP_CONDITION_FLOOR = 0.25;
+/**
+ * Condition lost per game-day when ship upkeep fulfillment is 0.
+ * Upkeep fulfillment is the minimum of life_support and routine machinery_parts fulfillment.
+ * The loss is scaled by (1 - fulfillment).
+ */
+export const SHIP_CONDITION_DROP_PER_DAY = 0.05;
+/** Natural mechanical wear per game-day while a ship is in transit, even with a full hold. */
+export const SHIP_TRANSIT_WEAR_PER_DAY = 0.005;
+/**
+ * Condition recovered per game-day at a port when the repair draw of machinery_parts is fully met.
+ * An active shipyard on that body, any owner, doubles this rate.
+ */
+export const SHIP_RECOVER_PER_DAY = 0.05;
+/**
+ * Extra machinery_parts one orbiting ship draws per game-day while it is below condition 1
+ * and both routine life_support and machinery_parts draws are met. A ship already at 1 draws none.
+ * An active shipyard on that body doubles the draw, matching the doubled recovery rate.
+ * That is 2 t of machinery_parts per 1.0 condition restored.
+ */
+export const SHIP_REPAIR_PARTS_PER_DAY = 0.1;
+/** Active shipyard on the body's port: recovery and repair-parts draw both multiply by this. */
+export const SHIPYARD_REPAIR_FACTOR = 2;
+/**
+ * Starting condition of ships placed for the three legacy corporations.
+ * A ship built later starts at 1.
+ */
+export const LEGACY_SHIP_CONDITION: Record<string, number> = {
+  "Terra Directorate": 0.5,
+  "Luna Compact": 0.55,
+  "Mars Authority": 0.55,
+};
+
+/** Condition clamped to the ship floor and to 1. */
+export function clampShipCondition(condition: number): number {
+  if (!Number.isFinite(condition)) return SHIP_CONDITION_FLOOR;
+  return Math.min(1, Math.max(SHIP_CONDITION_FLOOR, condition));
+}
+
+/** 1 at condition 1, 0.8 at 0.5, 0.7 at the floor. */
+export function ispConditionFactor(condition: number): number {
+  return 0.6 + 0.4 * clampShipCondition(condition);
+}
+
+/** 1 at condition 1, 0.75 at 0.5, 0.625 at the floor. */
+export function accelConditionFactor(condition: number): number {
+  return 0.5 + 0.5 * clampShipCondition(condition);
+}
+
+/** Nameplate Isp scaled by condition. Fuel burns use this. */
+export function effectiveIsp(isp: number, condition: number): number {
+  return isp * ispConditionFactor(condition);
+}
+
+/** Class acceleration scaled by condition. Transit time uses this against the class rating. */
+export function effectiveAccel(accel: number, condition: number): number {
+  return accel * accelConditionFactor(condition);
+}
+
+/**
+ * Fraction of the fresh-ship coast speed. 1 at condition 1.
+ * Time of flight is the Lambert coast divided by this rate.
+ */
+export function shipCoastRate(condition: number): number {
+  return accelConditionFactor(condition);
+}
 
 export const WORKERS: Record<string, number> = {
   mine_water: 36,
@@ -291,6 +359,11 @@ export interface ShipClass {
   tank: number;
   cargo: number;
   isp: number;
+  /**
+   * Rated acceleration at condition 1, m/s².
+   * A worn hull's effective acceleration is this times (0.5 + 0.5 * condition).
+   */
+  accel: number;
   crew: number;
   /** Short role line published with the class and shown in the observer. */
   role: string;
@@ -301,19 +374,19 @@ export interface ShipClass {
  * workhorses, then specialists and capital hulls. `shipClassIds()` follows it.
  */
 export const SHIP_CLASSES: Record<string, ShipClass> = {
-  skiff: { dry: 16, tank: 35, cargo: 8, isp: 500, crew: 2, role: "Dirt-cheap beater for local hops" },
-  barge: { dry: 55, tank: 95, cargo: 45, isp: 400, crew: 4, role: "Cheap hold with a brutal fuel burn" },
-  hopper: { dry: 24, tank: 55, cargo: 25, isp: 600, crew: 3, role: "Budget moon and orbit shuttle" },
-  tug: { dry: 28, tank: 90, cargo: 12, isp: 900, crew: 4, role: "Starter utility" },
-  hauler: { dry: 40, tank: 160, cargo: 50, isp: 900, crew: 6, role: "Mid-tier general freighter" },
-  tanker: { dry: 55, tank: 280, cargo: 20, isp: 900, crew: 5, role: "Mid-tier fuel mover" },
-  clipper: { dry: 22, tank: 140, cargo: 15, isp: 1000, crew: 3, role: "Fast courier for urgent cargo" },
-  scout: { dry: 18, tank: 180, cargo: 6, isp: 1400, crew: 2, role: "Long-range pathfinder" },
-  bulk_freighter: { dry: 110, tank: 380, cargo: 200, isp: 950, crew: 10, role: "Inner-system bulk hauler" },
-  supertanker: { dry: 120, tank: 650, cargo: 30, isp: 950, crew: 8, role: "Depot-to-depot fuel line" },
-  ion_freighter: { dry: 65, tank: 180, cargo: 90, isp: 2000, crew: 6, role: "Belt and outer-system hauler" },
-  superfreighter: { dry: 220, tank: 700, cargo: 450, isp: 1100, crew: 16, role: "Industrial bulk flagship" },
-  deep_liner: { dry: 140, tank: 450, cargo: 160, isp: 2800, crew: 12, role: "Outer-system flagship" },
+  skiff: { dry: 16, tank: 35, cargo: 8, isp: 500, accel: 0.05, crew: 2, role: "Dirt-cheap beater for local hops" },
+  barge: { dry: 55, tank: 95, cargo: 45, isp: 400, accel: 0.02, crew: 4, role: "Cheap hold with a brutal fuel burn" },
+  hopper: { dry: 24, tank: 55, cargo: 25, isp: 600, accel: 0.06, crew: 3, role: "Budget moon and orbit shuttle" },
+  tug: { dry: 28, tank: 90, cargo: 12, isp: 900, accel: 0.08, crew: 4, role: "Starter utility" },
+  hauler: { dry: 40, tank: 160, cargo: 50, isp: 900, accel: 0.04, crew: 6, role: "Mid-tier general freighter" },
+  tanker: { dry: 55, tank: 280, cargo: 20, isp: 900, accel: 0.03, crew: 5, role: "Mid-tier fuel mover" },
+  clipper: { dry: 22, tank: 140, cargo: 15, isp: 1000, accel: 0.1, crew: 3, role: "Fast courier for urgent cargo" },
+  scout: { dry: 18, tank: 180, cargo: 6, isp: 1400, accel: 0.09, crew: 2, role: "Long-range pathfinder" },
+  bulk_freighter: { dry: 110, tank: 380, cargo: 200, isp: 950, accel: 0.025, crew: 10, role: "Inner-system bulk hauler" },
+  supertanker: { dry: 120, tank: 650, cargo: 30, isp: 950, accel: 0.02, crew: 8, role: "Depot-to-depot fuel line" },
+  ion_freighter: { dry: 65, tank: 180, cargo: 90, isp: 2000, accel: 0.012, crew: 6, role: "Belt and outer-system hauler" },
+  superfreighter: { dry: 220, tank: 700, cargo: 450, isp: 1100, accel: 0.022, crew: 16, role: "Industrial bulk flagship" },
+  deep_liner: { dry: 140, tank: 450, cargo: 160, isp: 2800, accel: 0.045, crew: 12, role: "Outer-system flagship" },
 };
 
 /** Valid ship classes, in roster order. */
@@ -498,6 +571,7 @@ export function worldRules(): Record<string, unknown> {
     shipClasses[id] = {
       dryMassTons: spec.dry,
       ispS: spec.isp,
+      accel: spec.accel,
       tankCapacity: spec.tank,
       fuelCapacity: spec.tank,
       cargoCapacity: spec.cargo,
@@ -587,7 +661,7 @@ export function worldRules(): Record<string, unknown> {
     upkeep: {
       machineryPartsTonnesPerFacilityPerDay: PARTS_PER_FACILITY_DAY,
       machineryPartsTonnesPerShipPerDay: PARTS_PER_SHIP_DAY,
-      note: "Routine draw from containers at the body's storage. Ships in transit draw from the hold and do not change facility condition. Unmet facility machinery_parts lowers maintenance fulfillment. See condition. Repair parts are a further draw, only while a facility is below condition 1 and both routine life_support and machinery_parts draws are met.",
+      note: "Routine draw from containers at the body's storage. Ships in transit draw life_support, electronics, and machinery_parts from the hold and do not change facility condition. Unmet facility machinery_parts lowers maintenance fulfillment. See condition. Ship wear and port repair are shipCondition. Repair parts are a further draw, only while a facility or an orbiting ship is below condition 1 and both routine life_support and machinery_parts draws are met.",
     },
     condition: {
       floor: CONDITION_FLOOR,
@@ -600,6 +674,27 @@ export function worldRules(): Record<string, unknown> {
         { owner: "Mars Authority", bodyId: "mars", condition: LEGACY_FACILITY_CONDITION["Mars Authority"] },
       ],
       note: "Facility output scales with condition and with population.efficiency. Maintenance fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. When it is below 1, every active facility there loses condition by dropPerDayAtZeroMaintenance * days * (1 - maintenance fulfillment), and not below floor. Recovery runs only when both fulfillments are met. Each active facility below 1 then draws up to repairPartsTonnesPerFacilityPerDay extra machinery_parts, and condition rises by recoveryPerDay * days * (repair drawn / repair needed), up to 1. If that extra draw is 0, condition holds. A facility already at 1 does not draw repair parts. Electronics and biotech shortages do not move condition. A newly built facility starts at 1. legacySeed is the condition of plants placed at the start of a world.",
+    },
+    shipCondition: {
+      floor: SHIP_CONDITION_FLOOR,
+      dropPerDayAtZeroUpkeep: SHIP_CONDITION_DROP_PER_DAY,
+      transitWearPerDay: SHIP_TRANSIT_WEAR_PER_DAY,
+      recoveryPerDay: SHIP_RECOVER_PER_DAY,
+      shipyardRecoveryPerDay: SHIP_RECOVER_PER_DAY * SHIPYARD_REPAIR_FACTOR,
+      repairPartsTonnesPerDay: SHIP_REPAIR_PARTS_PER_DAY,
+      shipyardRepairPartsTonnesPerDay: SHIP_REPAIR_PARTS_PER_DAY * SHIPYARD_REPAIR_FACTOR,
+      repairPartsTonnesPerCondition: SHIP_REPAIR_PARTS_PER_DAY / SHIP_RECOVER_PER_DAY,
+      ispFactor: "0.6 + 0.4 * condition",
+      accelFactor: "0.5 + 0.5 * condition",
+      effectiveIsp: "shipClass.isp * (0.6 + 0.4 * condition)",
+      effectiveAccel: "shipClass.accel * (0.5 + 0.5 * condition)",
+      transitTime: "lambertTimeOfFlight / accelFactor",
+      legacySeed: [
+        { owner: "Terra Directorate", condition: LEGACY_SHIP_CONDITION["Terra Directorate"] },
+        { owner: "Luna Compact", condition: LEGACY_SHIP_CONDITION["Luna Compact"] },
+        { owner: "Mars Authority", condition: LEGACY_SHIP_CONDITION["Mars Authority"] },
+      ],
+      note: "Ship condition stays in [floor, 1]. A ship built later starts at 1. legacySeed is the condition of hulls placed at the start of a world. While orbiting, upkeep fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. When it is below 1, the ship loses condition by dropPerDayAtZeroUpkeep * days * (1 - upkeep fulfillment), and not below floor. While in transit, the ship also loses transitWearPerDay * days even when the hold covers life_support and machinery_parts, plus the same upkeep drop when either of those hold draws is short. Electronics shortages do not move ship condition, and ships in transit do not draw biotech. Recovery runs only while orbiting, condition is below 1, and both routine draws are met. The ship then draws up to repairPartsTonnesPerDay extra machinery_parts from local storage (shipyardRepairPartsTonnesPerDay when any active shipyard stands on that body, any owner). Condition rises by recoveryPerDay * days * (repair drawn / repair needed), or shipyardRecoveryPerDay when that yard is present, up to 1. If that extra draw is 0, condition holds. A ship already at 1 does not draw repair parts. Low condition never blocks departure. effectiveIsp and effectiveAccel scale the nameplate ratings. Quote and launch both burn with effectiveIsp and stretch the Lambert coast by 1 / accelFactor, so a worn hull burns more propellant and takes longer than a fresh hull of the same class on the same leg. At condition 1 both factors are 1.",
     },
     depositsNote:
       "Deposits do not deplete. Mine output in tonnes per day is capacity * richness * condition * population.efficiency. Richness 0, or a missing deposit, means that mine cannot be built on that body. GET /api/world/bodies lists richness and depositsDeplete: false.",
@@ -617,6 +712,7 @@ export function worldRules(): Record<string, unknown> {
               tankCapacity: spec.tank,
               cargoCapacity: spec.cargo,
               ispS: spec.isp,
+              accel: spec.accel,
               crew: spec.crew,
             }
           : {}),

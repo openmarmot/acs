@@ -44,6 +44,7 @@ export interface FleetShip {
   cargo: Record<string, number>;
   dryMass: number | null;
   ispS: number | null;
+  condition: number | null;
   role: string | null;
   crew: number | null;
   askPrice: number | null;
@@ -52,7 +53,7 @@ export interface FleetShip {
 
 export type FleetStatusFilter = "all" | "orbiting" | "in_transit";
 
-export type FleetSort = "name" | "class" | "owner" | "status" | "propellant" | "cargo" | "crew" | "ask";
+export type FleetSort = "name" | "class" | "owner" | "status" | "condition" | "propellant" | "cargo" | "crew" | "ask";
 
 export type SortDir = "asc" | "desc";
 
@@ -122,6 +123,7 @@ const DEFAULT_DIR: Record<FleetSort, SortDir> = {
   class: "asc",
   owner: "asc",
   status: "asc",
+  condition: "desc",
   propellant: "desc",
   cargo: "desc",
   crew: "desc",
@@ -226,6 +228,7 @@ function parseShip(value: unknown): FleetShip | null {
     cargo: parseCargo(value.cargo),
     dryMass: num(value.dryMassTons),
     ispS: num(value.ispS),
+    condition: num(value.condition),
     role: text(value.role),
     crew: crewOf(value.crew),
     askPrice: askOf(value),
@@ -412,6 +415,11 @@ export function sortFleet(ships: readonly FleetShip[], sort: FleetSort, directio
       const [ar, aw] = statusKey(a, simTime);
       const [br, bw] = statusKey(b, simTime);
       primary = cmp(ar - br, direction) || cmp(aw - bw, direction);
+    } else if (sort === "condition") {
+      if (a.condition == null && b.condition == null) primary = 0;
+      else if (a.condition == null) primary = 1;
+      else if (b.condition == null) primary = -1;
+      else primary = cmp(a.condition - b.condition, direction);
     } else if (sort === "propellant") {
       primary = cmp(fillRatio(a.tankTons, a.tankCapacity) - fillRatio(b.tankTons, b.tankCapacity), direction) || cmp(a.tankTons - b.tankTons, direction);
     } else if (sort === "cargo") {

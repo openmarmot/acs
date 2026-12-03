@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS ships (
   crew INTEGER NOT NULL,
   ask_price REAL,
   flight_json TEXT,
+  condition REAL NOT NULL DEFAULT 1,
   created_sim_time REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS orders (
@@ -299,6 +300,9 @@ export function openDatabase(dbPath: string): DatabaseSync {
   db.exec("CREATE INDEX IF NOT EXISTS idx_constructions_yard ON constructions(yard_id, status)");
   if (!hasColumn(db, "corporations", "unpaid_fees")) {
     db.exec("ALTER TABLE corporations ADD COLUMN unpaid_fees REAL NOT NULL DEFAULT 0");
+  }
+  if (!hasColumn(db, "ships", "condition")) {
+    db.exec("ALTER TABLE ships ADD COLUMN condition REAL NOT NULL DEFAULT 1");
   }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_corporations_token ON corporations(token)");
   // Events written before participants existed still name one corporation in corp_id.

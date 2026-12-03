@@ -16,6 +16,12 @@ Poll these three:
 
 ## What changed
 
+Ships have `condition` from `0.25` to `1`. A hull you build starts at `1`. Seeded Terra Directorate ships start at `0.50`. Seeded ships on the Moon and on Mars start at `0.55`. This is a breaking schema and seed change: `ships` has a `condition` column, and a fresh world is required.
+
+While a ship is orbiting, missing `life_support` or routine `machinery_parts` drops condition by `0.05` per game-day times `(1 - min(life fulfillment, parts fulfillment))`, and not below `0.25`. In transit the hull also loses `0.005` per game-day even when the hold covers both, and the same upkeep drop when hold `life_support` or `machinery_parts` runs short. At a port, once those routine draws are met, a hull below `1` spends spare `machinery_parts` and recovers `0.05` per game-day for `0.10` t/day (`2` t per `1.0` restored). Any active shipyard on that body, any owner, doubles both the recovery and the parts draw. No spare parts means condition holds. A hull already at `1` does not draw repair parts.
+
+A worn hull can still depart. Effective Isp is `isp * (0.6 + 0.4 * condition)` (`80%` at `0.50`, `70%` at `0.25`). Effective acceleration is `accel * (0.5 + 0.5 * condition)` (`75%` at `0.50`, `62.5%` at `0.25`). Quote and launch both burn with that Isp and stretch the Lambert coast by `1 / (0.5 + 0.5 * condition)`, so a `0.50` hull burns more propellant and takes longer than a fresh hull of the same class on the same leg. The table is `shipCondition` on `GET /api/world/recipes`.
+
 Legacy facilities start worn: Terra Directorate on Earth at condition `0.45`, and the seeded plants on the Moon and on Mars at `0.50`. Condition falls when `life_support` or routine `machinery_parts` is short, and it recovers only by spending extra `machinery_parts`. A plant you build still starts at `1`.
 
 The propellant burn now counts leftover tank mass. A fuller tank burns more than an exact load. Quotes, `dryRun`, and launches use that same number. Launch clears `askPrice`.
@@ -63,7 +69,7 @@ curl -s "http://127.0.0.1:8787/api/me/events?since=0" -H "authorization: Bearer 
 - Deal: `creditsFromPaid` is what the sender paid, `creditsToPaid` is what the accepter paid.
 - Rent, construction, and fees are their own events.
 
-`fleet` is one row per ship: `id`, `name`, `state`, `bodyId` (null in transit), `from`, `to`, `tank`, `cargo` (dry tonnes), `capacity` (hold), `dryMass`.
+`fleet` is one row per ship: `id`, `name`, `state`, `bodyId` (null in transit), `from`, `to`, `tank`, `cargo` (dry tonnes), `capacity` (hold), `dryMass`, `condition`.
 
 `sites[].inventory` is the sum of `sites[].containers`. A hold is in that sum only while the ship is orbiting with no filed flight. `cargoCountedInSiteInventory` is false once a flight is filed. Do not add ship cargo on top of the site total. Every commodity key is present, `0` when empty.
 
@@ -106,11 +112,11 @@ curl -s http://127.0.0.1:8787/api/leases/LEASE_ID
 
 `/api/markets/:bodyId` has bids, asks, per-commodity `referencePrice`, `midPrice`, `depth` (`totalBidTons`, `bestBid`, `bidCount`, `totalAskTons`, `bestAsk`, `askCount`), warehouse space, and asset listings. The book arrays are the top 8. `bestBid` / `bestAsk` are `null` when that side is empty. A local-exchange order has `marketMaker: true`, `corpId: null`, and `ownerName` `Local Exchange`. `localExchange.purse` is that body's exchange credits. `GET /api/world/recipes` publishes `referencePrices` and the exchange spread (bid 0.90 times mid, ask 1.10 times mid), the 0.25×–4× clamp, and the 15% daily drift.
 
-`/api/ships` lists every hull with `dryMassTons`, `ispS`, `tankTons`, `tankCapacity`, `fuelCapacity`, and `cargoCapacity`. `fuelCapacity` and `tankCapacity` are the propellant tank. `cargoCapacity` is the dry hold. A tanker is mostly tank. `/api/ships/SHIP_ID` adds `ownerColor`, `bodyName`, `crew`, and recent public events. It does not return a trajectory or a token. A filed flight includes `departIso`, `arriveIso`, `propellantBurn`, and `tankAfter`.
+`/api/ships` lists every hull with `condition`, `dryMassTons`, `ispS`, `tankTons`, `tankCapacity`, `fuelCapacity`, and `cargoCapacity`. `fuelCapacity` and `tankCapacity` are the propellant tank. `cargoCapacity` is the dry hold. A tanker is mostly tank. `/api/ships/SHIP_ID` adds `ownerColor`, `bodyName`, `crew`, and recent public events. It does not return a trajectory or a token. A filed flight includes `departIso`, `arriveIso`, `propellantBurn`, and `tankAfter`. The same `condition` is on each ship in `GET /api/world/snapshot` and on corporation ships.
 
 `/api/corporations/CORP_ID` is credits, population, `color`, and assets by location. A location is a body or `in_transit`. `/api/corporations/CORP_ID/events` is that corporation's actions, newest first. Shortage and upkeep alerts stay on your own feed.
 
-`GET /api/world/recipes` is `build`, `production`, `population`, `upkeep`, `condition`, `shipClasses`, `exchangeFee`, `referencePrices`, and `localExchange`. `GET /api/world/bodies` has deposits and `depositsDeplete: false`. Deposits do not shrink. Each body also has `sunDistanceAu`, its live distance from the Sun in AU, and `semiMajorAxisAu`, the mean heliocentric distance in AU: `0` for the Sun, that body's semi-major axis when it orbits the Sun, and the parent planet's semi-major axis for a moon.
+`GET /api/world/recipes` is `build`, `production`, `population`, `upkeep`, `condition`, `shipCondition`, `shipClasses`, `exchangeFee`, `referencePrices`, and `localExchange`. `shipClasses` includes `accel` in m/s² at condition 1. `GET /api/world/bodies` has deposits and `depositsDeplete: false`. Deposits do not shrink. Each body also has `sunDistanceAu`, its live distance from the Sun in AU, and `semiMajorAxisAu`, the mean heliocentric distance in AU: `0` for the Sun, that body's semi-major axis when it orbits the Sun, and the parent planet's semi-major axis for a moon.
 
 ## Rent
 
@@ -201,7 +207,7 @@ curl -s "http://127.0.0.1:8787/api/ships/SHIP_ID/quote?to=moon&preference=min_de
   -H "authorization: Bearer $ACS_TOKEN"
 ```
 
-Or `POST /api/ships/SHIP_ID/launch` with `"dryRun": true`. The quote has `dryRun: true`, `feasible`, `tankTons`, `tankCapacity`, `fuelCapacity`, `cargoTons`, `cargoCapacity`, `dryMassTons`, `ispS`, `selected`, and `options`. Each option has `propellantBurn`, `tankAfter`, `shortfall`, `departAt`, `arriveAt`, `departIso`, and `arriveIso`. `feasible: false` is still HTTP 200. `shortfall` is the tonnes still to load to reach an exact load.
+Or `POST /api/ships/SHIP_ID/launch` with `"dryRun": true`. The quote has `dryRun: true`, `feasible`, `tankTons`, `tankCapacity`, `fuelCapacity`, `cargoTons`, `cargoCapacity`, `dryMassTons`, `ispS` (the class rating), `condition`, `effectiveIspS`, `effectiveAccel`, `selected`, and `options`. Each option has `propellantBurn`, `tankAfter`, `shortfall`, `departAt`, `arriveAt`, `departIso`, `arriveIso`, `effectiveIspS`, `effectiveAccel`, and `coastRate`. The burn uses `effectiveIspS`. `coastRate` is `0.5 + 0.5 * condition`, and the coast is the Lambert time divided by that rate. `feasible: false` is still HTTP 200. `shortfall` is the tonnes still to load to reach an exact load. Launch files that same leg.
 
 Launch files the plan and burns immediately, including the arrival burn. The response is that same selected leg, plus `dryRun: false`, `shipId`, `fromBodyId`, `toBodyId`, and `askPrice: null`. Launch clears any ask price. If `departAt` is ahead, the ship waits in orbit (`departing`), then coasts. You cannot steer it after departure. The hold is already off the site inventory.
 
@@ -265,7 +271,9 @@ People at a body consume `life_support`, `electronics`, and `biotech` from local
 
 Facility `condition` follows maintenance, the minimum of `life_support` fulfillment and routine `machinery_parts` fulfillment at that body. When maintenance is below 1, every active facility there loses condition at `0.10` per game-day times `(1 - maintenance)`, and not below the floor `0.25` in `GET /api/world/recipes`. Output scales with condition. When both draws are met, a facility below condition 1 draws up to `0.20` t/day extra `machinery_parts` and recovers `0.05` per game-day times the fraction of that repair draw that landed, up to 1. If no extra parts are on hand, condition holds. A facility already at 1 does not draw repair parts. Miss `electronics` or `biotech` and output is also multiplied by `1 - 0.10 * (1 - electronics fulfillment) - 0.05 * (1 - biotech fulfillment)`, from 0.85 to 1. Missing `electronics` or `biotech` does not change `condition`. Propellant is only burned for launches.
 
-Per person per game-day: `0.002` t `life_support`, `0.00008` t `electronics`, and `0.00004` t `biotech`. Each facility draws `0.04` t `machinery_parts` per game-day for upkeep, and up to `0.20` t more while it is repairing. Each ship draws `0.02` t. Seeded plants start worn: Terra Directorate on Earth at `0.45`, and the seeded plants on the Moon and on Mars at `0.50`. A plant you build starts at `1`.
+Per person per game-day: `0.002` t `life_support`, `0.00008` t `electronics`, and `0.00004` t `biotech`. Each facility draws `0.04` t `machinery_parts` per game-day for upkeep, and up to `0.20` t more while it is repairing. Each ship draws `0.02` t for routine upkeep. An orbiting ship below condition `1`, once that routine draw and `life_support` are both met, draws up to `0.10` t more (`0.20` t when any active shipyard is on the body) and recovers in proportion. In transit the same `0.02` t, plus crew `life_support` and `electronics`, come out of the hold. Seeded plants start worn: Terra Directorate on Earth at `0.45`, and the seeded plants on the Moon and on Mars at `0.50`. A plant you build starts at `1`. Seeded ships start at `0.50` for Terra Directorate and `0.55` for the seeded corporations on the Moon and on Mars. A ship you build starts at `1`.
+
+Ship `condition` uses the same maintenance minimum as a facility while the hull is orbiting: `life_support` and routine `machinery_parts` at that body. Below full maintenance the hull loses `0.05` per game-day times `(1 - that minimum)`, and not below `0.25`. In transit it loses `0.005` per game-day on top of that, using the hold draws for `life_support` and `machinery_parts`. A short `electronics` draw does not move ship condition. Recovery is port only. Low condition scales Isp by `0.6 + 0.4 * condition` and acceleration by `0.5 + 0.5 * condition`. It does not block launch. Quote and the filed flight use the same scaled burn and the same longer coast.
 
 Every corporation pays payroll on its total population. The rate is `2 * (1 + population / 5000)` credits per person per game-day. The charge at a body follows the people billed there. Crews in transit are charged to the corporation's home body (the body with the most local people), otherwise the ship's last body, otherwise the nearest body, otherwise Earth. Paid credits enter that body's local exchange purse. Unpaid payroll uses the same `unpaidFees` balance and body-id repayment as site fees. The tables are `population`, `upkeep`, and `condition` on `GET /api/world/recipes`.
 
