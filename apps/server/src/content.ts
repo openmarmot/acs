@@ -334,6 +334,7 @@ export const DEPOSITS: Record<string, Partial<Record<Commodity, number>>> = {
   triton: { water_ice: 0.75, rare_minerals: 0.35, helium_3: 0.85 },
   pluto: { water_ice: 0.85, rare_minerals: 0.2, helium_3: 0.55 },
   eris: { helium_3: 0.9, rare_minerals: 0.65, water_ice: 0.85 },
+  earth_l5: {},
 };
 
 export interface TransformRecipe {
@@ -458,6 +459,7 @@ export const SITE_CAPS: Record<string, BodySiteCaps> = {
   earth: { sites: 16, water: 2, metal: 4, rare: null, organics: 3, helium: null },
   mars: { sites: 12, water: 3, metal: 3, rare: null, organics: 1, helium: null },
   moon: { sites: 10, water: 2, metal: 2, rare: 2, organics: null, helium: 1 },
+  earth_l5: { sites: 6, water: null, metal: null, rare: null, organics: null, helium: null },
   mercury: { sites: 8, water: null, metal: 3, rare: 2, organics: null, helium: null },
   venus: { sites: 6, water: null, metal: 2, rare: null, organics: 3, helium: null },
   ganymede: { sites: 8, water: 3, metal: 2, rare: null, organics: null, helium: null },
@@ -735,7 +737,7 @@ export function worldRules(): Record<string, unknown> {
         { name: "Kourou Yard", bodyId: "earth", owner: "Terra Directorate", prices: { ...SEEDED_YARD_PRICES } },
         { name: "Mariner Yard", bodyId: "mars", owner: "Mars Authority", prices: { ...SEEDED_YARD_PRICES } },
       ],
-      note: "Every ship build pays that class's fixedBuildCredits into the local market purse of the body where the yard stands, including a build at a yard you own. Building your own ship is never free. Each yard stores a posted customer price per class. null means that class is closed to other corporations. The owner sets or clears prices with PATCH /api/facilities/:id/shipyard-prices. A customer can order a class only where the price is a number. The customer pays that posted price. fixedBuildCredits still enters the purse. The amount above the fixed cost is paid to the yard owner and clears that owner's unpaid site fees first. A posted price below the fixed cost is a loss leader: the owner covers the difference from unreserved credits, or the order is refused. POST /api/construction accepts yardId for a ship recipe and rejects it on any other recipe. Omit yardId only when one eligible yard is clear, or when you own exactly one free yard at that body. A yard has one ship in status building at a time. Scrapping, listing, or buying that yard is refused while the job is building. Cancelling a ship build returns the materials when storage can hold them and does not refund credits. The Moon has no seeded shipyard.",
+      note: "Every ship build pays that class's fixedBuildCredits into the local market purse of the body where the yard stands, including a build at a yard you own. Building your own ship is never free. Each yard stores a posted customer price per class. null means that class is closed to other corporations. The owner sets or clears prices with PATCH /api/facilities/:id/shipyard-prices. A customer can order a class only where the price is a number. The customer pays that posted price. fixedBuildCredits still enters the purse. The amount above the fixed cost is paid to the yard owner and clears that owner's unpaid site fees first. A posted price below the fixed cost is a loss leader: the owner covers the difference from unreserved credits, or the order is refused. POST /api/construction accepts yardId for a ship recipe and rejects it on any other recipe. Omit yardId only when one eligible yard is clear, or when you own exactly one free yard at that body. A yard has one ship in status building at a time. Scrapping, listing, or buying that yard is refused while the job is building. Cancelling a ship build returns the materials when storage can hold them and does not refund credits. The Moon has no seeded shipyard. Earth-Moon L5 starts with Lagrange Slipway 1, a Terra Directorate shipyard at condition 0.25 listed for sale, and that yard posts no customer prices until an owner sets them.",
     },
     facilitySites: {
       baseCreditsPerDay: SITE_FEE_BASE,

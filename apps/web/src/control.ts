@@ -8,7 +8,8 @@ import { DAY_S, getBody, simTimeToIso } from "@acs/astro";
 
 function bodyName(id: string): string {
   try {
-    return getBody(id).name;
+    const body = getBody(id);
+    return body.kind === "station" ? `${body.name} · Station` : body.name;
   } catch {
     return id;
   }

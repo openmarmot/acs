@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatCredits } from "./control";
 import { GrokipediaLink, shouldFocusCard } from "./grokipediaLink";
+import { KindBadge } from "./kindBadge";
 import { FullPanel } from "./FullPanel";
 import { attachGlobe, retainGlobeStage } from "./globePreview";
 import {
@@ -80,7 +81,10 @@ function BodyCardButton(props: { card: BodyCard; onFocus: (id: string) => void }
     >
       <BodyGlobe id={card.id} color={card.color} />
       <span className="body-copy">
-        <span className="body-name">{card.name}</span>
+        <span className="body-name">
+          {card.name}
+          <KindBadge kind={card.kind} />
+        </span>
         <span className="muted">{placeLine(card.kind, card.parentId)}</span>
         <span className="body-blurb" data-stat="description">
           {card.description}

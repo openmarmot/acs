@@ -418,9 +418,11 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       if (!span) {
         span = document.createElement("span");
         span.dataset.id = node.id;
-        span.textContent = getBody(node.id).name;
         labelRoot.appendChild(span);
       }
+      const labeled = getBody(node.id);
+      span.dataset.kind = labeled.kind;
+      span.textContent = labeled.name;
       span.style.left = `${(projected.x * 0.5 + 0.5) * width}px`;
       span.style.top = `${(-projected.y * 0.5 + 0.5) * height}px`;
     }

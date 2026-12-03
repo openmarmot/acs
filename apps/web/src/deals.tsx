@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { BODIES } from "@acs/astro";
-import { bodyLabel, formatWhen } from "./format";
+import { bodyChoiceLabel, bodyLabel, formatWhen } from "./format";
 import {
   DEFAULT_OFFER_DAYS,
   MAX_OFFER_DAYS,
@@ -40,7 +40,7 @@ interface CorpOption {
 
 function dealBodies(): Array<{ id: string; label: string }> {
   return BODIES.filter((body) => body.kind !== "star")
-    .map((body) => ({ id: body.id, label: body.name }))
+    .map((body) => ({ id: body.id, label: bodyChoiceLabel(body) }))
     .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
 }
 

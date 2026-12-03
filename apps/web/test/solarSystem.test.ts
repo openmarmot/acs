@@ -56,8 +56,8 @@ test("every catalog body is in exactly one scan group", () => {
       seen.set(id, group.id);
     }
   }
-  assert.equal(seen.size, 33);
-  assert.equal(BODIES.length, 33);
+  assert.equal(seen.size, 34);
+  assert.equal(BODIES.length, 34);
   for (const body of BODIES) {
     assert.equal(bodyGroup(body.id), seen.get(body.id));
     assert.equal(seen.has(body.id), true);
@@ -71,11 +71,11 @@ test("every catalog body is in exactly one scan group", () => {
 
 test("catalog order keeps each planet with its moons", () => {
   const cards = assembleBodyCards({ bodies: null, markets: null, snapshot: null });
-  assert.equal(cards.length, 33);
+  assert.equal(cards.length, 34);
   const inner = groupSelected(selectBodyCards(cards, filter({ group: "inner" })));
   assert.deepEqual(
     inner[0]?.cards.map((card) => card.id),
-    ["sun", "mercury", "venus", "earth", "moon", "mars", "phobos", "deimos"],
+    ["sun", "mercury", "venus", "earth", "moon", "earth_l5", "mars", "phobos", "deimos"],
   );
   const outer = groupSelected(selectBodyCards(cards, filter({ group: "outer" })))[0]?.cards.map((card) => card.id);
   assert.deepEqual(outer?.slice(0, 5), ["jupiter", "io", "europa", "ganymede", "callisto"]);
@@ -112,6 +112,7 @@ test("search, kind, group, and exchange filters narrow the grid", () => {
   assert.ok(ids(selectBodyCards(cards, filter({ search: "ice" }))).includes("europa"));
   assert.equal(ids(selectBodyCards(cards, filter({ search: "ice" }))).includes("vesta"), false);
   assert.deepEqual(ids(selectBodyCards(cards, filter({ kind: "asteroid" }))), ["bennu", "eros", "vesta", "pallas", "psyche", "hektor", "chariklo"]);
+  assert.deepEqual(ids(selectBodyCards(cards, filter({ kind: "station" }))), ["earth_l5"]);
   assert.deepEqual(ids(selectBodyCards(cards, filter({ group: "belt" }))), ["ceres", "vesta", "pallas", "psyche"]);
   const exchanges = ids(selectBodyCards(cards, filter({ exchangeOnly: true })));
   assert.equal(exchanges.includes("earth"), true);
@@ -123,7 +124,7 @@ test("search, kind, group, and exchange filters narrow the grid", () => {
 
 test("exchange filter stays open until the market list has loaded", () => {
   const cards = assembleBodyCards({ bodies: null, markets: null, snapshot: null });
-  assert.equal(selectBodyCards(cards, filter({ exchangeOnly: true })).length, 33);
+  assert.equal(selectBodyCards(cards, filter({ exchangeOnly: true })).length, 34);
 });
 
 test("stats count deposits, sites, facilities, orbiting ships, and purses", () => {
@@ -160,7 +161,7 @@ test("stats count deposits, sites, facilities, orbiting ships, and purses", () =
     ],
   };
   const cards = assembleBodyCards({ bodies, markets, snapshot });
-  assert.equal(cards.length, 33);
+  assert.equal(cards.length, 34);
   assert.equal(cards.some((card) => card.id === "nibiru"), false);
   const earth = cards.find((card) => card.id === "earth");
   const mars = cards.find((card) => card.id === "mars");
@@ -192,6 +193,7 @@ test("stats count deposits, sites, facilities, orbiting ships, and purses", () =
   assert.equal(exchangeLine(earth, (value) => value.toFixed(0)), "Exchange open · purse 8400");
   assert.equal(exchangeLine(sun, String), "No local exchange");
   assert.equal(placeLine("moon", "jupiter"), "Moon of Jupiter");
+  assert.equal(placeLine("station", "earth"), "Station of Earth");
   assert.equal(placeLine("planet", "sun"), "Planet");
 
   const byRadius = selectBodyCards(cards, filter({ sort: "radius", group: "inner" })).map((card) => card.id);

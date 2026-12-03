@@ -30,7 +30,8 @@ import { closedPanels, openCorpDossier, openPanel, showCorpList, toggleTopPanel,
 import { PromptModal } from "./PromptModal";
 import { connectPrompt, createCorpPrompt } from "./prompts";
 import { mountScene, type Focus, type ShipView } from "./scene";
-import { formatSunDistance } from "./solarSystem";
+import { KindBadge } from "./kindBadge";
+import { formatSunDistance, framesLocally, placeLine } from "./solarSystem";
 import { ShipCard } from "./shipCard";
 import { displayColor } from "./shipShape";
 import { ShipsPanel } from "./ships";
@@ -258,7 +259,7 @@ export function App() {
           return;
         }
         const body = getBody(id);
-        const next: Focus = body.kind === "moon" ? { level: "moon", id } : { level: "planet", id };
+        const next: Focus = framesLocally(body.kind) ? { level: "moon", id } : { level: "planet", id };
         live.current.focus = next;
         setFocus(next);
         setSelected(id);
@@ -531,7 +532,7 @@ export function App() {
     } catch {
       return;
     }
-    const nextFocus: Focus = body.kind === "moon" ? { level: "moon", id: nextAsset.bodyId } : body.kind === "star" ? { level: "system" } : { level: "planet", id: nextAsset.bodyId };
+    const nextFocus: Focus = framesLocally(body.kind) ? { level: "moon", id: nextAsset.bodyId } : body.kind === "star" ? { level: "system" } : { level: "planet", id: nextAsset.bodyId };
     live.current.focus = nextFocus;
     live.current.callout = { bodyId: nextAsset.bodyId, name: nextAsset.name };
     live.current.frameRequest += 1;
@@ -555,7 +556,7 @@ export function App() {
     } catch {
       return;
     }
-    const nextFocus: Focus = body.kind === "moon" ? { level: "moon", id } : body.kind === "star" ? { level: "system" } : { level: "planet", id };
+    const nextFocus: Focus = framesLocally(body.kind) ? { level: "moon", id } : body.kind === "star" ? { level: "system" } : { level: "planet", id };
     live.current.focus = nextFocus;
     setFocus(nextFocus);
     setSelected(id);
@@ -682,10 +683,12 @@ export function App() {
         </nav>
         <EventTicker events={snapshot?.events ?? []} />
         <aside className="dock right">
-          <h2>{getBody(selected).name}</h2>
+          <h2>
+            {getBody(selected).name}
+            <KindBadge kind={getBody(selected).kind} />
+          </h2>
           <p className="muted">
-            {getBody(selected).kind}
-            {getBody(selected).parentId ? ` of ${getBody(getBody(selected).parentId!).name}` : ""}. Click a body to focus its orbit.
+            {placeLine(getBody(selected).kind, getBody(selected).parentId)}. Click a body to focus its orbit.
           </p>
           <p className="body-blurb" data-stat="description">
             {getBody(selected).description}

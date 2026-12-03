@@ -80,7 +80,8 @@ describe("market aggregate, trades, and daily history", () => {
     expect(body.simTime).toBe(ctx.sim.simTime);
     expect(body.fee).toBe(FEE);
     const ids = exchangeBodyIds();
-    expect(ids).toHaveLength(28);
+    expect(ids).toHaveLength(29);
+    expect(ids).toContain("earth_l5");
     expect(body.markets.map((market: { bodyId: string }) => market.bodyId)).toEqual(ids);
     const earth = body.markets.find((market: { bodyId: string }) => market.bodyId === "earth");
     expect(earth.name).toBe("Earth");
@@ -380,7 +381,7 @@ describe("market aggregate, trades, and daily history", () => {
 
     const markets = await ctx.app.inject({ method: "GET", url: "/api/markets" });
     expect(markets.statusCode, markets.body).toBe(200);
-    expect(markets.json().markets).toHaveLength(28);
+    expect(markets.json().markets).toHaveLength(29);
     const frontier = (markets.json().markets as Array<{ bodyId: string; localExchange: { active: boolean; purse: number } }>).filter(
       (market) => market.bodyId === "bennu" || market.bodyId === "eros" || market.bodyId === "hektor" || market.bodyId === "chariklo" || market.bodyId === "eris",
     );

@@ -3,7 +3,7 @@ import { BODIES, simTimeToIso } from "@acs/astro";
 import type { AssetRef } from "./asset";
 import { ConditionMark } from "./condition";
 import { classLabel } from "./fleet";
-import { bodyLabel, formatGoods, formatTons, formatWhen } from "./format";
+import { bodyChoiceLabel, bodyLabel, formatGoods, formatTons, formatWhen } from "./format";
 import {
   CANCEL_CONSTRUCT_NOTE,
   END_LEASE_NOTE,
@@ -153,7 +153,7 @@ function TicketError(props: { error: string | null }) {
 function buildBodies(fixedBodyId?: string): Array<{ id: string; label: string }> {
   if (fixedBodyId) return [{ id: fixedBodyId, label: bodyLabel(fixedBodyId) }];
   return BODIES.filter((body) => body.kind !== "star")
-    .map((body) => ({ id: body.id, label: body.name }))
+    .map((body) => ({ id: body.id, label: bodyChoiceLabel(body) }))
     .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
 }
 

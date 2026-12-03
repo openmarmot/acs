@@ -5,7 +5,7 @@ export const BODY_GROUPS = [
   {
     id: "inner",
     label: "Inner System",
-    ids: ["sun", "mercury", "venus", "earth", "moon", "mars", "phobos", "deimos"],
+    ids: ["sun", "mercury", "venus", "earth", "moon", "earth_l5", "mars", "phobos", "deimos"],
   },
   {
     id: "nea",
@@ -57,7 +57,12 @@ export const BODY_GROUPS = [
 
 export type BodyGroupId = (typeof BODY_GROUPS)[number]["id"];
 
-export const BODY_KINDS = ["star", "planet", "moon", "dwarf", "asteroid"] as const;
+export const BODY_KINDS = ["star", "planet", "moon", "station", "dwarf", "asteroid"] as const;
+
+/** Moons and stations frame in the parent's local view, magnified on that body. */
+export function framesLocally(kind: string): boolean {
+  return kind === "moon" || kind === "station";
+}
 
 export const BODY_SORTS = [
   { id: "catalog", label: "Catalog" },
@@ -116,6 +121,7 @@ const SIDEREAL_S: Record<string, number> = {
   chariklo: 7.004 * 3600,
   /** Roe et al. 2008 / JPL Horizons. The light curve is incomplete. */
   eris: 25.9 * 3600,
+  earth_l5: 90 * 60,
 };
 
 export function bodyGroup(id: string): BodyGroupId {
@@ -144,6 +150,7 @@ export function kindLabel(kind: string): string {
   if (kind === "star") return "Star";
   if (kind === "planet") return "Planet";
   if (kind === "moon") return "Moon";
+  if (kind === "station") return "Station";
   if (kind === "dwarf") return "Dwarf planet";
   if (kind === "asteroid") return "Asteroid";
   return kind;
@@ -157,7 +164,7 @@ export function parentName(parentId: string | null): string | null {
 export function placeLine(kind: string, parentId: string | null): string {
   const label = kindLabel(kind);
   const parent = parentName(parentId);
-  if (kind === "moon" && parent) return `${label} of ${parent}`;
+  if ((kind === "moon" || kind === "station") && parent) return `${label} of ${parent}`;
   return label;
 }
 

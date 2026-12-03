@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { BODIES } from "@acs/astro";
-import { bodyLabel, formatTons, formatWhen } from "./format";
+import { bodyChoiceLabel, bodyLabel, formatTons, formatWhen } from "./format";
 import {
   CANCEL_LAUNCH_NOTE,
   COMMODITIES,
@@ -42,7 +42,7 @@ type Panel = "load" | "unload" | "quote" | "list" | "unlist" | "cancel";
 
 function destinations(bodyId: string): Array<{ id: string; label: string }> {
   return BODIES.filter((body) => body.kind !== "star" && body.id !== bodyId)
-    .map((body) => ({ id: body.id, label: body.name }))
+    .map((body) => ({ id: body.id, label: bodyChoiceLabel(body) }))
     .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
 }
 

@@ -1,6 +1,7 @@
-import { BODIES, type BodyDef } from "@acs/astro";
+import { BODIES, getBody, type BodyDef } from "@acs/astro";
 import * as THREE from "three";
 import { CHARIKLO_OBLIQUITY_DEG, asteroidGeometry, charikloRings } from "./asteroidShape";
+import { createStation, poseStationYaw } from "./stationShape";
 
 export interface BodyNode {
   id: string;
@@ -60,6 +61,8 @@ const SPIN_S: Record<string, number> = {
   hektor: 6.924 * 3600,
   chariklo: 7.004 * 3600,
   eris: 25.9 * 3600,
+  /** A habitat wheel, not a sidereal day. Short enough that the observer shows it turning. */
+  earth_l5: 90 * 60,
 };
 
 /** Axial tilt relative to the ecliptic, degrees. Saturn's rings share this pivot. */
@@ -320,6 +323,7 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
     const tilt = OBLIQUITY_DEG[body.id];
     if (tilt) pivot.rotation.z = (tilt * Math.PI) / 180;
     if (body.id === "chariklo") pivot.rotation.x = (CHARIKLO_OBLIQUITY_DEG * Math.PI) / 180;
+    const station = body.kind === "station";
     const material =
       body.kind === "star"
         ? new THREE.MeshBasicMaterial({ color: body.color, toneMapped: false })
@@ -328,15 +332,19 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
             roughness: roughnessFor(body),
             metalness: metalnessFor(body.id),
           });
-    const shape = asteroidGeometry(body.id);
-    const mesh = new THREE.Mesh(shape ?? (body.kind === "star" ? sunGeo : sphereGeo), material);
+    const shape = station ? null : asteroidGeometry(body.id);
+    const mesh = new THREE.Mesh(
+      shape ?? (body.kind === "star" ? sunGeo : station ? new THREE.SphereGeometry(1, 10, 8) : sphereGeo),
+      station ? new THREE.MeshBasicMaterial({ visible: false }) : material,
+    );
+    if (station) mesh.add(createStation());
     mesh.userData.bodyId = body.id;
     if (body.id === "chariklo") mesh.add(charikloRings("observer"));
     pivot.add(mesh);
     const node: BodyNode = { id: body.id, pivot, mesh, pickRadius: 0.7, shown: 1, disposed: false };
     attachRaycast(node);
 
-    const file = MAP_FILE[body.id];
+    const file = station ? undefined : MAP_FILE[body.id];
     if (file) {
       loader.load(
         `/textures/${file}`,
@@ -354,7 +362,7 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
           applyMap(node, proceduralTexture(body.id), renderer);
         },
       );
-    } else {
+    } else if (!station) {
       applyMap(node, proceduralTexture(body.id), renderer);
     }
 
@@ -492,6 +500,11 @@ export function setRingRadii(node: BodyNode, inner: number, outer: number): void
 export function spinBody(node: BodyNode, t: number): void {
   const period = SPIN_S[node.id] ?? 1.4 * 86400;
   const turn = ((t / period) % 1 + 1) % 1;
+  const kind = getBody(node.id).kind;
+  if (kind === "station") {
+    poseStationYaw(node.mesh, turn * Math.PI * 2);
+    return;
+  }
   if (node.id === "bennu" || node.id === "eros" || node.id === "hektor" || node.id === "chariklo") {
     node.mesh.rotation.y = turn * Math.PI * 2;
     return;

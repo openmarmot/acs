@@ -70,10 +70,14 @@ export function transferFrame(fromId: string, toId: string): string {
 }
 
 function injectionFromInfinity(vInf: number, bodyId: string): number {
+  if (!Number.isFinite(vInf) || vInf < 0) return 0;
   const body = getBody(bodyId);
   const r = parkingRadiusKm(bodyId);
+  // No gravity well: the burn is the excess itself. mu <= 0 must not divide.
+  if (!(body.mu > 0) || !(r > 0)) return vInf;
   const vCirc = Math.sqrt(body.mu / r);
   const vPeri = Math.sqrt(vInf * vInf + (2 * body.mu) / r);
+  if (!Number.isFinite(vCirc) || !Number.isFinite(vPeri)) return vInf;
   return Math.max(0, vPeri - vCirc);
 }
 
@@ -149,7 +153,9 @@ function hohmannTof(fromId: string, toId: string, t: number): number {
   const r1 = Math.max(norm(stateInFrame(fromId, t, frameId).r), parkingRadiusKm(fromId));
   const r2 = Math.max(norm(stateInFrame(toId, t, frameId).r), parkingRadiusKm(toId));
   const a = (r1 + r2) / 2;
-  return Math.PI * Math.sqrt((a * a * a) / mu);
+  if (!(mu > 0) || !(a > 0)) return 86400;
+  const tof = Math.PI * Math.sqrt((a * a * a) / mu);
+  return Number.isFinite(tof) && tof > 0 ? tof : 86400;
 }
 
 function characteristicWindow(fromId: string, toId: string, tofH: number): number {
@@ -160,8 +166,8 @@ function characteristicWindow(fromId: string, toId: string, tofH: number): numbe
       const orbit = getBody(id).orbit;
       if (!orbit) return tofH;
       if (orbit.model === "fixed") {
-        const n = Math.sqrt(orbit.mu / orbit.aKm ** 3);
-        return (2 * Math.PI) / n;
+        const n = orbit.mu > 0 && orbit.aKm > 0 ? Math.sqrt(orbit.mu / orbit.aKm ** 3) : 0;
+        return n > 0 && Number.isFinite(n) ? (2 * Math.PI) / n : tofH;
       }
       const dL = orbit.rates[3] ?? 360;
       const degPerSec = dL / (36525 * 86400);

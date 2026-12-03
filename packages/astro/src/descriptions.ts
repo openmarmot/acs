@@ -20,6 +20,8 @@ export const BODY_DESCRIPTIONS = {
   neptune:
     "The farthest planet, an ice giant found in 1846 from a position predicted by mathematics, colored blue by atmospheric methane. Its winds are the fastest in the Solar System, up to about 2,000 km/h.",
   moon: "Earth's only natural satellite, tidally locked so nearly the same face always points home. It formed about 4.5 billion years ago from debris thrown off in a giant impact.",
+  earth_l5:
+    "The trailing Earth-Moon Lagrange point, 60° behind the Moon, where the gravities of Earth and the Moon balance the centrifugal force of their shared orbit. L5 is stable for that mass ratio, and faint Kordylewski dust clouds have been reported there.",
   phobos:
     "Mars's larger, inner moon, a dark potato that orbits in 7 hours 39 minutes and so rises in the west. Stickney crater, 9.7 km across, spans nearly half its diameter, and tides are slowly drawing it inward.",
   deimos:
@@ -83,6 +85,7 @@ export const GROKIPEDIA_URLS = {
   uranus: "https://grokipedia.com/page/Uranus",
   neptune: "https://grokipedia.com/page/Neptune",
   moon: "https://grokipedia.com/page/Moon",
+  earth_l5: "https://grokipedia.com/page/Lagrange_point",
   phobos: "https://grokipedia.com/page/Phobos_(moon)",
   deimos: "https://grokipedia.com/page/Deimos_(moon)",
   io: "https://grokipedia.com/page/Io_(moon)",
