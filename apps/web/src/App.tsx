@@ -686,6 +686,9 @@ export function App() {
             {getBody(selected).kind}
             {getBody(selected).parentId ? ` of ${getBody(getBody(selected).parentId!).name}` : ""}. Click a body to focus its orbit.
           </p>
+          <p className="body-blurb" data-stat="description">
+            {getBody(selected).description}
+          </p>
           {sunLine && (
             <p className="muted" data-stat="sun-distance">
               {sunLine}

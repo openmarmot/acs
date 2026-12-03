@@ -1,6 +1,7 @@
 import { J2000_UNIX_MS } from "./constants.js";
 
 export { AU_KM, CENTURY_S, DAY_S, DEFAULT_EPOCH_S, G0_KM_S2, J2000_UNIX_MS, MU_SUN, REFERENCE_ISP_S, YEAR_S } from "./constants.js";
+export { BODY_DESCRIPTIONS, descriptionFor } from "./descriptions.js";
 export {
   BODIES,
   bodyState,

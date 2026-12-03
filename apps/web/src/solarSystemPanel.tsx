@@ -71,6 +71,9 @@ function BodyCardButton(props: { card: BodyCard; onFocus: (id: string) => void }
       <span className="body-copy">
         <span className="body-name">{card.name}</span>
         <span className="muted">{placeLine(card.kind, card.parentId)}</span>
+        <span className="body-blurb" data-stat="description">
+          {card.description}
+        </span>
         <span className="body-stat" data-stat="radius">
           {radiusLine(card.radiusKm)}
         </span>

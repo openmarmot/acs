@@ -152,6 +152,42 @@ describe("acs world", () => {
     expect(route.exampleResponse.bodies[0].semiMajorAxisAu).toEqual(expect.any(Number));
   });
 
+  it("returns a concise educational description for every body without dropping gameplay fields", async () => {
+    const ctx = await boot();
+    const res = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
+    expect(res.statusCode).toBe(200);
+    const rows = res.json() as Array<{
+      id: string;
+      description: string;
+      deposits: Record<string, number>;
+      depositsDeplete: boolean;
+      facilitySites: { cap: number };
+      sunDistanceAu: number;
+      semiMajorAxisAu: number;
+      depositNote: string;
+    }>;
+    expect(rows.map((row) => row.id).sort()).toEqual(BODIES.map((body) => body.id).sort());
+    for (const row of rows) {
+      const text = getBody(row.id).description;
+      expect(row.description).toBe(text);
+      expect(text.length).toBeGreaterThanOrEqual(80);
+      expect(text.length).toBeLessThanOrEqual(320);
+      const sentences = text.split(/[.!?](?=\s|$)/).filter((part) => part.trim() !== "");
+      expect(sentences.length).toBeGreaterThanOrEqual(1);
+      expect(sentences.length).toBeLessThanOrEqual(2);
+      expect(row.depositsDeplete).toBe(false);
+      expect(row.depositNote).toMatch(/do not deplete/i);
+      expect(row.facilitySites.cap).toEqual(expect.any(Number));
+      expect(row.sunDistanceAu).toEqual(expect.any(Number));
+      expect(row.semiMajorAxisAu).toEqual(expect.any(Number));
+      expect(row.deposits).toEqual(expect.any(Object));
+    }
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    const route = schema.json().routes.find((row: { path: string }) => row.path === "/api/world/bodies");
+    expect(route.summary).toMatch(/description/);
+    expect(route.exampleResponse.bodies[0].description).toBe(getBody("earth").description);
+  });
+
   it("serves the playbook and rejects a missing token", async () => {
     const ctx = await boot();
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });

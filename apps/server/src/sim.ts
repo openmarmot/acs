@@ -4630,6 +4630,7 @@ export class Simulation {
       radiusKm: b.radiusKm,
       color: b.color,
       systemView: b.systemView,
+      description: b.description,
       sunDistanceAu: sunDistanceAu(b.id, t),
       semiMajorAxisAu: semiMajorAxisAu(b.id, t),
       deposits: DEPOSITS[b.id] ?? {},

@@ -167,6 +167,8 @@ export interface LiveBody {
   kind: string;
   parentId: string | null;
   radiusKm: number;
+  /** Educational note from the bodies payload. Null when that payload omitted it. */
+  description: string | null;
   /** Live heliocentric distance from the Sun, AU. Null until the bodies list loads. */
   sunDistanceAu: number | null;
   /** Mean heliocentric distance, AU. Null until the bodies list loads. */
@@ -198,6 +200,7 @@ export interface BodyCard {
   kind: string;
   parentId: string | null;
   radiusKm: number;
+  description: string;
   sunDistanceAu: number | null;
   semiMajorAxisAu: number | null;
   color: string;
@@ -237,12 +240,14 @@ export function parseBodiesPayload(body: unknown): LiveBody[] | null {
         if (value != null && value > 0) deposits[commodity] = value;
       }
     }
+    const description = typeof row.description === "string" ? row.description.trim() : "";
     out.push({
       id: row.id,
       name: typeof row.name === "string" && row.name !== "" ? row.name : row.id,
       kind: typeof row.kind === "string" && row.kind !== "" ? row.kind : "planet",
       parentId: typeof row.parentId === "string" && row.parentId !== "" ? row.parentId : null,
       radiusKm: num(row.radiusKm) ?? 0,
+      description: description === "" ? null : description,
       sunDistanceAu: num(row.sunDistanceAu),
       semiMajorAxisAu: num(row.semiMajorAxisAu),
       deposits,
@@ -312,12 +317,14 @@ export function assembleBodyCards(sources: {
   return BODIES.map((body) => {
     const row = live.get(body.id);
     const market = markets.get(body.id) ?? null;
+    const fromApi = row?.description?.trim() ?? "";
     return {
       id: body.id,
       name: row?.name ?? body.name,
       kind: row?.kind ?? body.kind,
       parentId: row ? row.parentId : body.parentId,
       radiusKm: row?.radiusKm ?? body.radiusKm,
+      description: fromApi === "" ? body.description : fromApi,
       sunDistanceAu: row?.sunDistanceAu ?? null,
       semiMajorAxisAu: row?.semiMajorAxisAu ?? null,
       color: body.color,

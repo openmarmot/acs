@@ -37,6 +37,7 @@ function live(partial: Partial<LiveBody> & { id: string }): LiveBody {
     kind: "planet",
     parentId: "sun",
     radiusKm: 100,
+    description: null,
     sunDistanceAu: null,
     semiMajorAxisAu: null,
     deposits: {},
@@ -229,7 +230,9 @@ test("payload parsers accept the live endpoints and skip broken rows", () => {
   assert.equal(bodies?.[0]?.siteOccupied, 3);
   assert.equal(bodies?.[0]?.sunDistanceAu, 0.983);
   assert.equal(bodies?.[0]?.semiMajorAxisAu, 1);
+  assert.equal(bodies?.[0]?.description, null);
   assert.equal(bodies?.[1]?.sunDistanceAu, null);
+  assert.equal(bodies?.[1]?.description, null);
   assert.equal(bodies?.[1]?.semiMajorAxisAu, null);
   assert.deepEqual(bodies?.[0]?.deposits, { metal_ore: 0.55 });
   const markets = parseMarketsPayload({
@@ -324,6 +327,51 @@ test("Distance from Sun sort places nearer bodies first", () => {
     filter({ sort: "distance", group: "inner" }),
   ).map((card) => card.id);
   assert.ok(tied.indexOf("venus") < tied.indexOf("earth"));
+});
+
+function sentenceCount(text: string): number {
+  return text.split(/[.!?](?=\s|$)/).filter((part) => part.trim() !== "").length;
+}
+
+test("every body card carries a concise description, with the catalog filling a blank payload", () => {
+  const cards = assembleBodyCards({ bodies: null, markets: null, snapshot: null });
+  assert.equal(cards.length, BODIES.length);
+  const seen = new Set<string>();
+  for (const body of BODIES) {
+    const card = cards.find((row) => row.id === body.id);
+    assert.ok(card, body.id);
+    assert.equal(card.description, body.description);
+    assert.equal(seen.has(card.description), false, body.id);
+    seen.add(card.description);
+    assert.ok(card.description.length >= 80 && card.description.length <= 320, `${body.id} ${card.description.length}`);
+    const sentences = sentenceCount(card.description);
+    assert.ok(sentences >= 1 && sentences <= 2, body.id);
+  }
+  const custom = "A custom note from the bodies payload, still one sentence.";
+  const overridden = assembleBodyCards({
+    bodies: [live({ id: "europa", description: `  ${custom}  ` })],
+    markets: null,
+    snapshot: null,
+  });
+  assert.equal(overridden.find((card) => card.id === "europa")?.description, custom);
+  assert.equal(
+    overridden.find((card) => card.id === "io")?.description,
+    BODIES.find((body) => body.id === "io")?.description,
+  );
+  const parsed = parseBodiesPayload([
+    { id: "titan", description: "  Thick air and methane seas.  " },
+    { id: "rhea", description: "   " },
+    { id: "dione", description: 12 },
+  ]);
+  assert.equal(parsed?.[0]?.description, "Thick air and methane seas.");
+  assert.equal(parsed?.[1]?.description, null);
+  assert.equal(parsed?.[2]?.description, null);
+  const fallback = assembleBodyCards({
+    bodies: parsed?.filter((row) => row.id === "rhea") ?? [],
+    markets: null,
+    snapshot: null,
+  });
+  assert.equal(fallback.find((card) => card.id === "rhea")?.description, BODIES.find((body) => body.id === "rhea")?.description);
 });
 
 test("preview spin keeps retrograde bodies turning the other way and gas giants faster", () => {
