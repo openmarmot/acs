@@ -8,6 +8,20 @@ export function bodyLabel(id: string): string {
   }
 }
 
+/** Whole-number percent for a facility condition in 0–1. */
+export function conditionPercent(condition: number): number {
+  if (!Number.isFinite(condition)) return 0;
+  return Math.round(Math.min(1, Math.max(0, condition)) * 100);
+}
+
+/** Full plants read as good. 50% and up, short of full, read as worn. Below 50% reads as poor. */
+export function conditionTone(condition: number): "good" | "worn" | "poor" {
+  if (!Number.isFinite(condition)) return "poor";
+  if (condition >= 0.999) return "good";
+  if (condition >= 0.5) return "worn";
+  return "poor";
+}
+
 export function formatTons(n: number): string {
   if (!Number.isFinite(n)) return "0";
   if (Math.abs(n) >= 100) return Math.round(n).toLocaleString();

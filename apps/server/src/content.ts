@@ -148,10 +148,31 @@ export const MAX_OFFER_TTL_S = 2 * 365.25 * 86400;
 export const OFFER_EXPIRING_SOON_S = 86400;
 /** Facility condition never falls below this. Output scales with condition. */
 export const CONDITION_FLOOR = 0.25;
-/** Condition lost per game-day when life-support fulfillment is 0. Scaled by (1 - fulfillment). */
-export const CONDITION_DROP_PER_DAY = 0.15;
-/** Condition recovered per game-day once the life-support draw is met. */
-export const CONDITION_RECOVER_PER_DAY = 0.2;
+/**
+ * Condition lost per game-day when maintenance fulfillment is 0.
+ * Maintenance fulfillment is the minimum of life_support and routine machinery_parts fulfillment.
+ * The loss is scaled by (1 - fulfillment).
+ */
+export const CONDITION_DROP_PER_DAY = 0.1;
+/**
+ * Condition recovered per game-day when the extra repair draw of machinery_parts is fully met.
+ * The gain is scaled by the fraction of that draw that landed.
+ */
+export const CONDITION_RECOVER_PER_DAY = 0.05;
+/**
+ * Extra machinery_parts one active facility draws per game-day while it is below condition 1
+ * and both routine life_support and machinery_parts draws are met. A facility already at 1 draws none.
+ */
+export const FACILITY_REPAIR_PARTS_PER_DAY = 0.2;
+/**
+ * Starting condition of facilities placed for the three legacy corporations.
+ * A facility built later starts at 1.
+ */
+export const LEGACY_FACILITY_CONDITION: Record<string, number> = {
+  "Terra Directorate": 0.45,
+  "Luna Compact": 0.5,
+  "Mars Authority": 0.5,
+};
 
 /** Tonnes of life support one person consumes per game-day. */
 export const LIFE_PER_PERSON_DAY = 0.002;
@@ -566,13 +587,19 @@ export function worldRules(): Record<string, unknown> {
     upkeep: {
       machineryPartsTonnesPerFacilityPerDay: PARTS_PER_FACILITY_DAY,
       machineryPartsTonnesPerShipPerDay: PARTS_PER_SHIP_DAY,
-      note: "Drawn from containers at the body's storage (in-transit ships: from the hold). A shortfall does not, by itself, change condition.",
+      note: "Routine draw from containers at the body's storage. Ships in transit draw from the hold and do not change facility condition. Unmet facility machinery_parts lowers maintenance fulfillment. See condition. Repair parts are a further draw, only while a facility is below condition 1 and both routine life_support and machinery_parts draws are met.",
     },
     condition: {
       floor: CONDITION_FLOOR,
-      dropPerDayAtZeroLifeSupport: CONDITION_DROP_PER_DAY,
+      dropPerDayAtZeroMaintenance: CONDITION_DROP_PER_DAY,
       recoveryPerDay: CONDITION_RECOVER_PER_DAY,
-      note: "Facility output scales with condition and with population.efficiency. When life-support fulfillment this step is below 1, condition falls by dropPerDayAtZeroLifeSupport * days * (1 - fulfillment), and not below floor. When the life-support draw is met, condition recovers by recoveryPerDay * days, up to 1. Electronics, biotech, and machinery-parts shortages do not move condition.",
+      repairPartsTonnesPerFacilityPerDay: FACILITY_REPAIR_PARTS_PER_DAY,
+      legacySeed: [
+        { owner: "Terra Directorate", bodyId: "earth", condition: LEGACY_FACILITY_CONDITION["Terra Directorate"] },
+        { owner: "Luna Compact", bodyId: "moon", condition: LEGACY_FACILITY_CONDITION["Luna Compact"] },
+        { owner: "Mars Authority", bodyId: "mars", condition: LEGACY_FACILITY_CONDITION["Mars Authority"] },
+      ],
+      note: "Facility output scales with condition and with population.efficiency. Maintenance fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. When it is below 1, every active facility there loses condition by dropPerDayAtZeroMaintenance * days * (1 - maintenance fulfillment), and not below floor. Recovery runs only when both fulfillments are met. Each active facility below 1 then draws up to repairPartsTonnesPerFacilityPerDay extra machinery_parts, and condition rises by recoveryPerDay * days * (repair drawn / repair needed), up to 1. If that extra draw is 0, condition holds. A facility already at 1 does not draw repair parts. Electronics and biotech shortages do not move condition. A newly built facility starts at 1. legacySeed is the condition of plants placed at the start of a world.",
     },
     depositsNote:
       "Deposits do not deplete. Mine output in tonnes per day is capacity * richness * condition * population.efficiency. Richness 0, or a missing deposit, means that mine cannot be built on that body. GET /api/world/bodies lists richness and depositsDeplete: false.",

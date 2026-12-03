@@ -20,6 +20,8 @@ import {
   CONDITION_DROP_PER_DAY,
   CONDITION_FLOOR,
   CONDITION_RECOVER_PER_DAY,
+  FACILITY_REPAIR_PARTS_PER_DAY,
+  LEGACY_FACILITY_CONDITION,
   DEFAULT_OFFER_TTL_S,
   DEFAULT_SPEED,
   DEPOSITS,
@@ -3218,6 +3220,7 @@ export class Simulation {
     facilityId: string | null;
     facilityKind: string | null;
     facilityName: string | null;
+    condition: number | null;
     mineRight: string | null;
     dailyFee: number;
     askPrice: number | null;
@@ -3232,6 +3235,7 @@ export class Simulation {
       facilityId: site.facility_id,
       facilityKind: kind,
       facilityName: fac?.name ?? null,
+      condition: fac?.condition ?? null,
       mineRight: site.mine_right,
       dailyFee: dailySiteFee(kind),
       askPrice: site.ask_price,
@@ -3422,20 +3426,35 @@ export class Simulation {
         const elecGot = elecNeed > 0 ? this.draw(corp.id, bodyId, "electronics", elecNeed) : 0;
         const bioGot = bioNeed > 0 ? this.draw(corp.id, bodyId, "biotech", bioNeed) : 0;
         const partsNeed = (facilities.length * PARTS_PER_FACILITY_DAY + ships.length * PARTS_PER_SHIP_DAY) * days;
-        this.draw(corp.id, bodyId, "machinery_parts", partsNeed);
-        const fulfill = lifeNeed <= 1e-9 ? 1 : lifeGot / lifeNeed;
+        const partsGot = partsNeed > 0 ? this.draw(corp.id, bodyId, "machinery_parts", partsNeed) : 0;
+        const lifeFulfill = lifeNeed <= 1e-9 ? 1 : lifeGot / lifeNeed;
+        const partsFulfill = partsNeed <= 1e-9 ? 1 : partsGot / partsNeed;
+        const maintFulfill = Math.min(lifeFulfill, partsFulfill);
         const elecFulfill = elecNeed <= 1e-12 ? 1 : elecGot / elecNeed;
         const bioFulfill = bioNeed <= 1e-12 ? 1 : bioGot / bioNeed;
         efficiency.set(bodyId, outputEfficiency(elecFulfill, bioFulfill));
+        const repairing = maintFulfill >= 0.999;
         for (const fac of facilities) {
-          const condition =
-            fulfill < 0.999
-              ? Math.max(CONDITION_FLOOR, fac.condition - CONDITION_DROP_PER_DAY * days * (1 - fulfill))
-              : Math.min(1, fac.condition + CONDITION_RECOVER_PER_DAY * days);
+          let condition = fac.condition;
+          if (!repairing) {
+            condition = Math.max(CONDITION_FLOOR, fac.condition - CONDITION_DROP_PER_DAY * days * (1 - maintFulfill));
+          } else if (fac.condition < 1) {
+            const repairNeed = FACILITY_REPAIR_PARTS_PER_DAY * days;
+            const repairGot = repairNeed > 0 ? this.draw(corp.id, bodyId, "machinery_parts", repairNeed) : 0;
+            const fraction = repairNeed > 1e-12 ? repairGot / repairNeed : 0;
+            condition = Math.min(1, fac.condition + CONDITION_RECOVER_PER_DAY * days * fraction);
+          }
           if (Math.abs(condition - fac.condition) > 1e-6) run(this.db, "UPDATE facilities SET condition = ? WHERE id = ?", condition, fac.id);
         }
         if (lifeNeed > 0.01 && lifeGot < lifeNeed * 0.5) {
           this.noteShortage(corp.id, bodyId, `${corp.name} is short on life_support at ${bodyId}. Population demand is unmet, so facility output is falling. Stock life_support in local storage.`);
+        }
+        if (partsNeed > 0.01 && partsGot < partsNeed * 0.5) {
+          this.noteShortage(
+            corp.id,
+            bodyId,
+            `${corp.name} is short on machinery_parts at ${bodyId}. Facility upkeep is unmet, so condition is falling. Stock machinery_parts in local storage.`,
+          );
         }
       }
       const flying = all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ? AND state = 'in_transit'", corp.id);
@@ -5551,8 +5570,8 @@ export class Simulation {
     this.writeYardPrices(facilityId, full);
   }
 
-  private seedFacility(corpId: string, bodyId: string, kind: string, name: string, capacity: number, ask: number | null): string {
-    const id = this.insertFacility(corpId, bodyId, kind, name, capacity, ask);
+  private seedFacility(corpId: string, bodyId: string, kind: string, name: string, capacity: number, ask: number | null, condition = 1): string {
+    const id = this.insertFacility(corpId, bodyId, kind, name, capacity, ask, condition);
     run(
       this.db,
       "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",
@@ -5633,11 +5652,11 @@ export class Simulation {
     return { id: fac.id, siteId: site.id, mineRight: site.mine_right };
   }
 
-  private insertFacility(corpId: string, bodyId: string, kind: string, name: string, capacity: number, ask: number | null): string {
+  private insertFacility(corpId: string, bodyId: string, kind: string, name: string, capacity: number, ask: number | null, condition = 1): string {
     const id = nid("fac");
     run(
       this.db,
-      "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 1, ?)",
+      "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
       id,
       bodyId,
       corpId,
@@ -5645,6 +5664,7 @@ export class Simulation {
       name,
       capacity,
       ask,
+      condition,
       this.simTime,
     );
     return id;
@@ -5745,26 +5765,29 @@ export class Simulation {
     this.insertWarehouse(mars, "mars", "Hellas Stores", 8000, 2000, 1.5, null);
     void whTerra;
 
-    this.seedFacility(terra, "earth", "mine_metal", "Atacama Open Pit", 18, null);
-    this.seedFacility(terra, "earth", "extractor_organics", "Amazon Biomass", 10, null);
-    this.seedFacility(terra, "earth", "refinery_metals", "Escondida Metals", 8, null);
-    this.seedFacility(terra, "earth", "factory_parts", "Quito Machine Works", 4, null);
-    this.seedFacility(terra, "earth", "factory_electronics", "Guayaquil Electronics", 1.2, null);
-    this.seedFacility(terra, "earth", "factory_life_support", "Amazon Closed Loop", 5, null);
-    this.postYardPrices(this.seedFacility(terra, "earth", "shipyard", "Kourou Yard", 1, null), SEEDED_YARD_PRICES);
+    const earthCondition = LEGACY_FACILITY_CONDITION["Terra Directorate"] ?? 1;
+    const moonCondition = LEGACY_FACILITY_CONDITION["Luna Compact"] ?? 1;
+    const marsCondition = LEGACY_FACILITY_CONDITION["Mars Authority"] ?? 1;
+    this.seedFacility(terra, "earth", "mine_metal", "Atacama Open Pit", 18, null, earthCondition);
+    this.seedFacility(terra, "earth", "extractor_organics", "Amazon Biomass", 10, null, earthCondition);
+    this.seedFacility(terra, "earth", "refinery_metals", "Escondida Metals", 8, null, earthCondition);
+    this.seedFacility(terra, "earth", "factory_parts", "Quito Machine Works", 4, null, earthCondition);
+    this.seedFacility(terra, "earth", "factory_electronics", "Guayaquil Electronics", 1.2, null, earthCondition);
+    this.seedFacility(terra, "earth", "factory_life_support", "Amazon Closed Loop", 5, null, earthCondition);
+    this.postYardPrices(this.seedFacility(terra, "earth", "shipyard", "Kourou Yard", 1, null, earthCondition), SEEDED_YARD_PRICES);
 
-    this.seedFacility(luna, "moon", "mine_water", "Shackleton Ice", 10, null);
-    this.seedFacility(luna, "moon", "mine_metal", "Mare Regolith", 8, null);
-    this.seedFacility(luna, "moon", "mine_rare", "Aitken Prospect", 3, null);
-    this.seedFacility(luna, "moon", "refinery_propellant", "Peak Electrolysis", 6, null);
-    this.seedFacility(luna, "moon", "refinery_metals", "Luna Metals", 4, null);
-    this.seedFacility(luna, "moon", "mine_rare", "Retired Prospector", 2, 28000);
+    this.seedFacility(luna, "moon", "mine_water", "Shackleton Ice", 10, null, moonCondition);
+    this.seedFacility(luna, "moon", "mine_metal", "Mare Regolith", 8, null, moonCondition);
+    this.seedFacility(luna, "moon", "mine_rare", "Aitken Prospect", 3, null, moonCondition);
+    this.seedFacility(luna, "moon", "refinery_propellant", "Peak Electrolysis", 6, null, moonCondition);
+    this.seedFacility(luna, "moon", "refinery_metals", "Luna Metals", 4, null, moonCondition);
+    this.seedFacility(luna, "moon", "mine_rare", "Retired Prospector", 2, 28000, moonCondition);
 
-    this.seedFacility(mars, "mars", "mine_water", "Korolev Ice", 12, null);
-    this.seedFacility(mars, "mars", "mine_metal", "Tharsis Cut", 10, null);
-    this.seedFacility(mars, "mars", "refinery_propellant", "Hellas LOX/LH2", 8, null);
-    this.seedFacility(mars, "mars", "factory_life_support", "Valles Greenhouse", 4, null);
-    this.postYardPrices(this.seedFacility(mars, "mars", "shipyard", "Mariner Yard", 1, null), SEEDED_YARD_PRICES);
+    this.seedFacility(mars, "mars", "mine_water", "Korolev Ice", 12, null, marsCondition);
+    this.seedFacility(mars, "mars", "mine_metal", "Tharsis Cut", 10, null, marsCondition);
+    this.seedFacility(mars, "mars", "refinery_propellant", "Hellas LOX/LH2", 8, null, marsCondition);
+    this.seedFacility(mars, "mars", "factory_life_support", "Valles Greenhouse", 4, null, marsCondition);
+    this.postYardPrices(this.seedFacility(mars, "mars", "shipyard", "Mariner Yard", 1, null, marsCondition), SEEDED_YARD_PRICES);
 
     this.stock(terra, "earth", "metal_ore", 400);
     this.stock(terra, "earth", "refined_metals", 350);

@@ -609,6 +609,38 @@ th { color: var(--dim); font-weight: 500; }
 }
 .asset-card dt { color: var(--dim); }
 .asset-card dd { margin: 0; }
+.condition {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+.condition-meter {
+  display: inline-block;
+  width: 56px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(231, 236, 243, 0.12);
+  overflow: hidden;
+}
+.condition-fill { display: block; height: 100%; border-radius: inherit; }
+.condition.good { color: var(--good); }
+.condition.good .condition-fill { background: var(--good); }
+.condition.worn { color: var(--amber-2); }
+.condition.worn .condition-fill { background: var(--amber); }
+.condition.poor { color: var(--bad); }
+.condition.poor .condition-fill { background: var(--bad); }
+.asset-card .condition { margin-left: 0; }
+.shipbtn > .condition,
+.asset > .condition {
+  display: flex;
+  width: fit-content;
+  margin: 3px 0 0;
+}
 .asset-card .feed { margin-top: 8px; }
 .asset-card.ship { width: min(460px, calc(100vw - 24px)); }
 .asset-card.ship dl { grid-template-columns: 108px minmax(0, 1fr); }

@@ -250,6 +250,7 @@ export interface FacilityPlotView {
   facilityId: string | null;
   facilityKind: string | null;
   facilityName: string | null;
+  condition: number | null;
   mineRight: string | null;
   dailyFee: number;
   askPrice: number | null;
@@ -663,6 +664,7 @@ function parseFacilityPlot(raw: unknown, bodyId: string): FacilityPlotView | nul
     facilityId: asString(row.facilityId),
     facilityKind: asString(row.facilityKind),
     facilityName: asString(row.facilityName),
+    condition: asNumber(row.condition),
     mineRight: asString(row.mineRight),
     dailyFee: asNumber(row.dailyFee) ?? 0,
     askPrice: asNumber(row.askPrice),
