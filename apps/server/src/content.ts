@@ -151,8 +151,16 @@ export function exchangeBodyIds(): string[] {
     .sort();
 }
 
-export function exchangeTargetStock(siteCap: number, commodity: Commodity): number {
-  return Math.max(EXCHANGE_TARGET_FLOOR, EXCHANGE_BASE_TARGET[commodity] * (siteCap / 10));
+/**
+ * Tonnes the scarcity curve aims at.
+ * The floor is applied to the site-cap base, then taste and the event's target multiplier scale that result.
+ * Taste 1 and no event leave the historical target unchanged.
+ */
+export function exchangeTargetStock(siteCap: number, commodity: Commodity, taste = 1, eventTarget = 1): number {
+  const base = Math.max(EXCHANGE_TARGET_FLOOR, EXCHANGE_BASE_TARGET[commodity] * (siteCap / 10));
+  const personality = taste > 0 ? taste : 1;
+  const event = eventTarget > 0 ? eventTarget : 1;
+  return base * personality * event;
 }
 
 /** Smooth scarcity curve. localStock below 1 is treated as 1 so an empty body does not divide by zero. */
@@ -172,6 +180,93 @@ export function exchangeAskPrice(mid: number): number {
 
 export function driftExchangeMid(mid: number, target: number): number {
   return mid + EXCHANGE_DAILY_DRIFT * (target - mid);
+}
+
+/**
+ * Fraction of an exchange's own stock destroyed once per sim day, before taste and events.
+ * Credits are not moved. This is the unnamed local population, not a corporation and not the purse mint.
+ */
+export const EXCHANGE_CONSUME_FRACTION = 0.03;
+/** Tonnes added to that daily draw so a pile smaller than the fraction still clears. Never consumes more than the stock. */
+export const EXCHANGE_CONSUME_FLOOR = 0.1;
+/** Half-width of the multiplicative jitter applied to each mid after the daily drift, before the reference clamp. */
+export const EXCHANGE_DAILY_NOISE = 0.03;
+/** Inclusive lower end of a body's log-uniform taste. Taste 1 leaves the base target and the base consumption unchanged. */
+export const EXCHANGE_TASTE_MIN = 0.6;
+/** Exclusive upper end of a body's log-uniform taste. Rolls land in [tasteMin, tasteMax). */
+export const EXCHANGE_TASTE_MAX = 1.6;
+/** Chance per sim day that an idle body starts one demand event. Checked only while that body has no active event. */
+export const EXCHANGE_EVENT_DAILY_CHANCE = 1 / 60;
+export const EXCHANGE_EVENT_MIN_DAYS = 25;
+export const EXCHANGE_EVENT_MAX_DAYS = 35;
+/** Shortage multiplies that commodity's consumption and its target stock for the event's duration. */
+export const EXCHANGE_SHORTAGE_CONSUMPTION = 2;
+export const EXCHANGE_SHORTAGE_TARGET = 1.5;
+/** Glut multiplies that commodity's consumption and its target stock for the event's duration. */
+export const EXCHANGE_GLUT_CONSUMPTION = 0.25;
+export const EXCHANGE_GLUT_TARGET = 0.6;
+
+export type DemandKind = "shortage" | "glut";
+
+/** Mulberry32. `state` is a uint32. `next` returns a float in [0, 1). A seed of 0 is remixed so the stream still moves. */
+export class SeededRng {
+  state: number;
+
+  constructor(seed: number) {
+    const mixed = (Math.imul(seed >>> 0, 0x6d2b79f5) + 1) >>> 0;
+    this.state = mixed === 0 ? 0x6d2b79f5 : mixed;
+  }
+
+  static fromState(state: number): SeededRng {
+    const rng = new SeededRng(1);
+    const next = state >>> 0;
+    rng.state = next === 0 ? 0x6d2b79f5 : next;
+    return rng;
+  }
+
+  next(): number {
+    let t = (this.state = (this.state + 0x6d2b79f5) >>> 0);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+}
+
+/** Log-uniform taste in [EXCHANGE_TASTE_MIN, EXCHANGE_TASTE_MAX). `unit` is in [0, 1). Rounded to 6 decimals so a stored row matches a replay. */
+export function rollCommodityTaste(unit: number): number {
+  const u = Math.min(1, Math.max(0, unit));
+  const lo = Math.log(EXCHANGE_TASTE_MIN);
+  const hi = Math.log(EXCHANGE_TASTE_MAX);
+  return Math.round(Math.exp(lo + u * (hi - lo)) * 1e6) / 1e6;
+}
+
+export function demandEventMultipliers(kind: DemandKind | null): { consumption: number; target: number } {
+  if (kind === "shortage") return { consumption: EXCHANGE_SHORTAGE_CONSUMPTION, target: EXCHANGE_SHORTAGE_TARGET };
+  if (kind === "glut") return { consumption: EXCHANGE_GLUT_CONSUMPTION, target: EXCHANGE_GLUT_TARGET };
+  return { consumption: 1, target: 1 };
+}
+
+/**
+ * Tonnes destroyed from one commodity pile on one sim day.
+ * `stock * consumeFraction * taste * eventConsumption + consumeFloor`, capped at the stock.
+ * A non-positive stock destroys nothing, so the floor does not invent tonnes.
+ */
+export function exchangeDailyConsumption(stock: number, taste: number, eventConsumption = 1): number {
+  if (!(stock > 0)) return 0;
+  const personality = taste > 0 ? taste : 1;
+  const event = eventConsumption > 0 ? eventConsumption : 1;
+  const wanted = stock * EXCHANGE_CONSUME_FRACTION * personality * event + EXCHANGE_CONSUME_FLOOR;
+  return Math.min(stock, wanted);
+}
+
+/** Multiplicative factor in [1 - dailyNoise, 1 + dailyNoise). `unit` is in [0, 1). */
+export function exchangeNoiseFactor(unit: number): number {
+  const u = Math.min(1, Math.max(0, unit));
+  return 1 + (u * 2 - 1) * EXCHANGE_DAILY_NOISE;
+}
+
+export function clampExchangeMid(reference: number, mid: number): number {
+  return Math.min(reference * EXCHANGE_CLAMP_MAX, Math.max(reference * EXCHANGE_CLAMP_MIN, mid));
 }
 export const GRACE_S = 5 * 86400;
 /**
@@ -853,12 +948,24 @@ export function worldRules(): Record<string, unknown> {
       clampMin: EXCHANGE_CLAMP_MIN,
       clampMax: EXCHANGE_CLAMP_MAX,
       dailyDrift: EXCHANGE_DAILY_DRIFT,
+      dailyNoise: EXCHANGE_DAILY_NOISE,
+      consumeFraction: EXCHANGE_CONSUME_FRACTION,
+      consumeFloorTons: EXCHANGE_CONSUME_FLOOR,
+      tasteMin: EXCHANGE_TASTE_MIN,
+      tasteMax: EXCHANGE_TASTE_MAX,
+      demandEventDailyChance: EXCHANGE_EVENT_DAILY_CHANCE,
+      demandEventMinDays: EXCHANGE_EVENT_MIN_DAYS,
+      demandEventMaxDays: EXCHANGE_EVENT_MAX_DAYS,
+      shortageConsumption: EXCHANGE_SHORTAGE_CONSUMPTION,
+      shortageTarget: EXCHANGE_SHORTAGE_TARGET,
+      glutConsumption: EXCHANGE_GLUT_CONSUMPTION,
+      glutTarget: EXCHANGE_GLUT_TARGET,
       mintPerWorkerDay: EXCHANGE_MINT_PER_WORKER_DAY,
       mintPerResidentDay: EXCHANGE_MINT_PER_RESIDENT_DAY,
       mintPurseCapPerSite: EXCHANGE_MINT_PURSE_CAP_PER_SITE,
       targetFloorTons: EXCHANGE_TARGET_FLOOR,
       baseTargetTonsAtSiteCap10: { ...EXCHANGE_BASE_TARGET },
-      note: "Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Once per sim day, after site fees, payroll, and the mint, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10). localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Each economy step, after site fees and payroll, the purse mints mintPerWorkerDay credits per effective worker per game-day, plus mintPerResidentDay credits per unit of city resident-capacity times condition. Effective workers are the sum of workersByFacility[kind] times condition over active facilities on that body, every corporation together. A city's workersByFacility entry is 0, so its staff does not mint twice. The resident mint base is capacity times condition, not the rounded resident headcount. Ship crews are not included. A facility that is not active is not included. Worker mint and resident mint share one cap: minting stops at mintPurseCapPerSite times the site cap. The mint is the lesser of that step's combined amount and the room left under the cap after this step's fees and payroll, and a purse already at the cap receives no mint. Site fees, payroll, shipyard build credits, and later repayments of unpaid fees owed to that body still enter the purse when it is at or above the cap. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed. A city's resident mint is multiplied by (1 + population.cities.luxuryMintBonus * that city's luxury fulfillment) before it is added to the worker mint. Fulfillment 0 leaves mintPerResidentDay unchanged. The bonus shares the same mintPurseCapPerSite cap and cannot push the purse past it.",
+      note: "Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Once per sim day, after site fees, payroll, and the mint, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10), then multiplied by that body's taste and by the active demand event's target multiplier, which is 1 when no event covers that commodity. localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Each economy step, after site fees and payroll, the purse mints mintPerWorkerDay credits per effective worker per game-day, plus mintPerResidentDay credits per unit of city resident-capacity times condition. Effective workers are the sum of workersByFacility[kind] times condition over active facilities on that body, every corporation together. A city's workersByFacility entry is 0, so its staff does not mint twice. The resident mint base is capacity times condition, not the rounded resident headcount. Ship crews are not included. A facility that is not active is not included. Worker mint and resident mint share one cap: minting stops at mintPurseCapPerSite times the site cap. The mint is the lesser of that step's combined amount and the room left under the cap after this step's fees and payroll, and a purse already at the cap receives no mint. Site fees, payroll, shipyard build credits, and later repayments of unpaid fees owed to that body still enter the purse when it is at or above the cap. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed. A city's resident mint is multiplied by (1 + population.cities.luxuryMintBonus * that city's luxury fulfillment) before it is added to the worker mint. Fulfillment 0 leaves mintPerResidentDay unchanged. The bonus shares the same mintPurseCapPerSite cap and cannot push the purse past it. Once per sim day, before that drift, the exchange consumes consumeFraction of its own stock of each commodity, including luxury_goods, times that body's taste, times the active event's consumption multiplier, plus consumeFloorTons, and never more than the stock on hand. Empty stock stays empty. The tonnes are destroyed and the purse is unchanged. Consumption does not mint or spend credits. Taste is rolled once per body and commodity from the stored world seed, log-uniform from tasteMin up to but not including tasteMax, and it is fixed for the life of the world. An existing world with no seed rolls one on first start and keeps it. After the drift, the mid is multiplied by a uniform factor from 1 - dailyNoise up to but not including 1 + dailyNoise, then clamped to clampMin–clampMax times the reference price. A body with no active demand event has demandEventDailyChance to start one on a random commodity. A shortage multiplies consumption by shortageConsumption and target stock by shortageTarget. A glut multiplies consumption by glutConsumption and target stock by glutTarget. The event lasts a whole number of days from demandEventMinDays through demandEventMaxDays. At most one event is active on a body. Start and end are public demand events. Cities do not post exchange orders.",
     },
     population: {
       lifeSupportTonnesPerPersonPerDay: LIFE_PER_PERSON_DAY,

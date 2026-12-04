@@ -16,10 +16,21 @@ export const MARKET_COMMODITIES = [
   "luxury_goods",
 ] as const;
 
+export interface DemandEventView {
+  commodity: string;
+  kind: "shortage" | "glut";
+  days: number;
+  daysRemaining: number;
+  consumptionMultiplier: number;
+  targetMultiplier: number;
+}
+
 export interface MarketQuote {
   commodity: string;
   referencePrice: number;
   midPrice: number | null;
+  taste: number | null;
+  targetStock: number | null;
   exchangeStock: number;
   bestBid: number | null;
   bestAsk: number | null;
@@ -33,6 +44,8 @@ export interface MarketBook {
   name: string;
   active: boolean;
   purse: number;
+  tastes: Record<string, number>;
+  demandEvent: DemandEventView | null;
   commodities: MarketQuote[];
 }
 
@@ -97,6 +110,8 @@ export interface MatrixCell {
   spread: number | null;
   spreadPct: number | null;
   exchangeStock: number;
+  taste: number | null;
+  demandKind: "shortage" | "glut" | null;
   bidDepth: number;
   askDepth: number;
 }
@@ -168,6 +183,32 @@ function nonNegative(value: unknown): number {
 
 function text(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
+}
+
+function parseDemandEvent(value: unknown): DemandEventView | null {
+  if (!isRecord(value)) return null;
+  const commodity = text(value.commodity);
+  const kind = value.kind === "shortage" || value.kind === "glut" ? value.kind : null;
+  if (!commodity || !kind) return null;
+  return {
+    commodity,
+    kind,
+    days: Math.max(0, Math.round(num(value.days) ?? 0)),
+    daysRemaining: Math.max(0, Math.round(num(value.daysRemaining) ?? 0)),
+    consumptionMultiplier: num(value.consumptionMultiplier) ?? 1,
+    targetMultiplier: num(value.targetMultiplier) ?? 1,
+  };
+}
+
+export function formatTaste(taste: number | null): string {
+  if (taste == null || !Number.isFinite(taste)) return "—";
+  return `${taste.toFixed(2)}×`;
+}
+
+export function demandPhrase(event: DemandEventView): string {
+  const goods = event.commodity.replaceAll("_", " ");
+  const days = event.daysRemaining === 1 ? "1 day left" : `${event.daysRemaining} days left`;
+  return `${goods} ${event.kind} · ${days}`;
 }
 
 export function seriesKey(bodyId: string, commodity: string): string {
@@ -242,6 +283,8 @@ function parseQuote(row: unknown): MarketQuote | null {
     commodity,
     referencePrice,
     midPrice: num(row.midPrice),
+    taste: num(row.taste),
+    targetStock: num(row.targetStock),
     exchangeStock: nonNegative(row.exchangeStock),
     bestBid,
     bestAsk,
@@ -264,11 +307,23 @@ function parseMarket(row: unknown): MarketBook | null {
     }
   }
   const name = text(row.name) ?? bodyId;
+  const tastes: Record<string, number> = {};
+  if (isRecord(exchange.tastes)) {
+    for (const [commodity, taste] of Object.entries(exchange.tastes)) {
+      const value = num(taste);
+      if (commodity && value != null && value > 0) tastes[commodity] = value;
+    }
+  }
+  for (const quote of commodities) {
+    if (quote.taste != null && tastes[quote.commodity] == null) tastes[quote.commodity] = quote.taste;
+  }
   return {
     bodyId,
     name,
     active: exchange.active === true,
     purse: num(exchange.purse) ?? 0,
+    tastes,
+    demandEvent: parseDemandEvent(exchange.demandEvent),
     commodities,
   };
 }
@@ -379,6 +434,8 @@ export function buildMatrix(markets: readonly MarketBook[]): MatrixCell[] {
         spread,
         spreadPct: spreadFraction(spread, quote.midPrice, quote.bestAsk),
         exchangeStock: quote.exchangeStock,
+        taste: quote.taste,
+        demandKind: market.demandEvent?.commodity === quote.commodity ? market.demandEvent.kind : null,
         bidDepth: quote.bidDepth,
         askDepth: quote.askDepth,
       });

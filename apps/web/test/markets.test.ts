@@ -47,6 +47,8 @@ function quote(partial: {
     referencePrice: partial.referencePrice ?? 80,
     midPrice: partial.midPrice === undefined ? 80 : partial.midPrice,
     exchangeStock: partial.exchangeStock ?? 0,
+    taste: null,
+    targetStock: null,
     bestBid: partial.bestBid === undefined ? null : partial.bestBid,
     bestAsk: partial.bestAsk === undefined ? null : partial.bestAsk,
     spread: partial.spread === undefined ? null : partial.spread,
@@ -56,7 +58,7 @@ function quote(partial: {
 }
 
 function book(bodyId: string, name: string, commodities: ReturnType<typeof quote>[], purse = 0, active = true): MarketBook {
-  return { bodyId, name, active, purse, commodities };
+  return { bodyId, name, active, purse, tastes: {}, demandEvent: null, commodities };
 }
 
 function query(partial: Partial<MatrixQuery> = {}): MatrixQuery {

@@ -35,15 +35,31 @@ export interface MarketLevel {
   ownerName?: string | null;
 }
 
+export interface MarketDemandEvent {
+  commodity: string;
+  kind: "shortage" | "glut";
+  daysRemaining?: number;
+  consumptionMultiplier?: number;
+  targetMultiplier?: number;
+}
+
 export interface MarketView {
   bodyId?: string;
   fee?: number;
-  localExchange?: { name?: string; purse?: number; active?: boolean } | null;
+  localExchange?: {
+    name?: string;
+    purse?: number;
+    active?: boolean;
+    tastes?: Record<string, number>;
+    demandEvent?: MarketDemandEvent | null;
+  } | null;
   commodities: Record<
     string,
     {
       referencePrice?: number;
       midPrice?: number | null;
+      taste?: number | null;
+      targetStock?: number | null;
       bids: MarketLevel[];
       asks: MarketLevel[];
       depth?: { totalBidTons: number; bestBid: number | null; bidCount: number; totalAskTons: number; bestAsk: number | null; askCount: number };
@@ -653,6 +669,12 @@ export function BodyMarket(props: {
           })}
         </div>
       )}
+      {market?.localExchange?.demandEvent && (
+        <p className={market.localExchange.demandEvent.kind === "shortage" ? "demand-banner shortage" : "demand-banner glut"} data-demand-event={market.localExchange.demandEvent.kind}>
+          {commodityLabel(market.localExchange.demandEvent.commodity)} {market.localExchange.demandEvent.kind}
+          {market.localExchange.demandEvent.daysRemaining != null ? ` · ${market.localExchange.demandEvent.daysRemaining} days left` : ""}
+        </p>
+      )}
       {hasBook && market ? (
         <table className="market-book">
           <tbody>
@@ -663,8 +685,9 @@ export function BodyMarket(props: {
                   <td>
                     <b>{name}</b>
                     {book.referencePrice != null && (
-                      <div className="muted" data-reference-price={book.referencePrice} data-mid-price={book.midPrice ?? ""}>
+                      <div className="muted" data-reference-price={book.referencePrice} data-mid-price={book.midPrice ?? ""} data-taste={book.taste ?? ""}>
                         ref {formatAmount(book.referencePrice)} · mid {book.midPrice == null ? "—" : formatAmount(book.midPrice)}
+                        {book.taste != null ? ` · taste ${book.taste.toFixed(2)}×` : ""}
                       </div>
                     )}
                     <div>

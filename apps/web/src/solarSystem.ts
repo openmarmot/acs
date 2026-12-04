@@ -191,6 +191,7 @@ export interface MarketBrief {
   bodyId: string;
   active: boolean;
   purse: number;
+  demandEvent: { commodity: string; kind: "shortage" | "glut" } | null;
 }
 
 export interface SnapshotCounts {
@@ -226,6 +227,7 @@ export interface BodyCard {
   exchangeKnown: boolean;
   exchangeActive: boolean;
   exchangePurse: number | null;
+  exchangeEvent: { commodity: string; kind: "shortage" | "glut" } | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -281,10 +283,14 @@ export function parseMarketsPayload(body: unknown): MarketBrief[] | null {
   for (const row of body.markets) {
     if (!isRecord(row) || typeof row.bodyId !== "string" || row.bodyId === "") continue;
     const exchange = isRecord(row.localExchange) ? row.localExchange : {};
+    const event = isRecord(exchange.demandEvent) ? exchange.demandEvent : null;
+    const kind = event?.kind === "shortage" || event?.kind === "glut" ? event.kind : null;
+    const commodity = event && typeof event.commodity === "string" && event.commodity !== "" ? event.commodity : null;
     out.push({
       bodyId: row.bodyId,
       active: exchange.active === true,
       purse: num(exchange.purse) ?? 0,
+      demandEvent: kind && commodity ? { commodity, kind } : null,
     });
   }
   return out;
@@ -358,6 +364,7 @@ export function assembleBodyCards(sources: {
       exchangeKnown: sources.markets != null,
       exchangeActive: market?.active ?? false,
       exchangePurse: market ? market.purse : null,
+      exchangeEvent: market?.demandEvent ?? null,
     };
   });
 }
@@ -469,11 +476,13 @@ export function shipLine(count: number, ready: boolean): string {
 }
 
 export function exchangeLine(
-  card: Pick<BodyCard, "exchangeKnown" | "exchangeActive" | "exchangePurse">,
+  card: Pick<BodyCard, "exchangeKnown" | "exchangeActive" | "exchangePurse" | "exchangeEvent">,
   formatPurse: (value: number) => string,
 ): string {
   if (!card.exchangeKnown) return "Exchange …";
   if (card.exchangePurse == null) return "No local exchange";
   const state = card.exchangeActive ? "open" : "closed";
-  return `Exchange ${state} · purse ${formatPurse(card.exchangePurse)}`;
+  const base = `Exchange ${state} · purse ${formatPurse(card.exchangePurse)}`;
+  if (!card.exchangeEvent) return base;
+  return `${base} · ${card.exchangeEvent.commodity.replaceAll("_", " ")} ${card.exchangeEvent.kind}`;
 }

@@ -191,6 +191,10 @@ test("stats count deposits, sites, facilities, orbiting ships, and purses", () =
   assert.equal(shipLine(0, true), "No ships orbiting");
   assert.equal(shipLine(2, true), "2 ships orbiting");
   assert.equal(exchangeLine(earth, (value) => value.toFixed(0)), "Exchange open · purse 8400");
+  assert.equal(
+    exchangeLine({ ...earth, exchangeEvent: { commodity: "luxury_goods", kind: "shortage" } }, (value) => value.toFixed(0)),
+    "Exchange open · purse 8400 · luxury goods shortage",
+  );
   assert.equal(exchangeLine(sun, String), "No local exchange");
   assert.equal(placeLine("moon", "jupiter"), "Moon of Jupiter");
   assert.equal(placeLine("station", "earth"), "Station of Earth");
@@ -241,7 +245,7 @@ test("payload parsers accept the live endpoints and skip broken rows", () => {
   const markets = parseMarketsPayload({
     markets: [{ bodyId: "earth", localExchange: { active: true, purse: 12 } }, { name: "missing id" }],
   });
-  assert.deepEqual(markets, [{ bodyId: "earth", active: true, purse: 12 }]);
+  assert.deepEqual(markets, [{ bodyId: "earth", active: true, purse: 12, demandEvent: null }]);
   const snapshot = parseSnapshotPayload({
     ships: [{ bodyId: "io", state: "orbiting" }, { state: "orbiting" }],
     facilities: [{ bodyId: "io" }, { name: "orphan" }],
