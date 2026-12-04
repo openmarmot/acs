@@ -15,7 +15,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { shownBodyRadius, SYSTEM_VIEW_CAMERA, SYSTEM_VIEW_FOV_DEG } from "./screenScale";
 import { ShipField } from "./shipField";
-import { CAMERA_MAX_DISTANCE, createStarfield, disposeStarfield } from "./stars";
+import { CAMERA_FAR, CAMERA_MAX_DISTANCE, CAMERA_NEAR, anchorStarfield, createStarfield, disposeStarfield } from "./stars";
 import { createBodies, disposeBodies, setRingRadii, spinBody, type BodyNode } from "./surfaces";
 
 export type Focus = ViewFocus;
@@ -81,7 +81,7 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(SYSTEM_VIEW_FOV_DEG, 1, 0.08, 80_000);
+  const camera = new THREE.PerspectiveCamera(SYSTEM_VIEW_FOV_DEG, 1, CAMERA_NEAR, CAMERA_FAR);
   camera.position.set(SYSTEM_VIEW_CAMERA.x, SYSTEM_VIEW_CAMERA.y, SYSTEM_VIEW_CAMERA.z);
 
   const controls = new OrbitControls(camera, canvas);
@@ -95,8 +95,12 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   const sunLight = new THREE.PointLight(0xfff4e0, 9, 0, 0);
   scene.add(sunLight);
 
+  // Sky is its own scene so it can be drawn behind every focus, including a
+  // Lagrange station whose camera sits outside an origin-centered shell.
+  const starScene = new THREE.Scene();
   const stars = createStarfield();
-  scene.add(stars);
+  starScene.add(stars);
+  renderer.autoClear = false;
 
   const nodes = createBodies(renderer);
   const byId = new Map<string, BodyNode>();
@@ -480,6 +484,10 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     };
     placeShipLabel("selected", highlighted, shipField.highlightedAnchor());
     placeShipLabel("hover", hovered, shipField.hoverAnchor());
+    anchorStarfield(stars, camera.position);
+    renderer.clear();
+    renderer.render(starScene, camera);
+    renderer.clearDepth();
     renderer.render(scene, camera);
   };
   tick();
