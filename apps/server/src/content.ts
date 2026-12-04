@@ -43,6 +43,25 @@ export const EXCHANGE_CLAMP_MIN = 0.25;
 export const EXCHANGE_CLAMP_MAX = 4;
 /** Fraction of the gap between mid and targetMid closed once per sim day. */
 export const EXCHANGE_DAILY_DRIFT = 0.15;
+/**
+ * Credits minted into a body's local exchange purse per effective worker per game-day.
+ * Effective workers are WORKERS[kind] * condition on active facilities. Residents and crews are not included.
+ */
+export const EXCHANGE_MINT_PER_WORKER_DAY = 15;
+/** Purse cap for that mint, in credits per unit of site cap. Fees and payroll can still pass it. */
+export const EXCHANGE_MINT_PURSE_CAP_PER_SITE = 10_000;
+
+/**
+ * Worker mint for one economy step. Zero when the body has no site cap, no effective workers,
+ * or the purse is already at mintPurseCapPerSite * siteCap. The result is not rounded.
+ * Non-mint inflows are not applied here.
+ */
+export function exchangeMintCredits(effectiveWorkers: number, days: number, purse: number, siteCap: number): number {
+  if (!(siteCap > 0) || !(effectiveWorkers > 0) || !(days > 0)) return 0;
+  const mintCap = EXCHANGE_MINT_PURSE_CAP_PER_SITE * siteCap;
+  if (!(purse < mintCap)) return 0;
+  return Math.min(effectiveWorkers * EXCHANGE_MINT_PER_WORKER_DAY * days, mintCap - purse);
+}
 /** targetStock never falls below this, so a small site cap does not collapse the target. */
 export const EXCHANGE_TARGET_FLOOR = 5;
 /** Tonnes of target stock at site cap 10. Other caps scale by siteCap / 10. */
@@ -666,9 +685,11 @@ export function worldRules(): Record<string, unknown> {
       clampMin: EXCHANGE_CLAMP_MIN,
       clampMax: EXCHANGE_CLAMP_MAX,
       dailyDrift: EXCHANGE_DAILY_DRIFT,
+      mintPerWorkerDay: EXCHANGE_MINT_PER_WORKER_DAY,
+      mintPurseCapPerSite: EXCHANGE_MINT_PURSE_CAP_PER_SITE,
       targetFloorTons: EXCHANGE_TARGET_FLOOR,
       baseTargetTonsAtSiteCap10: { ...EXCHANGE_BASE_TARGET },
-      note: "Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Once per sim day, after site fees and payroll, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10). localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Site fees and payroll paid on a body, and later repayments of unpaid fees owed to that body, enter that purse. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed.",
+      note: "Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Once per sim day, after site fees, payroll, and the worker mint, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10). localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Each economy step, after site fees and payroll, the purse mints mintPerWorkerDay credits per effective worker per game-day. Effective workers are the sum of workersByFacility[kind] times condition over active facilities on that body, every corporation together. Residents and ship crews are not included. A facility that is not active is not included. Minting stops at mintPurseCapPerSite times the site cap: the mint is the lesser of that step's worker amount and the room left under the cap after this step's fees and payroll, and a purse already at the cap receives no mint. Site fees, payroll, shipyard build credits, and later repayments of unpaid fees owed to that body still enter the purse when it is at or above the cap. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed.",
     },
     population: {
       lifeSupportTonnesPerPersonPerDay: LIFE_PER_PERSON_DAY,
@@ -695,7 +716,7 @@ export function worldRules(): Record<string, unknown> {
         baseCreditsPerPersonPerDay: BASE_PAYROLL_PER_PERSON_DAY,
         scalePopulation: PAYROLL_SCALE_POP,
         formula: "baseCreditsPerPersonPerDay * (1 + totalPopulation / scalePopulation)",
-        note: "Every corporation pays this rate times its total population. People at a body are active-facility workers, orbiting crews, and residents. In-transit crews are charged to the corporation's home body (most local people; a tie uses the earliest body id), otherwise that ship's last body, otherwise the nearest body, otherwise earth. Paid credits enter that body's local exchange purse. Unpaid payroll shares unpaidFees and unpaid-by-body with site fees and is repaid in body-id order. Nothing is minted.",
+        note: "Every corporation pays this rate times its total population. People at a body are active-facility workers, orbiting crews, and residents. In-transit crews are charged to the corporation's home body (most local people; a tie uses the earliest body id), otherwise that ship's last body, otherwise the nearest body, otherwise earth. Paid credits enter that body's local exchange purse. Unpaid payroll shares unpaidFees and unpaid-by-body with site fees and is repaid in body-id order. Payroll does not mint credits; it moves the corporation's own credits into that purse. Capped minting from active-facility workers is separate and is described on localExchange.",
       },
       note: "people(corp, body) is active-facility workers plus orbiting crews plus residents at that body. Total population adds crews of ships in transit. People at a body consume life_support, electronics, and biotech from containers there. Ships in transit consume life_support and electronics from their hold and do not draw biotech. Unmet demand does not delete people or residents.",
     },
