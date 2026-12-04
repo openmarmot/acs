@@ -66,6 +66,8 @@ import {
   WORKERS,
   dailySiteFee,
   depositOf,
+  facilityScrappable,
+  scrapRefusalMessage,
   driftExchangeMid,
   clampShipCondition,
   effectiveAccel,
@@ -6017,6 +6019,9 @@ export class Simulation {
   scrapFacility(corpId: string, facilityId: string): { id: string; siteId: string; mineRight: string | null } {
     const fac = this.facility(facilityId);
     if (fac.owner_corp_id !== corpId) throw new ApiError(403, "not_owner", "You can only scrap a facility you own.");
+    if (!facilityScrappable(fac.kind)) {
+      throw new ApiError(400, "not_scrappable", scrapRefusalMessage(fac.kind));
+    }
     const site = this.siteForFacility(fac.id);
     if (!site || site.owner_corp_id !== corpId) throw new ApiError(500, "corrupt", `Facility ${fac.id} is not on a site you own.`);
     if (fac.kind === "shipyard") {

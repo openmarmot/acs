@@ -586,6 +586,61 @@ export const SITE_FEE_ADDON: Record<string, number> = {
   city: 200,
 };
 
+/** Every facility kind. SCRAPPABLE must name each one. */
+export const FACILITY_KINDS = [
+  "mine_water",
+  "mine_metal",
+  "mine_rare",
+  "extractor_organics",
+  "harvester_helium_3",
+  "refinery_propellant",
+  "refinery_metals",
+  "factory_life_support",
+  "factory_parts",
+  "factory_electronics",
+  "factory_biotech",
+  "factory_luxury",
+  "shipyard",
+  "city",
+] as const;
+
+export type FacilityKind = (typeof FACILITY_KINDS)[number];
+
+/**
+ * Whether the owner may scrap that plant. False only for a city: a city of
+ * residents is sold or left to decay, not bulldozed. A kind missing from this
+ * record stays scrappable so an older database is not newly locked.
+ */
+export const SCRAPPABLE: Record<FacilityKind, boolean> = {
+  mine_water: true,
+  mine_metal: true,
+  mine_rare: true,
+  extractor_organics: true,
+  harvester_helium_3: true,
+  refinery_propellant: true,
+  refinery_metals: true,
+  factory_life_support: true,
+  factory_parts: true,
+  factory_electronics: true,
+  factory_biotech: true,
+  factory_luxury: true,
+  shipyard: true,
+  city: false,
+};
+
+export function facilityScrappable(kind: string): boolean {
+  if ((FACILITY_KINDS as readonly string[]).includes(kind)) return SCRAPPABLE[kind as FacilityKind];
+  return true;
+}
+
+/** Player-facing refusal for POST /api/facilities/:id/scrap. */
+export function scrapRefusalMessage(kind: string): string {
+  if (kind === "city") return "Cities cannot be scrapped. Sell it or let it decay.";
+  const words = kind.replaceAll("_", " ");
+  const label = words.charAt(0).toUpperCase() + words.slice(1);
+  return `${label} facilities cannot be scrapped. Sell it or let it decay.`;
+}
+
 /** Commodities a mine claims with sites.mine_right. Order is the mineCaps key order. */
 export const MINE_DEPOSITS = ["water_ice", "metal_ore", "rare_minerals", "organics", "helium_3"] as const;
 
@@ -826,7 +881,7 @@ export function worldRules(): Record<string, unknown> {
           condition: LEGACY_FACILITY_CONDITION[row.corp] ?? 1,
           residents: cityResidentCount(CITY_RESIDENT_CAPACITY, LEGACY_FACILITY_CONDITION[row.corp] ?? 1),
         })),
-        note: "A city is a facility. It takes a site bay and is built, owned, bought, sold, and repaired like any other plant. Effective residents are round(capacity * condition) on active cities. A new corporation starts with no cities. Unmet demand does not delete residents. Seeded cities use the same legacy condition as that corporation's other plants. workersByFacility.city is 0: residents are not workers. Residents draw life_support and biotech at the per-person rates, and electronics at electronicsTonnesPerResidentPerDay, from the owner's stock on that body. A city does not post orders. On each body, min(local facility workers, effective residents) of those workers are billed at (1 - laborPoolPayrollRelief) pay. Crews and residents pay the full rate. The census still counts every person. Residents also draw luxury_goods at luxuryTonnesPerResidentPerDay from the owner's stock on that body. Cities do not post orders for it. Luxury fulfillment is luxury drawn divided by that need, from 0 to 1, and 0 when the need is 0. Every active city that owner has on the body shares one draw, so each city's fulfillment is that shared ratio. A luxury shortage does not lower condition. While a city is repairing, its recovery is recoveryPerDay times (1 + luxuryRecoveryBonus * fulfillment), still scaled by the fraction of the repair draw that landed. Its resident mint is mintPerResidentDay times (1 + luxuryMintBonus * fulfillment), and that bonus shares the purse cap.",
+        note: "A city is a facility. It takes a site bay and is built, owned, bought, sold, and repaired like any other plant. It cannot be scrapped: scrappable.city is false. Sell it or let it decay to the condition floor. Effective residents are round(capacity * condition) on active cities. A new corporation starts with no cities. Unmet demand does not delete residents. Seeded cities use the same legacy condition as that corporation's other plants. workersByFacility.city is 0: residents are not workers. Residents draw life_support and biotech at the per-person rates, and electronics at electronicsTonnesPerResidentPerDay, from the owner's stock on that body. A city does not post orders. On each body, min(local facility workers, effective residents) of those workers are billed at (1 - laborPoolPayrollRelief) pay. Crews and residents pay the full rate. The census still counts every person. Residents also draw luxury_goods at luxuryTonnesPerResidentPerDay from the owner's stock on that body. Cities do not post orders for it. Luxury fulfillment is luxury drawn divided by that need, from 0 to 1, and 0 when the need is 0. Every active city that owner has on the body shares one draw, so each city's fulfillment is that shared ratio. A luxury shortage does not lower condition. While a city is repairing, its recovery is recoveryPerDay times (1 + luxuryRecoveryBonus * fulfillment), still scaled by the fraction of the repair draw that landed. Its resident mint is mintPerResidentDay times (1 + luxuryMintBonus * fulfillment), and that bonus shares the purse cap.",
       },
       efficiency: {
         electronicsPenaltyAtZeroFulfillment: ELEC_OUTPUT_PENALTY,
@@ -844,7 +899,7 @@ export function worldRules(): Record<string, unknown> {
         laborPoolPayrollRelief: LABOR_POOL_PAYROLL_RELIEF,
         note: "The rate is this formula. The bill is the rate times payroll headcount. Headcount is total population, minus laborPoolPayrollRelief times the facility workers covered by same-corp city residents on the same body. Covered workers are min(local facility workers, effective residents). Crews and residents are not discounted. People at a body are active-facility workers, orbiting crews, and city residents. In-transit crews are charged to the corporation's home body (most local people; a tie uses the earliest body id), otherwise that ship's last body, otherwise the nearest body, otherwise earth. Paid credits enter that body's local exchange purse. Unpaid payroll shares unpaidFees and unpaid-by-body with site fees and is repaid in body-id order. Payroll does not mint credits; it moves the corporation's own credits into that purse. Capped minting from active-facility workers and city residents is separate and is described on localExchange.",
       },
-      note: "people(corp, body) is active-facility workers plus orbiting crews plus effective city residents at that body. Total population adds crews of ships in transit. Workers and crews consume electronicsTonnesPerPersonPerDay. City residents consume electronicsTonnesPerResidentPerDay. Everyone at a body consumes life_support and biotech from containers there. Ships in transit consume life_support and electronics from their hold and do not draw biotech. Unmet demand does not delete people or residents. Residents change only when a city's condition or capacity changes, or the city is scrapped, sold, or idled. City residents also draw luxury_goods at luxuryTonnesPerResidentPerDay. Missing it does not remove residents and does not change condition.",
+      note: "people(corp, body) is active-facility workers plus orbiting crews plus effective city residents at that body. Total population adds crews of ships in transit. Workers and crews consume electronicsTonnesPerPersonPerDay. City residents consume electronicsTonnesPerResidentPerDay. Everyone at a body consumes life_support and biotech from containers there. Ships in transit consume life_support and electronics from their hold and do not draw biotech. Unmet demand does not delete people or residents. Residents change only when a city's condition or capacity changes, or the city is sold or idled. A city cannot be scrapped. City residents also draw luxury_goods at luxuryTonnesPerResidentPerDay. Missing it does not remove residents and does not change condition.",
     },
     upkeep: {
       machineryPartsTonnesPerFacilityPerDay: PARTS_PER_FACILITY_DAY,
@@ -888,6 +943,7 @@ export function worldRules(): Record<string, unknown> {
     depositsNote:
       "Deposits do not deplete. Mine output in tonnes per day is capacity * richness * condition * population.efficiency. Richness 0, or a missing deposit, means that mine cannot be built on that body. GET /api/world/bodies lists richness and depositsDeplete: false.",
     shipClasses,
+    scrappable: { ...SCRAPPABLE },
     production,
     build: Object.entries(BUILD).map(([id, recipe]) => {
       const spec = recipe.shipClass ? SHIP_CLASSES[recipe.shipClass] : undefined;
@@ -928,7 +984,7 @@ export function worldRules(): Record<string, unknown> {
         organicsMines: caps.organics,
         helium3Mines: caps.helium,
       })),
-      note: "An owned facility plot pays baseCreditsPerDay, plus addOnCreditsPerDay for the plant standing on it. An empty plot, and a facility job that has not finished, pay the base only. The fee does not scale with condition. It accrues with the sim tick the same way rent does, against the credit balance, and can drive credits below 0. unpaidFees is the part of those fees, and of payroll, the local exchange has not received. The credits that were paid enter the purse of the body the site stands on. A later payment of unpaidFees returns to those same body purses. The exchange is not a corporation. Actions that cost credits are refused when credits are at or below 0, and when the balance after the cost would be below 0. Incoming credits pay unpaidFees first. Warehouses and ships do not use plots. A body missing from caps has site cap 0. Null mine caps mean that deposit is not on the body. Occupied plots are owned sites. Unclaimed capacity is not owned and pays nothing. POST /api/construction of a facility without siteId claims a new plot. siteId builds on an empty plot that corporation already owns. Scrap removes the plant and keeps the plot and any mine right. assetType site lists an empty plot.",
+      note: "An owned facility plot pays baseCreditsPerDay, plus addOnCreditsPerDay for the plant standing on it. An empty plot, and a facility job that has not finished, pay the base only. The fee does not scale with condition. It accrues with the sim tick the same way rent does, against the credit balance, and can drive credits below 0. unpaidFees is the part of those fees, and of payroll, the local exchange has not received. The credits that were paid enter the purse of the body the site stands on. A later payment of unpaidFees returns to those same body purses. The exchange is not a corporation. Actions that cost credits are refused when credits are at or below 0, and when the balance after the cost would be below 0. Incoming credits pay unpaidFees first. Warehouses and ships do not use plots. A body missing from caps has site cap 0. Null mine caps mean that deposit is not on the body. Occupied plots are owned sites. Unclaimed capacity is not owned and pays nothing. POST /api/construction of a facility without siteId claims a new plot. siteId builds on an empty plot that corporation already owns. Scrap removes a scrappable plant and keeps the plot and any mine right. scrappable is false for a city, and that scrap is refused with not_scrappable without changing the plant. assetType site lists an empty plot.",
     },
   };
 }

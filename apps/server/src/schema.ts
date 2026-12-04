@@ -30,6 +30,7 @@ import {
   EXCHANGE_MINT_PURSE_CAP_PER_SITE,
   PAYROLL_SCALE_POP,
   REFERENCE_PRICES,
+  SCRAPPABLE,
   SEEDED_YARD_PRICES,
 } from "./content.js";
 
@@ -125,7 +126,7 @@ const routes: ApiRoute[] = [
     path: "/api/world/recipes",
     authRequired: false,
     summary:
-      "Build recipes, production, upkeep, facility condition (machinery_parts degradation, repair draw, city upkeep, luxury recovery bonus, and legacy seed), ship condition (transit wear, port and shipyard repair, legacy hulls, and Isp and acceleration scaling), ship classes, exchange fee, reference prices, local exchange spread, clamp, daily drift, and purse mint (mintPerWorkerDay, mintPerResidentDay, luxury mint bonus, mintPurseCapPerSite), city facilities and luxury_goods consumption, facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
+      "Build recipes, production, upkeep, facility condition (machinery_parts degradation, repair draw, city upkeep, luxury recovery bonus, and legacy seed), ship condition (transit wear, port and shipyard repair, legacy hulls, and Isp and acceleration scaling), ship classes, exchange fee, reference prices, local exchange spread, clamp, daily drift, and purse mint (mintPerWorkerDay, mintPerResidentDay, luxury mint bonus, mintPurseCapPerSite), city facilities and luxury_goods consumption, per-kind scrappable (false only for city), facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
     exampleRequest: null,
     exampleResponse: {
       commodities: [...COMMODITIES],
@@ -158,6 +159,7 @@ const routes: ApiRoute[] = [
         { facilityKind: "factory_luxury", output: "luxury_goods", inputsPerTonneOutput: { rare_minerals: 0.5, organics: 0.4, electronics: 0.1 } },
       ],
       shipClasses: {},
+      scrappable: { ...SCRAPPABLE },
       facilitySites: {
         baseCreditsPerDay: 25,
         addOnCreditsPerDay: { shipyard: 400, extractor_organics: 45, harvester_helium_3: 60, factory_biotech: 130, factory_luxury: 140 },
@@ -664,7 +666,7 @@ const routes: ApiRoute[] = [
     path: "/api/facilities/:id/scrap",
     authRequired: true,
     summary:
-      "Owner scraps a plant. The plant is deleted and unlisted. The empty site and its mine right stay. No refund. Refused while a construction job is pointed at that site. Refused with yard_busy while that shipyard is building a ship.",
+      "Owner scraps a plant. The plant is deleted and unlisted. The empty site and its mine right stay. No refund. Refused with not_scrappable when scrappable for that kind is false. A city cannot be scrapped: the message is \"Cities cannot be scrapped. Sell it or let it decay.\" and the facility is left unchanged. Refused while a construction job is pointed at that site. Refused with yard_busy while that shipyard is building a ship.",
     exampleRequest: { path: { id: "fac_x" }, headers: json, body: {} },
     exampleResponse: { id: "fac_x", siteId: "site_x", mineRight: "metal_ore" },
   },
