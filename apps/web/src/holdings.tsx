@@ -73,10 +73,24 @@ export interface YardOnBody extends YardFact {
   bodyId: string;
 }
 
+/** Cities cannot be scrapped. The server flag is SCRAPPABLE; this only hides the button. */
+function facilityCanBeScrapped(kind: string | null | undefined): boolean {
+  return kind !== "city";
+}
+
+function LockedScrapNote() {
+  return (
+    <span className="muted" data-scrap="locked">
+      Cities cannot be scrapped. Sell it or let it decay.
+    </span>
+  );
+}
+
 export interface HeldAsset {
   id: string;
   assetType: string;
   name: string;
+  kind: string | null;
   ownerId: string;
   ownerName: string;
   landlordId: string | null;
@@ -1062,11 +1076,12 @@ export function AssetActions(props: Auth & { asset: HeldAsset; controlId: string
   return (
     <div className="ship-actions" data-asset-actions={mine || landlord ? "own" : "other"}>
       {note && <p className="ok">{note}</p>}
-      {mine && asset.assetType === "facility" && (
+      {mine && asset.assetType === "facility" && facilityCanBeScrapped(asset.kind) && (
         <button type="button" className="textbtn" data-action="open-scrap" data-facility-id={asset.id} onClick={() => setOpen(open === "scrap" ? null : "scrap")}>
           Scrap
         </button>
       )}
+      {mine && asset.assetType === "facility" && !facilityCanBeScrapped(asset.kind) && <LockedScrapNote />}
       {mine && saleType && (
         <>
           <button type="button" className="textbtn" data-action="open-list-asset" onClick={() => setOpen(open === "list" ? null : "list")}>
@@ -1111,7 +1126,9 @@ export function AssetActions(props: Auth & { asset: HeldAsset; controlId: string
             Seize {lease.tenantName}
           </button>
         ))}
-      {open === "scrap" && asset.assetType === "facility" && <ScrapTicket {...auth} facilityId={asset.id} name={asset.name} onDone={done} onDismiss={() => setOpen(null)} />}
+      {open === "scrap" && asset.assetType === "facility" && facilityCanBeScrapped(asset.kind) && (
+        <ScrapTicket {...auth} facilityId={asset.id} name={asset.name} onDone={done} onDismiss={() => setOpen(null)} />
+      )}
       {open === "list" && saleType && (
         <ListAssetTicket {...auth} assetType={saleType} assetId={asset.id} name={asset.name} askPrice={asset.askPrice} storedTons={asset.storedTons} onDone={done} onDismiss={() => setOpen(null)} />
       )}
@@ -1224,11 +1241,12 @@ export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyV
                   Customer prices
                 </button>
               )}
-              {site.facilityId && (
+              {site.facilityId && facilityCanBeScrapped(site.facilityKind) && (
                 <button type="button" className="textbtn" data-action="open-scrap" data-facility-id={site.facilityId} onClick={() => setOpen(open === `scrap:${site.id}` ? null : `scrap:${site.id}`)}>
                   Scrap
                 </button>
               )}
+              {site.facilityId && !facilityCanBeScrapped(site.facilityKind) && <LockedScrapNote />}
               {site.empty && (
                 <button type="button" className="textbtn" data-action="open-list-site" data-site-id={site.id} onClick={() => setOpen(open === `list:${site.id}` ? null : `list:${site.id}`)}>
                   List for sale
@@ -1241,7 +1259,9 @@ export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyV
               )}
             </div>
             {open === `prices:${site.id}` && yard && <ShipyardPricesTicket {...auth} yard={yard} onDone={done} onDismiss={() => setOpen(null)} />}
-            {open === `scrap:${site.id}` && site.facilityId && <ScrapTicket {...auth} facilityId={site.facilityId} name={label} onDone={done} onDismiss={() => setOpen(null)} />}
+            {open === `scrap:${site.id}` && site.facilityId && facilityCanBeScrapped(site.facilityKind) && (
+              <ScrapTicket {...auth} facilityId={site.facilityId} name={label} onDone={done} onDismiss={() => setOpen(null)} />
+            )}
             {open === `list:${site.id}` && (
               <ListAssetTicket {...auth} assetType="site" assetId={site.id} name={label} askPrice={site.askPrice} storedTons={null} onDone={done} onDismiss={() => setOpen(null)} />
             )}
@@ -1501,13 +1521,19 @@ export function BodyHoldings(props: {
                     Customer prices
                   </button>
                 )}
-                <button type="button" className="textbtn" data-action="open-scrap" data-facility-id={row.id} onClick={() => setOpen(open === `scrap:${row.id}` ? null : `scrap:${row.id}`)}>
-                  Scrap
-                </button>
+                {facilityCanBeScrapped(row.kind) ? (
+                  <button type="button" className="textbtn" data-action="open-scrap" data-facility-id={row.id} onClick={() => setOpen(open === `scrap:${row.id}` ? null : `scrap:${row.id}`)}>
+                    Scrap
+                  </button>
+                ) : (
+                  <LockedScrapNote />
+                )}
               </div>
             )}
             {open === `prices:${row.id}` && yard && <ShipyardPricesTicket {...auth} yard={yard} onDone={done} onDismiss={() => setOpen(null)} />}
-            {open === `scrap:${row.id}` && <ScrapTicket {...auth} facilityId={row.id} name={row.name} onDone={done} onDismiss={() => setOpen(null)} />}
+            {open === `scrap:${row.id}` && facilityCanBeScrapped(row.kind) && (
+              <ScrapTicket {...auth} facilityId={row.id} name={row.name} onDone={done} onDismiss={() => setOpen(null)} />
+            )}
           </div>
         );
       })}

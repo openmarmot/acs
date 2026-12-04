@@ -83,6 +83,7 @@ function heldAsset(detail: AssetDetail): HeldAsset {
     id: detail.id,
     assetType: detail.assetType,
     name: detail.name,
+    kind: detail.kind,
     ownerId: detail.ownerId ?? "",
     ownerName: detail.ownerName,
     landlordId: detail.landlordId ?? null,

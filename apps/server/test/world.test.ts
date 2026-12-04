@@ -23,6 +23,7 @@ import {
   ELEC_PER_PERSON_DAY,
   EXCHANGE_MINT_PER_WORKER_DAY,
   EXCHANGE_MINT_PURSE_CAP_PER_SITE,
+  FACILITY_KINDS,
   FACILITY_REPAIR_PARTS_PER_DAY,
   LEGACY_BACKSTORIES,
   RETIRED_LEGACY_BACKSTORIES,
@@ -36,7 +37,9 @@ import {
   PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
   REFERENCE_PRICES,
+  SCRAPPABLE,
   SEEDED_CITIES,
+  SITE_FEE_ADDON,
   cityResidentCount,
   cityRecoveryPerDay,
   luxuryFulfillment,
@@ -3612,6 +3615,162 @@ describe("facility sites and upkeep", () => {
     expect(still.yard_id).toBe(yard.id);
     expect(job.json().creditsPaid).toBe(20000);
     expect(job.json().yardId).toBe(yard.id);
+  });
+
+  it("refuses to scrap a city, leaves it in place, and still allows a sale", async () => {
+    const ctx = await boot();
+    expect(Object.keys(SCRAPPABLE).sort()).toEqual([...FACILITY_KINDS].sort());
+    expect(Object.keys(WORKERS).sort()).toEqual([...FACILITY_KINDS].sort());
+    expect(Object.keys(SITE_FEE_ADDON).sort()).toEqual([...FACILITY_KINDS].sort());
+    expect(SCRAPPABLE.city).toBe(false);
+    for (const kind of FACILITY_KINDS) {
+      if (kind !== "city") expect(SCRAPPABLE[kind]).toBe(true);
+    }
+
+    const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    expect(rules.json().scrappable).toEqual({ ...SCRAPPABLE });
+    expect(rules.json().population.cities.note).toMatch(/cannot be scrapped/);
+    expect(rules.json().population.note).toMatch(/cannot be scrapped/);
+    expect(rules.json().population.note).not.toMatch(/city is scrapped/);
+    expect(rules.json().facilitySites.note).toMatch(/not_scrappable/);
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
+    expect(recipes.summary).toMatch(/scrappable/);
+    expect(recipes.exampleResponse.scrappable).toEqual({ ...SCRAPPABLE });
+    const scrapRoute = schema.json().routes.find((route: { path: string }) => route.path === "/api/facilities/:id/scrap");
+    expect(scrapRoute.summary).toMatch(/not_scrappable/);
+    expect(scrapRoute.summary).toMatch(/Cities cannot be scrapped/);
+    const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
+    expect(play.body).toMatch(/not_scrappable/);
+    expect(play.body).toContain("Cities cannot be scrapped. Sell it or let it decay.");
+    expect(play.body).toMatch(/It cannot be scrapped/);
+
+    const terra = await legacyToken(ctx, "Terra Directorate");
+    const buyer = await register(ctx, "City Buyer");
+    const city = ctx.sim.db.prepare("SELECT id, owner_corp_id FROM facilities WHERE name = 'Quito Hab' AND kind = 'city'").get() as {
+      id: string;
+      owner_corp_id: string;
+    };
+    const snap = () =>
+      ctx.sim.db.prepare("SELECT id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition FROM facilities WHERE id = ?").get(city.id) as {
+        id: string;
+        body_id: string;
+        owner_corp_id: string;
+        kind: string;
+        name: string;
+        capacity: number;
+        active: number;
+        ask_price: number | null;
+        condition: number;
+      };
+    const siteSnap = () =>
+      ctx.sim.db.prepare("SELECT id, body_id, owner_corp_id, facility_id, mine_right, ask_price FROM sites WHERE facility_id = ?").get(city.id) as {
+        id: string;
+        body_id: string;
+        owner_corp_id: string;
+        facility_id: string;
+        mine_right: string | null;
+        ask_price: number | null;
+      };
+    const before = snap();
+    const siteBefore = siteSnap();
+    const creditsBefore = (ctx.sim.db.prepare("SELECT credits FROM corporations WHERE id = ?").get(city.owner_corp_id) as { credits: number }).credits;
+    const scrapCount = () => (ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'scrap'").get() as { n: number }).n;
+    const scrapsBefore = scrapCount();
+
+    const outsider = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${city.id}/scrap`,
+      headers: auth(buyer.token),
+      payload: {},
+    });
+    expect(outsider.statusCode).toBe(403);
+    expect(outsider.json().error).toBe("not_owner");
+
+    const refused = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${city.id}/scrap`,
+      headers: auth(terra),
+      payload: {},
+    });
+    expect(refused.statusCode, refused.body).toBe(400);
+    expect(refused.json().error).toBe("not_scrappable");
+    expect(refused.json().message).toBe("Cities cannot be scrapped. Sell it or let it decay.");
+    expect(snap()).toEqual(before);
+    expect(siteSnap()).toEqual(siteBefore);
+    expect((ctx.sim.db.prepare("SELECT credits FROM corporations WHERE id = ?").get(city.owner_corp_id) as { credits: number }).credits).toBe(creditsBefore);
+    expect(scrapCount()).toBe(scrapsBefore);
+
+    const listed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/list",
+      headers: auth(terra),
+      payload: { assetType: "facility", assetId: city.id, price: 4000 },
+    });
+    expect(listed.statusCode, listed.body).toBe(200);
+    expect(snap().ask_price).toBe(4000);
+    const listedScrap = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${city.id}/scrap`,
+      headers: auth(terra),
+      payload: {},
+    });
+    expect(listedScrap.statusCode).toBe(400);
+    expect(listedScrap.json().error).toBe("not_scrappable");
+    expect(snap().ask_price).toBe(4000);
+    expect(snap().owner_corp_id).toBe(before.owner_corp_id);
+
+    const bought = await ctx.app.inject({
+      method: "POST",
+      url: "/api/assets/buy",
+      headers: auth(buyer.token),
+      payload: { assetType: "facility", assetId: city.id },
+    });
+    expect(bought.statusCode, bought.body).toBe(200);
+    expect(bought.json().price).toBe(4000);
+    const sold = snap();
+    expect(sold.owner_corp_id).toBe(buyer.id);
+    expect(sold.kind).toBe("city");
+    expect(sold.capacity).toBe(before.capacity);
+    expect(sold.condition).toBe(before.condition);
+    expect(sold.active).toBe(before.active);
+    expect(sold.ask_price).toBeNull();
+    expect(sold.name).toBe(before.name);
+    const siteAfter = siteSnap();
+    expect(siteAfter.id).toBe(siteBefore.id);
+    expect(siteAfter.owner_corp_id).toBe(buyer.id);
+    expect(siteAfter.facility_id).toBe(city.id);
+
+    const buyerScrap = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${city.id}/scrap`,
+      headers: auth(buyer.token),
+      payload: {},
+    });
+    expect(buyerScrap.statusCode).toBe(400);
+    expect(buyerScrap.json().error).toBe("not_scrappable");
+    expect(snap().id).toBe(city.id);
+    expect(siteSnap().facility_id).toBe(city.id);
+
+    const mine = ctx.sim.db.prepare("SELECT id FROM facilities WHERE name = 'Patagonia Ice' AND kind = 'mine_water'").get() as { id: string };
+    const mineSite = ctx.sim.db.prepare("SELECT id, mine_right FROM sites WHERE facility_id = ?").get(mine.id) as { id: string; mine_right: string };
+    const scrapped = await ctx.app.inject({
+      method: "POST",
+      url: `/api/facilities/${mine.id}/scrap`,
+      headers: auth(terra),
+      payload: {},
+    });
+    expect(scrapped.statusCode, scrapped.body).toBe(200);
+    expect(scrapped.json().mineRight).toBe("water_ice");
+    expect(ctx.sim.db.prepare("SELECT id FROM facilities WHERE id = ?").get(mine.id)).toBeUndefined();
+    const emptied = ctx.sim.db.prepare("SELECT facility_id, mine_right, owner_corp_id FROM sites WHERE id = ?").get(mineSite.id) as {
+      facility_id: string | null;
+      mine_right: string;
+      owner_corp_id: string;
+    };
+    expect(emptied.facility_id).toBeNull();
+    expect(emptied.mine_right).toBe(mineSite.mine_right);
+    expect(scrapCount()).toBe(scrapsBefore + 1);
   });
 });
 
