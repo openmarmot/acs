@@ -1,4 +1,4 @@
-import { viewBodyRadius, type BodyDef, type ViewFocus } from "@acs/astro";
+import { viewBodyRadius, type BodyDef } from "@acs/astro";
 
 /**
  * How big a system-view hull is, and how a zoom changes that size.
@@ -24,8 +24,6 @@ export const SYSTEM_VIEW_CAMERA = { x: 0, y: 48, z: 110 } as const;
  * The hull itself is not raised to meet this.
  */
 export const MIN_RETICLE_PX = 11;
-
-const SYSTEM_FOCUS: ViewFocus = { level: "system" };
 
 /**
  * World-unit height of the perspective view at `distance`.
@@ -57,7 +55,7 @@ export function pixelsForWorldLength(worldLength: number, distance: number, fovD
  * Earth's diameter in the system view. Independent of the camera.
  */
 export function systemHullWorldLength(): number {
-  return 2 * viewBodyRadius("earth", SYSTEM_FOCUS);
+  return 2 * viewBodyRadius("earth");
 }
 
 /**
@@ -87,25 +85,19 @@ export function reticleFloorScale(opts: {
 }
 
 /**
- * Display radius of a body.
+ * Display radius of a body on the solar map.
  * Planets, the Sun, and moons already use a fixed radius from `viewBodyRadius`.
  * Dwarf planets and asteroids used to raise that radius with camera distance,
  * up to 3/4 of Mercury, so a close zoom-out held them at about 3.2px. That is
  * the same compensation as the old hull. They now keep that Mercury cap as a
  * fixed exaggeration, still smaller than Mercury, and the camera scales them
- * with everything else. Planet and moon focuses are unchanged.
+ * with everything else.
+ * A station keeps its true radius. It is a few kilometers across, so the
+ * observer draws a marker instead of enlarging the mesh.
  */
-/**
- * A station's catalog radius is a habitat a few kilometers across. In the
- * Earth view that would be a point. This floor keeps the station readable
- * beside the Moon. A focused station is already magnified past the floor.
- */
-const STATION_LOCAL_FLOOR = 0.5;
-
-export function shownBodyRadius(body: BodyDef, focus: ViewFocus): number {
-  const real = viewBodyRadius(body.id, focus);
-  if (body.kind === "station" && focus.level !== "system") return Math.max(real, STATION_LOCAL_FLOOR);
-  if (focus.level !== "system" || (body.kind !== "dwarf" && body.kind !== "asteroid")) return real;
-  const cap = viewBodyRadius("mercury", focus) * 0.75;
+export function shownBodyRadius(body: BodyDef): number {
+  const real = viewBodyRadius(body.id);
+  if (body.kind !== "dwarf" && body.kind !== "asteroid") return real;
+  const cap = viewBodyRadius("mercury") * 0.75;
   return Math.max(real, cap);
 }

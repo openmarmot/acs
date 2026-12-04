@@ -17,13 +17,6 @@ import {
 } from "@acs/astro";
 import { framesLocally } from "./solarSystem.ts";
 
-/**
- * A coasting hull is drawn in a planet or moon focus only while its display
- * position stays inside this radius. Moon-Earth sits near 28 at the outer
- * moon, so 46 covers that arc with room for the Lambert bulge.
- */
-export const COAST_DRAW_RANGE = 46;
-
 export interface ShipFix {
   state: string;
   bodyId: string;
@@ -100,14 +93,9 @@ export function arcSampleInBounds(arc: FlightArc, at: number): boolean {
  * The nose follows `arcVelocity` through the same radial map as the trail,
  * so a bad finite-difference chord cannot yaw the hull.
  */
-export function coastAhead(arc: FlightArc, t: number, focus: ViewFocus): Vec3 {
+export function coastAhead(arc: FlightArc, t: number): Vec3 {
   const at = sampleAt(arc, t);
-  const helioV = arcVelocity(arc, at);
-  if (focus.level === "system") return displayTangent(arcViewHelio(arc, at, at), helioV, focus);
-  const parent = viewCenterId(focus);
-  const relP = sub(arcViewHelio(arc, at, at), position(parent, at));
-  const relV = sub(helioV, bodyState(parent, at).v);
-  return displayTangent(relP, relV, focus);
+  return displayTangent(arcViewHelio(arc, at, at), arcVelocity(arc, at));
 }
 
 /** Where to draw the hull. Parked ships, including future departures, use the body. */
@@ -118,18 +106,6 @@ export function shipDrawHelio(ship: ShipFix, t: number, viewTime = t): Vec3 {
   } catch {
     return { x: 0, y: 0, z: 0 };
   }
-}
-
-export function viewCenterId(focus: ViewFocus): string {
-  if (focus.level === "planet") return focus.id;
-  if (focus.level === "moon") return getBody(focus.id).parentId ?? focus.id;
-  return "sun";
-}
-
-/** Trails follow the frame they were solved in. A heliocentric arc is a system-view trail. */
-export function trailInView(flight: FlightArc, focus: ViewFocus): boolean {
-  if (focus.level === "system") return true;
-  return flight.frameId === viewCenterId(focus);
 }
 
 function focusOnBody(bodyId: string): { focus: ViewFocus; selectedId: string } {
@@ -145,10 +121,12 @@ function focusOnBody(bodyId: string): { focus: ViewFocus; selectedId: string } {
 
 /**
  * Camera target for a chosen ship.
- * Orbiting (and waiting to depart) focuses the body the ship is at.
- * An in-transit ship focuses the arc's frame: the system view for a
- * heliocentric transfer, and that planet or moon for a local one. The system
- * map's square-root scale crushes a Moon–Earth coast onto Earth's disk.
+ * Orbiting (and waiting to depart) selects the body the ship is at.
+ * An in-transit ship selects the arc's frame: the Sun for a heliocentric
+ * transfer, and that planet or moon for a local one. The panel follows that
+ * selection. The scene stays on the solar map and flies the camera to the hull.
+ * The square-root scale crushes a Moon–Earth coast onto Earth's disk, and the
+ * hull is parked just outside that disk.
  */
 export function placeShip(ship: ShipFix, t: number): ShipPlacement {
   if (!isCoasting(ship, t) || !ship.flight) {
