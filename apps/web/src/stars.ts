@@ -1,13 +1,26 @@
 import * as THREE from "three";
 
 /**
- * The camera cannot dolly past this. The star shell sits outside it, so a star
- * can never pass in front of the lens. A size-attenuated point that close is
- * drawn as a large untextured square: gl_PointSize divides by view depth.
+ * OrbitControls dolly limit, measured from the focus target.
+ * A station focus can still sit far from the origin: magnification that
+ * brings a few-kilometer habitat up to moon size parks Earth-Moon L5 about
+ * 30,000 units out, past any origin-centered shell. The shell is recentered
+ * on the camera instead, so this limit does not have to keep the lens inside
+ * the sky. It still stops a zoom-out from running the system off the number line.
  */
 export const CAMERA_MAX_DISTANCE = 6000;
 
-/** Backdrop radius, comfortably beyond the farthest camera dolly. */
+/**
+ * Observer clip planes. The shell is anchored to the camera and has to sit
+ * strictly between them, or the far plane slices the sky into a disc.
+ */
+export const CAMERA_NEAR = 0.08;
+export const CAMERA_FAR = 80_000;
+
+/**
+ * Backdrop radius. Far enough that a star stays a point, near enough that
+ * `CAMERA_FAR` cannot clip the shell once it follows the lens.
+ */
 export const STAR_SHELL_RADIUS = 12_000;
 
 /** Screen size of the fine background field. Stars do not grow as the camera moves. */
@@ -179,7 +192,11 @@ function layerPoints(positions: Float32Array, colors: THREE.BufferAttribute, siz
     depthWrite: false,
     vertexColors: true,
   });
-  return new THREE.Points(geometry, material);
+  const points = new THREE.Points(geometry, material);
+  // The lens sits at the shell's center. A bounding-sphere test against that
+  // camera is the near-plane edge case this sky should never depend on.
+  points.frustumCulled = false;
+  return points;
 }
 
 function heroTint(random: () => number): string {
@@ -187,10 +204,15 @@ function heroTint(random: () => number): string {
   return HERO_TINTS[index] ?? "#ffffff";
 }
 
-/** Two layers on a shell the camera cannot reach. Pixel size does not grow with zoom. */
+/**
+ * Two layers on a shell the camera cannot reach. Pixel size does not grow with zoom.
+ * The group is not added to the world scene: draw it before the bodies, then
+ * clear depth, so a planet farther than the shell cannot hide behind the points.
+ */
 export function createStarfield(): THREE.Group {
   const map = starDot();
   const group = new THREE.Group();
+  group.frustumCulled = false;
   group.add(
     layerPoints(
       galacticPositions(STAR_COUNT, STAR_SHELL_RADIUS, starRandom(0xa5c0c1)),
@@ -213,6 +235,15 @@ export function createStarfield(): THREE.Group {
     ),
   );
   return group;
+}
+
+/**
+ * Recenter the shell on the lens. Position only: rotating with the camera
+ * would freeze the stars on the screen. Call this after the camera moves
+ * and before the sky pass.
+ */
+export function anchorStarfield(stars: THREE.Group, cameraPosition: THREE.Vector3): void {
+  stars.position.copy(cameraPosition);
 }
 
 export function disposeStarfield(stars: THREE.Group): void {

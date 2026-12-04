@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as THREE from "three";
 import {
+  CAMERA_FAR,
   CAMERA_MAX_DISTANCE,
+  CAMERA_NEAR,
   STAR_COUNT,
   STAR_HERO_COUNT,
   STAR_HERO_PIXEL_SIZE,
   STAR_PIXEL_SIZE,
   STAR_SHELL_RADIUS,
+  anchorStarfield,
   galacticPositions,
   starShellPositions,
 } from "../src/stars.ts";
@@ -32,7 +36,10 @@ function assertOnShell(data: Float32Array, count: number): void {
 }
 
 test("every star sits on a shell the camera cannot reach", () => {
+  assert.ok(CAMERA_NEAR > 0);
+  assert.ok(STAR_SHELL_RADIUS > CAMERA_NEAR);
   assert.ok(STAR_SHELL_RADIUS > CAMERA_MAX_DISTANCE);
+  assert.ok(STAR_SHELL_RADIUS < CAMERA_FAR);
   assert.ok(STAR_PIXEL_SIZE > 0 && STAR_PIXEL_SIZE <= 2.5);
   assert.ok(STAR_HERO_PIXEL_SIZE > STAR_PIXEL_SIZE && STAR_HERO_PIXEL_SIZE <= 4);
   const count = 480;
@@ -54,4 +61,19 @@ test("every star sits on a shell the camera cannot reach", () => {
 test("the galactic band stays on that same shell", () => {
   const count = 900;
   assertOnShell(galacticPositions(count, STAR_SHELL_RADIUS, lcg(11), 0.35), count);
+});
+
+test("the shell recenters on the camera without picking up its rotation", () => {
+  const stars = new THREE.Group();
+  stars.position.set(1, 2, 3);
+  const camera = new THREE.Vector3(29_390, 1.6, -4);
+  anchorStarfield(stars, camera);
+  assert.equal(stars.position.x, camera.x);
+  assert.equal(stars.position.y, camera.y);
+  assert.equal(stars.position.z, camera.z);
+  assert.equal(stars.rotation.x, 0);
+  assert.equal(stars.rotation.y, 0);
+  assert.equal(stars.rotation.z, 0);
+  camera.set(0, 48, 110);
+  assert.equal(stars.position.x, 29_390);
 });
