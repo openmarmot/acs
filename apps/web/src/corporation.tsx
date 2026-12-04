@@ -5,7 +5,7 @@ import type { AssetRef } from "./asset";
 import { DealDesk } from "./deals";
 import { formatCredits, type SiteView } from "./control";
 import { ConditionMark } from "./condition";
-import { bodyLabel, flightBlurb, formatGoods, formatTons, formatWhen, statusLabel } from "./format";
+import { bodyLabel, flightBlurb, formatGoods, formatTons, formatWhen, luxuryLine, statusLabel } from "./format";
 import { KindBadge, kindOf } from "./kindBadge";
 import { displayColor } from "./shipShape";
 
@@ -28,7 +28,17 @@ export interface CorpLocation {
   kind: "body" | "in_transit";
   bodyId: string | null;
   name: string;
-  facilities: Array<{ id: string; name: string; kind: string; condition: number; active: boolean; askPrice: number | null; residents?: number }>;
+  facilities: Array<{
+    id: string;
+    name: string;
+    kind: string;
+    condition: number;
+    active: boolean;
+    askPrice: number | null;
+    residents?: number;
+    luxuryNeedPerDay?: number;
+    luxuryFulfillment?: number;
+  }>;
   warehouses: Array<{
     id: string;
     name: string;
@@ -60,6 +70,8 @@ export interface CorpCity {
   condition: number;
   capacity: number;
   residents: number;
+  luxuryNeedPerDay?: number;
+  luxuryFulfillment?: number;
 }
 
 export interface CorpResident {
@@ -219,6 +231,7 @@ function LocationBlock(props: {
             {" "}
             · {row.kind.replaceAll("_", " ")}
             {row.kind === "city" && typeof row.residents === "number" ? ` · ${row.residents.toLocaleString()} residents` : ""}
+            {row.kind === "city" ? ` · ${luxuryLine(row.luxuryNeedPerDay ?? 0, row.luxuryFulfillment ?? 0)}` : ""}
             {row.active ? "" : " · idle"}
             {row.askPrice != null ? ` · listed ${Math.round(row.askPrice).toLocaleString()} cr` : ""}
           </span>
@@ -420,6 +433,17 @@ export function CorpPanel(props: {
             payroll <b>{formatCredits(payrollPerDay)}</b> cr/day
             {payrollPerPersonDay > 0 ? ` (${formatCredits(payrollPerPersonDay)} cr/person/day)` : ""}
           </p>
+        )}
+        {props.detail && residents.some((row) => row.cities.length > 0) && (
+          <ul className="feed" data-luxury-cities="true">
+            {residents.flatMap((row) =>
+              row.cities.map((city) => (
+                <li key={city.id} data-city-id={city.id} data-luxury-need={city.luxuryNeedPerDay ?? 0} data-luxury-fulfillment={city.luxuryFulfillment ?? 0}>
+                  {city.name} · {bodyLabel(row.bodyId)} · {city.residents.toLocaleString()} residents · {luxuryLine(city.luxuryNeedPerDay ?? 0, city.luxuryFulfillment ?? 0)}
+                </li>
+              )),
+            )}
+          </ul>
         )}
         {props.detail && payrollBodies.length > 0 && (
           <p className="muted" data-payroll-bodies={payrollBodies.length}>

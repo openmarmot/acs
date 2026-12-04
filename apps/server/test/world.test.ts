@@ -29,12 +29,18 @@ import {
   LEGACY_FACILITY_CONDITION,
   LEGACY_SHIP_CONDITION,
   LIFE_PER_PERSON_DAY,
+  LUXURY_MINT_BONUS,
+  LUXURY_PER_RESIDENT_DAY,
+  LUXURY_RECOVERY_BONUS,
   MINE_DEPOSITS,
   PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
   REFERENCE_PRICES,
   SEEDED_CITIES,
   cityResidentCount,
+  cityRecoveryPerDay,
+  luxuryFulfillment,
+  residentMintScale,
   payrollBillPeople,
   SEEDED_YARD_PRICES,
   SHIP_CLASSES,
@@ -3621,6 +3627,7 @@ function settleMintConditions(ctx: AppContext): void {
 /**
  * Worker mint over an advance, assuming condition stays put and same-step fees do not eat the cap room.
  * Matches economy's 6-hour steps and purse rounding. Call it before advance().
+ * Assumes luxury fulfillment is 0. Stocked luxury_goods raises the resident mint above this forecast.
  */
 function forecastWorkerMint(ctx: AppContext, dtSeconds: number, bodyId?: string): number {
   const rows = ctx.sim.db.prepare("SELECT body_id, kind, capacity, condition FROM facilities WHERE active = 1").all() as Array<{
@@ -3682,7 +3689,7 @@ describe("local exchange", () => {
   it("publishes reference prices and keeps every recipe in the black", async () => {
     const ctx = await boot();
     const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
-    expect(COMMODITIES).toHaveLength(11);
+    expect(COMMODITIES).toHaveLength(12);
     expect(rules.json().commodities).toEqual([...COMMODITIES]);
     expect(rules.json().referencePrices).toEqual({ ...REFERENCE_PRICES });
     expect(REFERENCE_PRICES.organics).toBe(90);
@@ -6610,5 +6617,222 @@ describe("Earth-Moon L5 station", () => {
     expect(terra.json().backstory).toBe(LEGACY_BACKSTORIES["Terra Directorate"]);
     const mars = await second.app.inject({ method: "GET", url: `/api/corporations/${marsId}` });
     expect(mars.json().backstory).toBe("Mars keeps its own words.");
+  });
+});
+
+describe("luxury goods", () => {
+  const upkeep = { life_support: 20, electronics: 2, biotech: 2, machinery_parts: 5 };
+
+  function conditionOf(ctx: AppContext, id: string): number {
+    return (ctx.sim.db.prepare("SELECT condition FROM facilities WHERE id = ?").get(id) as { condition: number }).condition;
+  }
+
+  it("publishes the commodity, the factory, and the city bonuses", async () => {
+    const ctx = await boot();
+    expect(COMMODITIES).toContain("luxury_goods");
+    expect(REFERENCE_PRICES.luxury_goods).toBe(2500);
+    expect(REFERENCE_PRICES.luxury_goods).toBeGreaterThan(REFERENCE_PRICES.biotech);
+    expect(REFERENCE_PRICES.luxury_goods).toBeGreaterThan(REFERENCE_PRICES.electronics);
+    expect(LUXURY_PER_RESIDENT_DAY).toBe(0.0002);
+    expect(LUXURY_RECOVERY_BONUS).toBe(0.5);
+    expect(LUXURY_MINT_BONUS).toBe(0.25);
+    expect(cityRecoveryPerDay(0)).toBe(CONDITION_RECOVER_PER_DAY);
+    expect(cityRecoveryPerDay(1)).toBeCloseTo(CONDITION_RECOVER_PER_DAY * 1.5, 8);
+    expect(cityRecoveryPerDay(0.5)).toBeCloseTo(CONDITION_RECOVER_PER_DAY * 1.25, 8);
+    expect(residentMintScale(0)).toBe(1);
+    expect(residentMintScale(1)).toBe(1.25);
+    expect(residentMintScale(0.5)).toBe(1.125);
+    expect(luxuryFulfillment(0, 1)).toBe(0);
+    expect(luxuryFulfillment(1, 0)).toBe(0);
+    expect(luxuryFulfillment(0.5, 1)).toBe(0.5);
+    expect(luxuryFulfillment(2, 1)).toBe(1);
+    expect(WORKERS.factory_luxury).toBe(40);
+    expect(TRANSFORMS.factory_luxury).toEqual({ out: "luxury_goods", inputs: { rare_minerals: 0.5, organics: 0.4, electronics: 0.1 } });
+    expect(BUILD.factory_luxury).toMatchObject({
+      facilityKind: "factory_luxury",
+      days: 6,
+      credits: 26000,
+      capacity: 1.5,
+      materials: { refined_metals: 10, machinery_parts: 6, electronics: 3 },
+    });
+    const revenue = REFERENCE_PRICES.luxury_goods;
+    const cost = 0.5 * REFERENCE_PRICES.rare_minerals + 0.4 * REFERENCE_PRICES.organics + 0.1 * REFERENCE_PRICES.electronics;
+    expect(revenue - cost).toBeGreaterThan(0);
+
+    const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    expect(rules.json().commodities).toContain("luxury_goods");
+    expect(rules.json().referencePrices.luxury_goods).toBe(2500);
+    expect(rules.json().localExchange.baseTargetTonsAtSiteCap10.luxury_goods).toBe(8);
+    expect(rules.json().population.luxuryTonnesPerResidentPerDay).toBe(LUXURY_PER_RESIDENT_DAY);
+    expect(rules.json().population.cities.luxuryRecoveryBonus).toBe(0.5);
+    expect(rules.json().population.cities.luxuryMintBonus).toBe(0.25);
+    expect(rules.json().condition.recoveryPerDay).toBe(CONDITION_RECOVER_PER_DAY);
+    expect(rules.json().condition.cityLuxuryRecoveryBonus).toBe(0.5);
+    expect(rules.json().localExchange.mintPerResidentDay).toBe(EXCHANGE_MINT_PER_RESIDENT_DAY);
+    expect(rules.json().localExchange.mintPurseCapPerSite).toBe(EXCHANGE_MINT_PURSE_CAP_PER_SITE);
+    const luxury = rules.json().production.find((row: { facilityKind: string }) => row.facilityKind === "factory_luxury");
+    expect(luxury.output).toBe("luxury_goods");
+    expect(luxury.workers).toBe(40);
+    expect(luxury.inputsPerTonneOutput).toEqual({ rare_minerals: 0.5, organics: 0.4, electronics: 0.1 });
+
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
+    expect(recipes.exampleResponse.commodities).toContain("luxury_goods");
+    expect(recipes.exampleResponse.referencePrices.luxury_goods).toBe(2500);
+    expect(recipes.exampleResponse.population.luxuryTonnesPerResidentPerDay).toBe(LUXURY_PER_RESIDENT_DAY);
+    expect(recipes.exampleResponse.population.cities.luxuryMintBonus).toBe(LUXURY_MINT_BONUS);
+    expect(recipes.exampleResponse.population.cities.luxuryRecoveryBonus).toBe(LUXURY_RECOVERY_BONUS);
+    expect(recipes.exampleResponse.condition.cityLuxuryRecoveryBonus).toBe(LUXURY_RECOVERY_BONUS);
+
+    const plants = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE kind = 'factory_luxury'").get() as { n: number };
+    expect(plants.n).toBe(0);
+    const stocked = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM lots WHERE commodity = 'luxury_goods'").get() as { n: number };
+    expect(stocked.n).toBe(0);
+    expect(exchangeTons(ctx, "earth", "luxury_goods")).toBe(0);
+  });
+
+  it("draws luxury from the owner's stock, reports fulfillment per city, and posts no orders", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Jewelers");
+    insertCity(ctx, "fac_lux_a", corp.id, "vesta", 1000, 1);
+    insertCity(ctx, "fac_lux_b", corp.id, "vesta", 1000, 1);
+    stockAt(ctx, corp.id, "vesta", { ...upkeep, luxury_goods: 0.2 });
+    stockAt(ctx, corp.id, "ceres", { luxury_goods: 1 });
+    const beforeOrders = (ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM orders WHERE corp_id = ?").get(corp.id) as { n: number }).n;
+    const detail = await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_lux_a" });
+    expect(detail.json().luxuryNeedPerDay).toBeCloseTo(1000 * LUXURY_PER_RESIDENT_DAY, 6);
+    expect(detail.json().luxuryFulfillment).toBeCloseTo(0.5, 6);
+    const profile = await ctx.app.inject({ method: "GET", url: `/api/corporations/${corp.id}` });
+    const cities = profile.json().residents[0].cities as Array<{ id: string; luxuryNeedPerDay: number; luxuryFulfillment: number }>;
+    expect(cities.map((city) => city.id).sort()).toEqual(["fac_lux_a", "fac_lux_b"]);
+    for (const city of cities) {
+      expect(city.luxuryNeedPerDay).toBeCloseTo(0.2, 6);
+      expect(city.luxuryFulfillment).toBeCloseTo(0.5, 6);
+    }
+    const snap = await ctx.app.inject({ method: "GET", url: "/api/world/snapshot" });
+    const shown = snap.json().facilities.find((row: { id: string }) => row.id === "fac_lux_b");
+    expect(shown.luxuryNeedPerDay).toBeCloseTo(0.2, 6);
+    expect(shown.luxuryFulfillment).toBeCloseTo(0.5, 6);
+
+    ctx.sim.advance(6 * 3600);
+    const stepNeed = 2000 * LUXURY_PER_RESIDENT_DAY * 0.25;
+    expect(heldTons(ctx, "Jewelers", "vesta", "luxury_goods")).toBeCloseTo(0.2 - stepNeed, 6);
+    expect(heldTons(ctx, "Jewelers", "ceres", "luxury_goods")).toBeCloseTo(1, 6);
+    const orders = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM orders WHERE corp_id = ?").get(corp.id) as { n: number };
+    const standing = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM standing_orders WHERE corp_id = ?").get(corp.id) as { n: number };
+    expect(orders.n).toBe(beforeOrders);
+    expect(standing.n).toBe(0);
+
+    const reserved = await register(ctx, "Locked Jewels");
+    insertCity(ctx, "fac_lux_lock", reserved.id, "psyche", 1000, 1);
+    stockAt(ctx, reserved.id, "psyche", { ...upkeep, luxury_goods: 1 });
+    ctx.sim.db.prepare("UPDATE lots SET reserved_tons = tons WHERE container_id = ? AND commodity = 'luxury_goods'").run(`box_${reserved.id}_psyche`);
+    const locked = await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_lux_lock" });
+    expect(locked.json().luxuryFulfillment).toBe(0);
+    ctx.sim.advance(6 * 3600);
+    expect(heldTons(ctx, "Locked Jewels", "psyche", "luxury_goods")).toBeCloseTo(1, 6);
+  });
+
+  it("scales recovery and the resident mint with fulfillment, and leaves a dry city unchanged", async () => {
+    const ctx = await boot();
+    const dry = await register(ctx, "No Jewels");
+    const half = await register(ctx, "Half Jewels");
+    const full = await register(ctx, "Full Jewels");
+    const plain = await register(ctx, "Plain Pit");
+    insertCity(ctx, "fac_dry_city", dry.id, "vesta", 1000, 0.4);
+    insertCity(ctx, "fac_half_city", half.id, "ceres", 1000, 0.4);
+    insertCity(ctx, "fac_full_city", full.id, "pallas", 1000, 0.4);
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES ('fac_plain_pit', 'pallas', ?, 'mine_metal', 'Pit', 10, 1, NULL, 0.4, ?)",
+      )
+      .run(plain.id, ctx.sim.simTime);
+    const residents = cityResidentCount(1000, 0.4);
+    const stepNeed = residents * LUXURY_PER_RESIDENT_DAY * 0.25;
+    stockAt(ctx, dry.id, "vesta", upkeep);
+    stockAt(ctx, half.id, "ceres", { ...upkeep, luxury_goods: stepNeed * 0.5 });
+    stockAt(ctx, full.id, "pallas", { ...upkeep, luxury_goods: stepNeed });
+    stockAt(ctx, plain.id, "pallas", { ...upkeep, luxury_goods: 5 });
+    ctx.sim.advance(6 * 3600);
+    const base = CONDITION_RECOVER_PER_DAY * 0.25;
+    expect(conditionOf(ctx, "fac_dry_city")).toBeCloseTo(0.4 + base, 6);
+    expect(conditionOf(ctx, "fac_half_city")).toBeCloseTo(0.4 + cityRecoveryPerDay(0.5) * 0.25, 6);
+    expect(conditionOf(ctx, "fac_full_city")).toBeCloseTo(0.4 + cityRecoveryPerDay(1) * 0.25, 6);
+    expect(conditionOf(ctx, "fac_plain_pit")).toBeCloseTo(0.4 + base, 6);
+    expect(heldTons(ctx, "No Jewels", "vesta", "luxury_goods")).toBe(0);
+    expect(heldTons(ctx, "Half Jewels", "ceres", "luxury_goods")).toBeCloseTo(0, 6);
+    expect(heldTons(ctx, "Full Jewels", "pallas", "luxury_goods")).toBeCloseTo(0, 6);
+    expect(heldTons(ctx, "Plain Pit", "pallas", "luxury_goods")).toBeCloseTo(5, 6);
+
+    const mintDry = await register(ctx, "Mint Dry");
+    const mintFull = await register(ctx, "Mint Full");
+    insertCity(ctx, "fac_mint_dry", mintDry.id, "deimos", 1000, 1);
+    insertCity(ctx, "fac_mint_full", mintFull.id, "bennu", 1000, 1);
+    stockAt(ctx, mintDry.id, "deimos", upkeep);
+    stockAt(ctx, mintFull.id, "bennu", { ...upkeep, luxury_goods: 1 });
+    const days = 0.25;
+    const payroll = (pop: number) => payrollPerPersonDay(pop) * pop * days;
+    const dryBefore = purseOf(ctx, "deimos").credits;
+    const fullBefore = purseOf(ctx, "bennu").credits;
+    ctx.sim.advance(6 * 3600);
+    const dryMint = exchangeMintCredits(0, days, dryBefore + payroll(1000), siteCapsFor("deimos").sites, 1000);
+    const fullMint = exchangeMintCredits(0, days, fullBefore + payroll(1000), siteCapsFor("bennu").sites, 1000 * residentMintScale(1));
+    expect(fullMint).toBeCloseTo(dryMint * 1.25, 6);
+    expect(purseOf(ctx, "deimos").credits - dryBefore).toBeCloseTo(payroll(1000) + dryMint, 4);
+    expect(purseOf(ctx, "bennu").credits - fullBefore).toBeCloseTo(payroll(1000) + fullMint, 4);
+    expect(conditionOf(ctx, "fac_mint_dry")).toBeCloseTo(1, 6);
+    expect(conditionOf(ctx, "fac_mint_full")).toBeCloseTo(1, 6);
+  });
+
+  it("keeps the purse cap and still drops a city that is short of biotech", async () => {
+    const ctx = await boot();
+    const capped = await register(ctx, "Capped Jewels");
+    insertCity(ctx, "fac_cap_city", capped.id, "vesta", 1000, 1);
+    stockAt(ctx, capped.id, "vesta", { ...upkeep, luxury_goods: 1 });
+    const cap = EXCHANGE_MINT_PURSE_CAP_PER_SITE * siteCapsFor("vesta").sites;
+    const payroll = payrollPerPersonDay(1000) * 1000 * 0.25;
+    const room = 100;
+    ctx.sim.db.prepare("UPDATE body_purses SET credits = ? WHERE body_id = 'vesta'").run(cap - payroll - room);
+    const before = purseOf(ctx, "vesta").credits;
+    ctx.sim.advance(6 * 3600);
+    const added = purseOf(ctx, "vesta").credits - before - payroll;
+    expect(added).toBeCloseTo(room, 4);
+    expect(added).toBeLessThan(1000 * EXCHANGE_MINT_PER_RESIDENT_DAY * 0.25 * residentMintScale(1));
+
+    const rotting = await register(ctx, "Rotting Hab");
+    const spared = await register(ctx, "Spared Hab");
+    insertCity(ctx, "fac_rot", rotting.id, "ceres", 1000, 0.8);
+    insertCity(ctx, "fac_spare", spared.id, "psyche", 1000, 0.8);
+    stockAt(ctx, rotting.id, "ceres", { life_support: 20, electronics: 2, machinery_parts: 5, luxury_goods: 1 });
+    stockAt(ctx, spared.id, "psyche", { life_support: 20, electronics: 2, machinery_parts: 5 });
+    ctx.sim.advance(86400);
+    expect(conditionOf(ctx, "fac_rot")).toBeCloseTo(0.8 - CONDITION_DROP_PER_DAY, 4);
+    expect(conditionOf(ctx, "fac_spare")).toBeCloseTo(0.8 - CONDITION_DROP_PER_DAY, 4);
+    expect(heldTons(ctx, "Rotting Hab", "ceres", "biotech")).toBe(0);
+    expect(heldTons(ctx, "Rotting Hab", "ceres", "luxury_goods")).toBeLessThan(1);
+  });
+
+  it("produces luxury_goods from rare minerals, organics, and electronics", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Atelier");
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES ('fac_atelier', 'eros', ?, 'factory_luxury', 'Atelier', 1.5, 1, NULL, 1, ?)",
+      )
+      .run(corp.id, ctx.sim.simTime);
+    stockAt(ctx, corp.id, "eros", {
+      rare_minerals: 10,
+      organics: 10,
+      electronics: 10,
+      life_support: 10,
+      biotech: 2,
+      machinery_parts: 2,
+    });
+    ctx.sim.advance(86400);
+    expect(heldTons(ctx, "Atelier", "eros", "luxury_goods")).toBeCloseTo(1.5, 4);
+    expect(heldTons(ctx, "Atelier", "eros", "rare_minerals")).toBeCloseTo(10 - 1.5 * 0.5, 4);
+    expect(heldTons(ctx, "Atelier", "eros", "organics")).toBeCloseTo(10 - 1.5 * 0.4, 4);
+    const workers = WORKERS.factory_luxury ?? 0;
+    expect(heldTons(ctx, "Atelier", "eros", "electronics")).toBeCloseTo(10 - 1.5 * 0.1 - workers * ELEC_PER_PERSON_DAY, 4);
   });
 });

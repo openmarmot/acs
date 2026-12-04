@@ -5,6 +5,9 @@ import {
   BIOTECH_PER_PERSON_DAY,
   CITY_RESIDENT_CAPACITY,
   ELECTRONICS_PER_RESIDENT_DAY,
+  LUXURY_MINT_BONUS,
+  LUXURY_PER_RESIDENT_DAY,
+  LUXURY_RECOVERY_BONUS,
   COMMODITIES,
   CONDITION_DROP_PER_DAY,
   CONDITION_FLOOR,
@@ -122,7 +125,7 @@ const routes: ApiRoute[] = [
     path: "/api/world/recipes",
     authRequired: false,
     summary:
-      "Build recipes, production, upkeep, facility condition (machinery_parts degradation, repair draw, city upkeep, and legacy seed), ship condition (transit wear, port and shipyard repair, legacy hulls, and Isp and acceleration scaling), ship classes, exchange fee, reference prices, local exchange spread, clamp, daily drift, and purse mint (mintPerWorkerDay, mintPerResidentDay, mintPurseCapPerSite), city facilities, facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
+      "Build recipes, production, upkeep, facility condition (machinery_parts degradation, repair draw, city upkeep, luxury recovery bonus, and legacy seed), ship condition (transit wear, port and shipyard repair, legacy hulls, and Isp and acceleration scaling), ship classes, exchange fee, reference prices, local exchange spread, clamp, daily drift, and purse mint (mintPerWorkerDay, mintPerResidentDay, luxury mint bonus, mintPurseCapPerSite), city facilities and luxury_goods consumption, facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
     exampleRequest: null,
     exampleResponse: {
       commodities: [...COMMODITIES],
@@ -146,21 +149,24 @@ const routes: ApiRoute[] = [
         { id: "harvester_helium_3", capacity: 3, requiresDeposit: "helium_3" },
         { id: "factory_life_support", capacity: 6 },
         { id: "factory_biotech", capacity: 2 },
+        { id: "factory_luxury", capacity: 1.5 },
         { id: "city", capacity: CITY_RESIDENT_CAPACITY },
       ],
       production: [
         { facilityKind: "factory_life_support", output: "life_support", inputsPerTonneOutput: { water_ice: 0.5, organics: 0.4, refined_metals: 0.05 } },
         { facilityKind: "factory_biotech", output: "biotech", inputsPerTonneOutput: { organics: 0.6, rare_minerals: 0.2, electronics: 0.3 } },
+        { facilityKind: "factory_luxury", output: "luxury_goods", inputsPerTonneOutput: { rare_minerals: 0.5, organics: 0.4, electronics: 0.1 } },
       ],
       shipClasses: {},
       facilitySites: {
         baseCreditsPerDay: 25,
-        addOnCreditsPerDay: { shipyard: 400, extractor_organics: 45, harvester_helium_3: 60, factory_biotech: 130 },
+        addOnCreditsPerDay: { shipyard: 400, extractor_organics: 45, harvester_helium_3: 60, factory_biotech: 130, factory_luxury: 140 },
         caps: [{ bodyId: "enceladus", sites: 4, waterMines: 2, metalMines: null, rareMines: null, organicsMines: 1, helium3Mines: null }],
       },
       population: {
         biotechTonnesPerPersonPerDay: BIOTECH_PER_PERSON_DAY,
         electronicsTonnesPerResidentPerDay: ELECTRONICS_PER_RESIDENT_DAY,
+        luxuryTonnesPerResidentPerDay: LUXURY_PER_RESIDENT_DAY,
         efficiency: {
           electronicsPenaltyAtZeroFulfillment: ELEC_OUTPUT_PENALTY,
           biotechPenaltyAtZeroFulfillment: BIOTECH_OUTPUT_PENALTY,
@@ -172,6 +178,9 @@ const routes: ApiRoute[] = [
           facilityKind: "city",
           residentCapacity: CITY_RESIDENT_CAPACITY,
           effectiveResidents: "round(capacity * condition)",
+          luxuryTonnesPerResidentPerDay: LUXURY_PER_RESIDENT_DAY,
+          luxuryRecoveryBonus: LUXURY_RECOVERY_BONUS,
+          luxuryMintBonus: LUXURY_MINT_BONUS,
           seeded: [
             { corp: "Terra Directorate", bodyId: "earth", name: "Quito Hab", residents: 450 },
             { corp: "Mars Authority", bodyId: "mars", name: "Hellas Domes", residents: 500 },
@@ -187,6 +196,7 @@ const routes: ApiRoute[] = [
         floor: CONDITION_FLOOR,
         dropPerDayAtZeroMaintenance: CONDITION_DROP_PER_DAY,
         recoveryPerDay: CONDITION_RECOVER_PER_DAY,
+        cityLuxuryRecoveryBonus: LUXURY_RECOVERY_BONUS,
         repairPartsTonnesPerFacilityPerDay: FACILITY_REPAIR_PARTS_PER_DAY,
         legacySeed: [
           { owner: "Terra Directorate", bodyId: "earth", condition: LEGACY_FACILITY_CONDITION["Terra Directorate"] },
@@ -395,7 +405,7 @@ const routes: ApiRoute[] = [
       facilityCount: 1,
       population: 4000,
       residentCount: 450,
-      residents: [{ bodyId: "earth", count: 450, cities: [{ id: "fac_city", name: "Quito Hab", condition: 0.45, capacity: 1000, residents: 450 }] }],
+      residents: [{ bodyId: "earth", count: 450, cities: [{ id: "fac_city", name: "Quito Hab", condition: 0.45, capacity: 1000, residents: 450, luxuryNeedPerDay: 0.09, luxuryFulfillment: 0 }] }],
       payrollPerPersonDay: 3.6,
       payrollPerDay: 14400,
       payrollBodies: [{ bodyId: "earth", people: 4000, perDay: 14400 }],
@@ -408,7 +418,7 @@ const routes: ApiRoute[] = [
     path: "/api/facilities/:id",
     authRequired: false,
     summary:
-      "One facility. capacity is this plant's stored rate at condition 1, not the build recipe. tonnesPerDay multiplies by condition. Legacy seeded plants start below 1. A newly built plant starts at 1. refinery_propellant output is stored in the owner's warehouse, then a rented bay, and stops when that ground room is full. It does not enter a ship tank or a dry hold.",
+      "One facility. capacity is this plant's stored rate at condition 1, not the build recipe. tonnesPerDay multiplies by condition. Legacy seeded plants start below 1. A newly built plant starts at 1. refinery_propellant output is stored in the owner's warehouse, then a rented bay, and stops when that ground room is full. It does not enter a ship tank or a dry hold. A city includes residents, luxuryNeedPerDay, and luxuryFulfillment.",
     exampleRequest: { path: { id: "fac_x" } },
     exampleResponse: { id: "fac_x", name: "Peak Electrolysis", kind: "refinery_propellant", capacity: 6, tonnesPerDay: 3, condition: 0.5, output: "propellant", inputs: { water_ice: 1.6 } },
   },
@@ -611,7 +621,7 @@ const routes: ApiRoute[] = [
       feeRate: 0.01,
       buyerPaid: 40400,
       sellerReceived: 40000,
-      conveyed: { tankTons: 160, cargo: { water_ice: 0, metal_ore: 0, rare_minerals: 0, organics: 0, helium_3: 0, propellant: 0, refined_metals: 0, life_support: 0, machinery_parts: 0, electronics: 0, biotech: 0 }, fuelCapacity: 160, cargoCapacity: 50, dryMassTons: 40, ispS: 900 },
+      conveyed: { tankTons: 160, cargo: { water_ice: 0, metal_ore: 0, rare_minerals: 0, organics: 0, helium_3: 0, propellant: 0, refined_metals: 0, life_support: 0, machinery_parts: 0, electronics: 0, biotech: 0, luxury_goods: 0 }, fuelCapacity: 160, cargoCapacity: 50, dryMassTons: 40, ispS: 900 },
     },
   },
   {

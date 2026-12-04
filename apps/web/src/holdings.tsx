@@ -3,7 +3,7 @@ import { BODIES, simTimeToIso } from "@acs/astro";
 import type { AssetRef } from "./asset";
 import { ConditionMark } from "./condition";
 import { classLabel } from "./fleet";
-import { bodyChoiceLabel, bodyLabel, formatGoods, formatTons, formatWhen } from "./format";
+import { bodyChoiceLabel, bodyLabel, formatGoods, formatTons, formatWhen, luxuryLine } from "./format";
 import {
   CANCEL_CONSTRUCT_NOTE,
   END_LEASE_NOTE,
@@ -106,6 +106,8 @@ interface FacilityRow {
   condition: number;
   active: boolean;
   residents?: number;
+  luxuryNeedPerDay?: number;
+  luxuryFulfillment?: number;
 }
 
 interface WarehouseRow extends SpaceStationFacts {
@@ -1486,6 +1488,7 @@ export function BodyHoldings(props: {
                 {" "}
                 · {row.kind.replaceAll("_", " ")} · {row.ownerName}
                 {row.kind === "city" && typeof row.residents === "number" ? ` · ${row.residents.toLocaleString()} residents` : ""}
+                {row.kind === "city" ? ` · ${luxuryLine(row.luxuryNeedPerDay ?? 0, row.luxuryFulfillment ?? 0)}` : ""}
                 {row.askPrice != null ? ` · listed ${formatCredits(row.askPrice)} cr` : ""}
                 {row.active ? "" : " · idle"}
               </span>

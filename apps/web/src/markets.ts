@@ -13,6 +13,7 @@ export const MARKET_COMMODITIES = [
   "machinery_parts",
   "electronics",
   "biotech",
+  "luxury_goods",
 ] as const;
 
 export interface MarketQuote {
