@@ -247,12 +247,6 @@ CREATE TABLE IF NOT EXISTS corp_history (
   warehouses INTEGER NOT NULL,
   PRIMARY KEY (sim_time, corp_id)
 );
-CREATE TABLE IF NOT EXISTS residents (
-  corp_id TEXT NOT NULL,
-  body_id TEXT NOT NULL,
-  count INTEGER NOT NULL CHECK (count >= 0),
-  PRIMARY KEY (corp_id, body_id)
-);
 CREATE INDEX IF NOT EXISTS idx_sites_body ON sites(body_id);
 CREATE INDEX IF NOT EXISTS idx_sites_owner ON sites(owner_corp_id);
 CREATE INDEX IF NOT EXISTS idx_sites_facility ON sites(facility_id);
@@ -262,7 +256,6 @@ CREATE INDEX IF NOT EXISTS idx_events_corp ON events(corp_id, id);
 CREATE INDEX IF NOT EXISTS idx_events_type_time ON events (type, sim_time, id);
 CREATE INDEX IF NOT EXISTS idx_market_history_lookup ON market_history (body_id, commodity, sim_time);
 CREATE INDEX IF NOT EXISTS idx_corp_history_lookup ON corp_history (corp_id, sim_time);
-CREATE INDEX IF NOT EXISTS idx_residents_corp ON residents (corp_id);
 `;
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
@@ -305,6 +298,13 @@ export function openDatabase(dbPath: string): DatabaseSync {
   }
   if (!hasColumn(db, "ships", "condition")) {
     db.exec("ALTER TABLE ships ADD COLUMN condition REAL NOT NULL DEFAULT 1");
+  }
+  const legacyResidents = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'residents'").get();
+  if (legacyResidents) {
+    db.close();
+    throw new Error(
+      "This database still has the residents table. Cities replaced static residents, and an existing world is not migrated. Delete the database and start a fresh world.",
+    );
   }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_corporations_token ON corporations(token)");
   // Events written before participants existed still name one corporation in corp_id.

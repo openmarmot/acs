@@ -3,6 +3,8 @@ import {
   BASE_PAYROLL_PER_PERSON_DAY,
   BIOTECH_OUTPUT_PENALTY,
   BIOTECH_PER_PERSON_DAY,
+  CITY_RESIDENT_CAPACITY,
+  ELECTRONICS_PER_RESIDENT_DAY,
   COMMODITIES,
   CONDITION_DROP_PER_DAY,
   CONDITION_FLOOR,
@@ -21,6 +23,7 @@ import {
   SHIP_TRANSIT_WEAR_PER_DAY,
   SHIPYARD_REPAIR_FACTOR,
   EXCHANGE_MINT_PER_WORKER_DAY,
+  EXCHANGE_MINT_PER_RESIDENT_DAY,
   EXCHANGE_MINT_PURSE_CAP_PER_SITE,
   PAYROLL_SCALE_POP,
   REFERENCE_PRICES,
@@ -119,7 +122,7 @@ const routes: ApiRoute[] = [
     path: "/api/world/recipes",
     authRequired: false,
     summary:
-      "Build recipes, production, upkeep, facility condition (machinery_parts degradation, repair draw, and legacy seed), ship condition (transit wear, port and shipyard repair, legacy hulls, and Isp and acceleration scaling), ship classes, exchange fee, reference prices, local exchange spread, clamp, daily drift, and worker mint (mintPerWorkerDay, mintPurseCapPerSite), facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
+      "Build recipes, production, upkeep, facility condition (machinery_parts degradation, repair draw, city upkeep, and legacy seed), ship condition (transit wear, port and shipyard repair, legacy hulls, and Isp and acceleration scaling), ship classes, exchange fee, reference prices, local exchange spread, clamp, daily drift, and purse mint (mintPerWorkerDay, mintPerResidentDay, mintPurseCapPerSite), city facilities, facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
     exampleRequest: null,
     exampleResponse: {
       commodities: [...COMMODITIES],
@@ -134,6 +137,7 @@ const routes: ApiRoute[] = [
         clampMax: 4,
         dailyDrift: 0.15,
         mintPerWorkerDay: EXCHANGE_MINT_PER_WORKER_DAY,
+        mintPerResidentDay: EXCHANGE_MINT_PER_RESIDENT_DAY,
         mintPurseCapPerSite: EXCHANGE_MINT_PURSE_CAP_PER_SITE,
       },
       build: [
@@ -142,6 +146,7 @@ const routes: ApiRoute[] = [
         { id: "harvester_helium_3", capacity: 3, requiresDeposit: "helium_3" },
         { id: "factory_life_support", capacity: 6 },
         { id: "factory_biotech", capacity: 2 },
+        { id: "city", capacity: CITY_RESIDENT_CAPACITY },
       ],
       production: [
         { facilityKind: "factory_life_support", output: "life_support", inputsPerTonneOutput: { water_ice: 0.5, organics: 0.4, refined_metals: 0.05 } },
@@ -155,6 +160,7 @@ const routes: ApiRoute[] = [
       },
       population: {
         biotechTonnesPerPersonPerDay: BIOTECH_PER_PERSON_DAY,
+        electronicsTonnesPerResidentPerDay: ELECTRONICS_PER_RESIDENT_DAY,
         efficiency: {
           electronicsPenaltyAtZeroFulfillment: ELEC_OUTPUT_PENALTY,
           biotechPenaltyAtZeroFulfillment: BIOTECH_OUTPUT_PENALTY,
@@ -162,11 +168,14 @@ const routes: ApiRoute[] = [
           max: 1,
         },
         payroll: { baseCreditsPerPersonPerDay: BASE_PAYROLL_PER_PERSON_DAY, scalePopulation: PAYROLL_SCALE_POP },
-        residents: {
+        cities: {
+          facilityKind: "city",
+          residentCapacity: CITY_RESIDENT_CAPACITY,
+          effectiveResidents: "round(capacity * condition)",
           seeded: [
-            { corp: "Terra Directorate", bodyId: "earth", count: 4000 },
-            { corp: "Mars Authority", bodyId: "mars", count: 1800 },
-            { corp: "Luna Compact", bodyId: "moon", count: 1200 },
+            { corp: "Terra Directorate", bodyId: "earth", name: "Quito Hab", residents: 450 },
+            { corp: "Mars Authority", bodyId: "mars", name: "Hellas Domes", residents: 500 },
+            { corp: "Luna Compact", bodyId: "moon", name: "Shackleton Hab", residents: 500 },
           ],
         },
       },
@@ -375,7 +384,7 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/corporations/:id",
     authRequired: false,
-    summary: "Public profile, including backstory, residents by body, daily payroll, and each facility's capacity and tonnesPerDay. backstory is the persona, or an empty string.",
+    summary: "Public profile, including backstory, city residents by body, daily payroll, and each facility's capacity and tonnesPerDay. backstory is the persona, or an empty string.",
     exampleRequest: { path: { id: "corp_x" } },
     exampleResponse: {
       id: "corp_x",
@@ -385,12 +394,12 @@ const routes: ApiRoute[] = [
       shipCount: 1,
       facilityCount: 1,
       population: 4000,
-      residentCount: 4000,
-      residents: [{ bodyId: "earth", count: 4000 }],
+      residentCount: 450,
+      residents: [{ bodyId: "earth", count: 450, cities: [{ id: "fac_city", name: "Quito Hab", condition: 0.45, capacity: 1000, residents: 450 }] }],
       payrollPerPersonDay: 3.6,
       payrollPerDay: 14400,
       payrollBodies: [{ bodyId: "earth", people: 4000, perDay: 14400 }],
-      locations: [{ bodyId: "earth", residents: 4000, people: 4000 }],
+      locations: [{ bodyId: "earth", residents: 450, people: 450 }],
       facilities: [{ id: "fac_x", capacity: 6, tonnesPerDay: 6 }],
     },
   },
@@ -451,7 +460,7 @@ const routes: ApiRoute[] = [
     path: "/api/me/briefing",
     authRequired: true,
     summary:
-      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, and alerts. corp has credits, unpaidFees, spendingBlocked, backstory, residents, residentCount, payrollPerDay, payrollPerPersonDay, and payrollBodies. backstory is the persona, or an empty string. unpaidFees covers site fees and payroll the local exchange has not received. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
+      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, and alerts. corp has credits, unpaidFees, spendingBlocked, backstory, residents, residentCount, payrollPerDay, payrollPerPersonDay, and payrollBodies. Residents are effective city residents, round(capacity × condition), grouped by body with each city's name and count. payrollBodies include residents and laborPoolCovered. backstory is the persona, or an empty string. unpaidFees covers site fees and payroll the local exchange has not received. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
     exampleRequest: { headers: token },
     exampleResponse: {
       fleet: [{ id: "ship_x", name: "Runner", state: "orbiting", bodyId: "earth", from: null, to: null, tank: 80, cargo: 4, capacity: 50, dryMass: 40 }],

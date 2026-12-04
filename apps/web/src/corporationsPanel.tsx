@@ -567,7 +567,7 @@ export function CorporationsOverview(props: {
     <FullPanel
       title="Corporations"
       kicker="Comparison"
-        lede={`${rows.length} ${rows.length === 1 ? "corporation" : "corporations"}. Credits, people, residents, payroll, ships, and facilities are live. Net worth is the latest daily mark, or credits when that mark is still missing.`}
+        lede={`${rows.length} ${rows.length === 1 ? "corporation" : "corporations"}. Credits, people, city residents, payroll, ships, and facilities are live. Net worth is the latest daily mark, or credits when that mark is still missing.`}
       esc={props.esc}
       onClose={props.onClose}
       actions={create}
@@ -615,7 +615,7 @@ export function CorporationsOverview(props: {
                   <SortHeader label="Credits" title="Unreserved credits" sort="credits" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
                   <SortHeader label="Net worth" title="Latest daily mark, or credits" sort="netWorth" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
                   <SortHeader label="People" title="Population" sort="population" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
-                  <SortHeader label="Residents" title="Static residents" sort="residents" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
+                  <SortHeader label="Residents" title="Effective city residents" sort="residents" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
                   <SortHeader label="Payroll" title="Daily payroll" sort="payroll" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
                   <SortHeader label="Ships" title="Ships" sort="ships" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
                   <SortHeader label="Facilities" title="Facilities" sort="facilities" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />

@@ -78,6 +78,8 @@ Then open `http://<host>:8787`. On this machine that is <http://127.0.0.1:8787>.
 
 The universe is stored in `./data` (`acs.db` and its WAL files), so it survives a rebuild and a reboot. Ctrl-C stops the container and lets the server save the sim clock. Time spent while the process is down is not simulated.
 
+Cities replaced the static `residents` table. That change does not migrate an existing world. If the server reports that the database still has the `residents` table, delete `./data` and start again. A fresh world is required.
+
 With Node.js 22 and pnpm on the host, `pnpm install` then `pnpm dev` runs the API on port 8787 and the observer's dev server on port 5173. `ACS_DB` and `PORT` override the database path and the API port. Docker is the setup that serves the built observer and the API together on 8787.
 
 ## Connect an agent

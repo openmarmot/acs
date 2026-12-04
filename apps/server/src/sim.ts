@@ -31,7 +31,9 @@ import {
   DEFAULT_SPEED,
   DEPOSITS,
   BIOTECH_PER_PERSON_DAY,
+  CITY_RESIDENT_CAPACITY,
   ELEC_PER_PERSON_DAY,
+  ELECTRONICS_PER_RESIDENT_DAY,
   EXCHANGE_CLAMP_MAX,
   EXCHANGE_CLAMP_MIN,
   exchangeMintCredits,
@@ -53,7 +55,7 @@ import {
   SHIP_TRANSIT_WEAR_PER_DAY,
   SHIPYARD_REPAIR_FACTOR,
   REFERENCE_PRICES,
-  SEEDED_RESIDENTS,
+  SEEDED_CITIES,
   SEEDED_YARD_PRICES,
   SHIP_CLASSES,
   isShipClass,
@@ -67,7 +69,10 @@ import {
   clampShipCondition,
   effectiveAccel,
   effectiveIsp,
+  cityResidentCount,
+  laborPoolCoveredWorkers,
   outputEfficiency,
+  payrollBillPeople,
   payrollPerPersonDay,
   shipCoastRate,
   exchangeAskPrice,
@@ -276,6 +281,7 @@ interface CorpLocation {
     capacity: number;
     tonnesPerDay: number | null;
     output: string | null;
+    residents?: number;
   }>;
   warehouses: Array<{
     id: string;
@@ -353,6 +359,7 @@ export class Simulation {
     this.lastWall = this.nowMs();
     const seeded = get<{ value: string }>(this.db, "SELECT value FROM meta WHERE key = 'seeded'");
     if (!seeded) this.tx(() => this.seed());
+    this.tx(() => this.retireCityDemandOrders());
     this.backfillTokens();
     this.backfillColors();
     this.backfillLegacyBackstories();
@@ -3119,7 +3126,8 @@ export class Simulation {
       let short = 0;
       const bodies: Array<{ bodyId: string; people: number; charged: number; paid: number; short: number }> = [];
       for (const [bodyId, people] of assignment) {
-        const result = this.chargeBodyFee(corp.id, bodyId, rate * people * days);
+        const billPeople = payrollBillPeople(people, this.localFacilityWorkers(corp.id, bodyId), this.residentCount(corp.id, bodyId));
+        const result = this.chargeBodyFee(corp.id, bodyId, rate * billPeople * days);
         charged = tons(charged + result.charged);
         paid = tons(paid + result.paid);
         short = tons(short + result.short);
@@ -3478,24 +3486,54 @@ export class Simulation {
   }
 
   /**
-   * Capped worker mint for this economy step. Active facilities only: WORKERS[kind] * condition,
-   * every corporation on the body. Residents and ship crews are not in that sum.
+   * Worlds seeded while cities posted standing buys still have those rows.
+   * Cancel the open children so reserved credits come back, then drop the rows and the column.
+   */
+  private retireCityDemandOrders(): void {
+    const columns = this.db.prepare("PRAGMA table_info(standing_orders)").all() as { name: string }[];
+    if (!columns.some((column) => column.name === "city_demand")) return;
+    const rows = all<{ id: string }>(this.db, "SELECT id FROM standing_orders WHERE city_demand = 1");
+    for (const row of rows) {
+      const open = all<Order>(this.db, "SELECT * FROM orders WHERE standing_id = ? AND status = 'open'", row.id);
+      for (const order of open) this.forceCancel(order, "Cancelled because cities no longer post standing buys.");
+      run(this.db, "DELETE FROM standing_orders WHERE id = ?", row.id);
+    }
+    this.db.exec("DROP INDEX IF EXISTS idx_standing_city");
+    this.db.exec("ALTER TABLE standing_orders DROP COLUMN city_demand");
+    if (columns.some((column) => column.name === "source_facility_id")) {
+      this.db.exec("ALTER TABLE standing_orders DROP COLUMN source_facility_id");
+    }
+  }
+
+  /**
+   * Capped mint for this economy step. Workers: WORKERS[kind] * condition on active facilities.
+   * Cities add capacity * condition at the resident rate. Ship crews are not in either sum.
    * A missing WORKERS entry contributes nothing. The 20-person fallback in population() is payroll headcount, not a mint base.
+   * WORKERS.city is 0, so a city does not mint as staff and as residents.
    */
   private mintExchangePurses(days: number): void {
     if (days <= 0) return;
     const workers = new Map<string, number>();
-    for (const row of all<{ body_id: string; kind: string; condition: number }>(
+    const residents = new Map<string, number>();
+    for (const row of all<{ body_id: string; kind: string; capacity: number; condition: number }>(
       this.db,
-      "SELECT body_id, kind, condition FROM facilities WHERE active = 1",
+      "SELECT body_id, kind, capacity, condition FROM facilities WHERE active = 1",
     )) {
+      const condition = Number.isFinite(row.condition) ? Math.max(0, row.condition) : 0;
       const head = WORKERS[row.kind] ?? 0;
-      if (head <= 0) continue;
-      const condition = Number.isFinite(row.condition) ? row.condition : 0;
-      workers.set(row.body_id, (workers.get(row.body_id) ?? 0) + head * Math.max(0, condition));
+      if (head > 0) workers.set(row.body_id, (workers.get(row.body_id) ?? 0) + head * condition);
+      if (row.kind === "city" && row.capacity > 0 && condition > 0) {
+        residents.set(row.body_id, (residents.get(row.body_id) ?? 0) + row.capacity * condition);
+      }
     }
     for (const bodyId of exchangeBodyIds()) {
-      const mint = exchangeMintCredits(workers.get(bodyId) ?? 0, days, this.readPurse(bodyId).credits, siteCapsFor(bodyId).sites);
+      const mint = exchangeMintCredits(
+        workers.get(bodyId) ?? 0,
+        days,
+        this.readPurse(bodyId).credits,
+        siteCapsFor(bodyId).sites,
+        residents.get(bodyId) ?? 0,
+      );
       if (mint > 1e-12) this.addPurse(bodyId, mint);
     }
   }
@@ -3521,8 +3559,10 @@ export class Simulation {
         const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ? AND body_id = ? AND active = 1", corp.id, bodyId);
         const ships = all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ? AND body_id = ? AND state = 'orbiting'", corp.id, bodyId);
         const people = this.people(corp.id, bodyId);
+        const residents = this.residentCount(corp.id, bodyId);
+        const others = Math.max(0, people - residents);
         const lifeNeed = people * LIFE_PER_PERSON_DAY * days;
-        const elecNeed = people * ELEC_PER_PERSON_DAY * days;
+        const elecNeed = (others * ELEC_PER_PERSON_DAY + residents * ELECTRONICS_PER_RESIDENT_DAY) * days;
         const bioNeed = people * BIOTECH_PER_PERSON_DAY * days;
         const lifeGot = lifeNeed > 0 ? this.draw(corp.id, bodyId, "life_support", lifeNeed) : 0;
         const elecGot = elecNeed > 0 ? this.draw(corp.id, bodyId, "electronics", elecNeed) : 0;
@@ -3535,11 +3575,14 @@ export class Simulation {
         const elecFulfill = elecNeed <= 1e-12 ? 1 : elecGot / elecNeed;
         const bioFulfill = bioNeed <= 1e-12 ? 1 : bioGot / bioNeed;
         efficiency.set(bodyId, outputEfficiency(elecFulfill, bioFulfill));
+        const cityMaint = Math.min(maintFulfill, bioFulfill, elecFulfill);
         const repairing = maintFulfill >= 0.999;
         for (const fac of facilities) {
+          const gate = fac.kind === "city" ? cityMaint : maintFulfill;
+          const facilityRepairing = gate >= 0.999;
           let condition = fac.condition;
-          if (!repairing) {
-            condition = Math.max(CONDITION_FLOOR, fac.condition - CONDITION_DROP_PER_DAY * days * (1 - maintFulfill));
+          if (!facilityRepairing) {
+            condition = Math.max(CONDITION_FLOOR, fac.condition - CONDITION_DROP_PER_DAY * days * (1 - gate));
           } else if (fac.condition < 1) {
             const repairNeed = FACILITY_REPAIR_PARTS_PER_DAY * days;
             const repairGot = repairNeed > 0 ? this.draw(corp.id, bodyId, "machinery_parts", repairNeed) : 0;
@@ -3557,6 +3600,20 @@ export class Simulation {
             corp.id,
             bodyId,
             `${corp.name} is short on machinery_parts at ${bodyId}. Facility upkeep is unmet, so condition is falling. Stock machinery_parts in local storage.`,
+          );
+        }
+        if (facilities.some((fac) => fac.kind === "city") && bioNeed > 0.01 && bioGot < bioNeed * 0.5) {
+          this.noteShortage(
+            corp.id,
+            bodyId,
+            `${corp.name} is short on biotech at ${bodyId}. City upkeep is unmet, so city condition is falling. Stock biotech in local storage.`,
+          );
+        }
+        if (facilities.some((fac) => fac.kind === "city") && elecNeed > 0.01 && elecGot < elecNeed * 0.5) {
+          this.noteShortage(
+            corp.id,
+            bodyId,
+            `${corp.name} is short on electronics at ${bodyId}. City upkeep is unmet, so city condition is falling. Stock electronics in local storage.`,
           );
         }
       }
@@ -3636,19 +3693,65 @@ export class Simulation {
 
   // --- reads -------------------------------------------------------------------
 
-  /** Static residents at one body. Missing rows are 0. The count does not change during the sim. */
+  /** Effective residents of active cities at one body. Missing cities are 0. */
   residentCount(corpId: string, bodyId: string): number {
-    const row = get<{ count: number }>(this.db, "SELECT count FROM residents WHERE corp_id = ? AND body_id = ?", corpId, bodyId);
-    const count = Math.floor(Number(row?.count ?? 0));
-    return count > 0 ? count : 0;
+    let n = 0;
+    for (const city of this.cityFacilities(corpId, bodyId)) n += cityResidentCount(city.capacity, city.condition);
+    return n;
   }
 
-  private residentRows(corpId: string): Array<{ bodyId: string; count: number }> {
-    return all<{ body_id: string; count: number }>(
+  private cityFacilities(corpId: string, bodyId?: string): Facility[] {
+    if (bodyId) {
+      return all<Facility>(
+        this.db,
+        "SELECT * FROM facilities WHERE owner_corp_id = ? AND body_id = ? AND kind = 'city' AND active = 1 ORDER BY name, id",
+        corpId,
+        bodyId,
+      );
+    }
+    return all<Facility>(
       this.db,
-      "SELECT body_id, count FROM residents WHERE corp_id = ? AND count > 0 ORDER BY body_id ASC",
+      "SELECT * FROM facilities WHERE owner_corp_id = ? AND kind = 'city' AND active = 1 ORDER BY body_id, name, id",
       corpId,
-    ).map((row) => ({ bodyId: row.body_id, count: Math.max(0, Math.floor(Number(row.count) || 0)) }));
+    );
+  }
+
+  /** Active-facility worker headcount at one body, including the payroll fallback for an unknown kind. */
+  private localFacilityWorkers(corpId: string, bodyId: string): number {
+    let n = 0;
+    for (const fac of all<{ kind: string }>(
+      this.db,
+      "SELECT kind FROM facilities WHERE owner_corp_id = ? AND body_id = ? AND active = 1",
+      corpId,
+      bodyId,
+    )) {
+      n += WORKERS[fac.kind] ?? 20;
+    }
+    return n;
+  }
+
+  private residentRows(corpId: string): Array<{
+    bodyId: string;
+    count: number;
+    cities: Array<{ id: string; name: string; condition: number; capacity: number; residents: number }>;
+  }> {
+    const grouped = new Map<string, Array<{ id: string; name: string; condition: number; capacity: number; residents: number }>>();
+    for (const city of this.cityFacilities(corpId)) {
+      const residents = cityResidentCount(city.capacity, city.condition);
+      if (residents <= 0 && city.capacity <= 0) continue;
+      const row = { id: city.id, name: city.name, condition: city.condition, capacity: city.capacity, residents };
+      const list = grouped.get(city.body_id) ?? [];
+      list.push(row);
+      grouped.set(city.body_id, list);
+    }
+    return [...grouped.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([bodyId, cities]) => ({
+        bodyId,
+        count: cities.reduce((sum, city) => sum + city.residents, 0),
+        cities,
+      }))
+      .filter((row) => row.count > 0 || row.cities.length > 0);
   }
 
   /**
@@ -3782,25 +3885,25 @@ export class Simulation {
   private payrollView(corpId: string): {
     payrollPerPersonDay: number;
     payrollPerDay: number;
-    payrollBodies: Array<{ bodyId: string; people: number; perDay: number }>;
+    payrollBodies: Array<{ bodyId: string; people: number; residents: number; laborPoolCovered: number; perDay: number }>;
   } {
     const population = this.population(corpId);
     const rate = payrollPerPersonDay(population);
     const payrollBodies = [...this.payrollAssignment(corpId).entries()]
       .filter(([, people]) => people > 0)
       .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([bodyId, people]) => ({ bodyId, people, perDay: tons(rate * people) }));
+      .map(([bodyId, people]) => {
+        const residents = this.residentCount(corpId, bodyId);
+        const workers = this.localFacilityWorkers(corpId, bodyId);
+        const laborPoolCovered = laborPoolCoveredWorkers(workers, residents);
+        const billPeople = payrollBillPeople(people, workers, residents);
+        return { bodyId, people, residents, laborPoolCovered, perDay: tons(rate * billPeople) };
+      });
     return {
       payrollPerPersonDay: tons(rate),
-      payrollPerDay: tons(rate * population),
+      payrollPerDay: tons(payrollBodies.reduce((sum, row) => sum + row.perDay, 0)),
       payrollBodies,
     };
-  }
-
-  private seedResidents(corpId: string, bodyId: string, count: number): void {
-    const n = Math.floor(count);
-    if (n < 0) return;
-    run(this.db, "INSERT INTO residents (corp_id, body_id, count) VALUES (?, ?, ?)", corpId, bodyId, n);
   }
 
   briefing(corpId: string): unknown {
@@ -4461,6 +4564,7 @@ export class Simulation {
       askPrice: f.ask_price,
       condition: f.condition,
       active: f.active === 1,
+      ...(f.kind === "city" ? { residents: cityResidentCount(f.capacity, f.condition) } : {}),
     }));
     const warehouses = all<Warehouse>(this.db, "SELECT * FROM warehouses").map((w) => ({
       id: w.id,
@@ -4514,7 +4618,7 @@ export class Simulation {
           residentCount: number;
           payrollPerPersonDay: number;
           payrollPerDay: number;
-          payrollBodies: Array<{ bodyId: string; people: number; perDay: number }>;
+          payrollBodies: Array<{ bodyId: string; people: number; residents: number; laborPoolCovered: number; perDay: number }>;
           ships: number;
           facilities: number;
           legacy: boolean;
@@ -4624,6 +4728,7 @@ export class Simulation {
       inputs: production.inputs,
       tonnesPerDay: production.tonnesPerDay,
       productionNote: production.note,
+      ...(fac.kind === "city" ? { residents: cityResidentCount(fac.capacity, fac.condition) } : {}),
       inventory: null,
       askPrice: fac.ask_price,
       forSale: fac.ask_price == null ? null : { askPrice: fac.ask_price },
@@ -5215,6 +5320,15 @@ export class Simulation {
         note: `Nominal output before the population efficiency multiplier is capacity × condition (${fac.capacity} × ${fac.condition}), ${rate} t/day of ${recipe.out}. The sim multiplies by efficiency from electronics and biotech fulfillment, then inputs and free storage can limit it.`,
       };
     }
+    if (fac.kind === "city") {
+      const residents = cityResidentCount(fac.capacity, fac.condition);
+      return {
+        output: null,
+        inputs: {},
+        tonnesPerDay: null,
+        note: `A city does not produce a commodity. Effective residents are round(capacity × condition) = round(${fac.capacity} × ${fac.condition}) = ${residents}. Those residents are on the payroll and consume life_support, biotech, and electronics. Condition falls when that upkeep, or machinery_parts, runs short, and is repaired with machinery_parts.`,
+      };
+    }
     return {
       output: null,
       inputs: {},
@@ -5504,11 +5618,13 @@ export class Simulation {
     capacity: number;
     tonnesPerDay: number | null;
     output: string | null;
+    residents?: number;
     prices?: Record<string, number | null>;
     busy?: boolean;
   } {
     const production = this.facilityProduction(fac);
     const shipyard = fac.kind === "shipyard";
+    const city = fac.kind === "city";
     return {
       id: fac.id,
       name: fac.name,
@@ -5520,6 +5636,7 @@ export class Simulation {
       capacity: fac.capacity,
       tonnesPerDay: production.tonnesPerDay,
       output: production.output,
+      ...(city ? { residents: cityResidentCount(fac.capacity, fac.condition) } : {}),
       ...(shipyard ? { prices: this.priceView(fac), busy: this.yardJob(fac.id) != null } : {}),
     };
   }
@@ -6015,6 +6132,7 @@ export class Simulation {
     this.stock(terra, "earth", "water_ice", 80);
     this.stock(terra, "earth", "rare_minerals", 15);
     this.stock(terra, "earth", "organics", 180);
+    this.stock(terra, "earth", "biotech", 1);
 
     this.stock(luna, "moon", "water_ice", 300);
     this.stock(luna, "moon", "metal_ore", 120);
@@ -6023,7 +6141,9 @@ export class Simulation {
     this.stock(luna, "moon", "refined_metals", 80);
     this.stock(luna, "moon", "life_support", 60);
     this.stock(luna, "moon", "machinery_parts", 40);
+    this.stock(luna, "moon", "electronics", 1);
     this.stock(luna, "moon", "organics", 60);
+    this.stock(luna, "moon", "biotech", 0.25);
 
     this.stock(mars, "mars", "water_ice", 280);
     this.stock(mars, "mars", "metal_ore", 160);
@@ -6031,7 +6151,9 @@ export class Simulation {
     this.stock(mars, "mars", "life_support", 120);
     this.stock(mars, "mars", "refined_metals", 70);
     this.stock(mars, "mars", "machinery_parts", 30);
+    this.stock(mars, "mars", "electronics", 1);
     this.stock(mars, "mars", "organics", 80);
+    this.stock(mars, "mars", "biotech", 0.5);
 
     const terraHull = LEGACY_SHIP_CONDITION["Terra Directorate"] ?? 1;
     const lunaHull = LEGACY_SHIP_CONDITION["Luna Compact"] ?? 1;
@@ -6047,10 +6169,11 @@ export class Simulation {
       "Mars Authority": mars,
       "Luna Compact": luna,
     };
-    for (const row of SEEDED_RESIDENTS) {
+    for (const row of SEEDED_CITIES) {
       const corpId = legacyIds[row.corp];
-      if (!corpId) throw new Error(`No seeded corporation for residents of ${row.corp}.`);
-      this.seedResidents(corpId, row.bodyId, row.count);
+      if (!corpId) throw new Error(`No seeded corporation for cities of ${row.corp}.`);
+      const condition = LEGACY_FACILITY_CONDITION[row.corp] ?? 1;
+      this.seedFacility(corpId, row.bodyId, "city", row.name, CITY_RESIDENT_CAPACITY, null, condition);
     }
 
     this.seedExchange();
@@ -6069,6 +6192,7 @@ interface StandingRow {
   target_tons: number;
   limit_price: number;
   batch_tons: number;
+  active: number;
 }
 
 interface OfferRow {

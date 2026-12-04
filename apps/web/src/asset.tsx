@@ -36,6 +36,7 @@ interface AssetDetail {
   output: string | null;
   inputs: Record<string, number>;
   tonnesPerDay: number | null;
+  residents?: number;
   productionNote: string | null;
   inventory: Record<string, number> | null;
   askPrice: number | null;
@@ -180,6 +181,12 @@ export function AssetPanel(props: {
             <dd>{shown.bodyName}</dd>
             <dt>Capacity</dt>
             <dd>{shown.capacity == null ? "—" : shown.assetType === "facility" ? String(shown.capacity) : `${formatTons(shown.capacity)} t`}</dd>
+            {shown.kind === "city" && typeof shown.residents === "number" && (
+              <>
+                <dt>Residents</dt>
+                <dd data-residents={shown.residents}>{shown.residents.toLocaleString()}</dd>
+              </>
+            )}
             {rate && (
               <>
                 <dt>Output</dt>

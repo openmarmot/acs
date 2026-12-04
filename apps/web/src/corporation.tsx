@@ -28,7 +28,7 @@ export interface CorpLocation {
   kind: "body" | "in_transit";
   bodyId: string | null;
   name: string;
-  facilities: Array<{ id: string; name: string; kind: string; condition: number; active: boolean; askPrice: number | null }>;
+  facilities: Array<{ id: string; name: string; kind: string; condition: number; active: boolean; askPrice: number | null; residents?: number }>;
   warehouses: Array<{
     id: string;
     name: string;
@@ -54,14 +54,25 @@ export interface CorpLocation {
   people: number;
 }
 
+export interface CorpCity {
+  id: string;
+  name: string;
+  condition: number;
+  capacity: number;
+  residents: number;
+}
+
 export interface CorpResident {
   bodyId: string;
   count: number;
+  cities: CorpCity[];
 }
 
 export interface CorpPayrollBody {
   bodyId: string;
   people: number;
+  residents: number;
+  laborPoolCovered: number;
   perDay: number;
 }
 
@@ -207,6 +218,7 @@ function LocationBlock(props: {
           <span className="muted">
             {" "}
             · {row.kind.replaceAll("_", " ")}
+            {row.kind === "city" && typeof row.residents === "number" ? ` · ${row.residents.toLocaleString()} residents` : ""}
             {row.active ? "" : " · idle"}
             {row.askPrice != null ? ` · listed ${Math.round(row.askPrice).toLocaleString()} cr` : ""}
           </span>
@@ -397,7 +409,12 @@ export function CorpPanel(props: {
           <p className="stats" data-residents={residentCount} data-payroll={payrollPerDay}>
             Residents {residentCount.toLocaleString()}
             {residents.length > 0
-              ? residents.map((row) => ` · ${bodyLabel(row.bodyId)} ${row.count.toLocaleString()}`).join("")
+              ? residents
+                  .map((row) => {
+                    const cities = row.cities.map((city) => `${city.name} ${city.residents.toLocaleString()}`).join(", ");
+                    return ` · ${bodyLabel(row.bodyId)} ${row.count.toLocaleString()}${cities ? ` (${cities})` : ""}`;
+                  })
+                  .join("")
               : " · none"}
             {" · "}
             payroll <b>{formatCredits(payrollPerDay)}</b> cr/day
@@ -407,7 +424,13 @@ export function CorpPanel(props: {
         {props.detail && payrollBodies.length > 0 && (
           <p className="muted" data-payroll-bodies={payrollBodies.length}>
             Payroll by body:{" "}
-            {payrollBodies.map((row) => `${bodyLabel(row.bodyId)} ${formatCredits(row.perDay)} cr/day for ${row.people.toLocaleString()}`).join(" · ")}
+            {payrollBodies
+              .map((row) => {
+                const residents = row.residents > 0 ? `, ${row.residents.toLocaleString()} residents` : "";
+                const relief = row.laborPoolCovered > 0 ? `, ${row.laborPoolCovered.toLocaleString()} local workers at half pay` : "";
+                return `${bodyLabel(row.bodyId)} ${formatCredits(row.perDay)} cr/day for ${row.people.toLocaleString()}${residents}${relief}`;
+              })
+              .join(" · ")}
           </p>
         )}
         {props.detail && <BackstoryBlock backstory={props.detail.backstory} onSave={props.onSaveBackstory} />}
