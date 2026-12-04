@@ -190,6 +190,33 @@ export function parkSlot(shipId: string, peerIds: readonly string[]): { angle: n
   };
 }
 
+/**
+ * Drawn length of each role, in meters.
+ * The mesh is built unit-length and the scene scales it by this. Lengths are
+ * spacecraft sizes: a skiff is a boat, a deep liner is a few hundred meters.
+ * They are not enlarged to a planet's diameter.
+ */
+const HULL_LENGTH_M: Record<ShipRole, number> = {
+  skiff: 22,
+  hopper: 28,
+  scout: 42,
+  utility: 48,
+  clipper: 72,
+  barge: 90,
+  freighter: 130,
+  tanker: 155,
+  ion_freighter: 190,
+  bulk_freighter: 240,
+  supertanker: 280,
+  superfreighter: 360,
+  deep_liner: 450,
+};
+
+/** Real hull length in kilometers for the class the server sent. */
+export function hullLengthKm(shipClass: string | undefined): number {
+  return HULL_LENGTH_M[roleForClass(shipClass)] / 1000;
+}
+
 /** Use a stored corporation color. Anything else becomes a neutral swatch. */
 export function displayColor(color: string | null | undefined): string {
   if (color && /^#[0-9a-fA-F]{6}$/.test(color)) return color.toLowerCase();

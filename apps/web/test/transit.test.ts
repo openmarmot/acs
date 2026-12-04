@@ -40,7 +40,7 @@ test("a geocentric coast is framed on its planet, at the same point the hull dra
 
   const shipSys = viewOffset(placed.helioKm);
   const earthSys = viewOffset(earth);
-  assert.ok(dist(shipSys, earthSys) < 0.5, "the solar map crushes Moon–Earth onto Earth");
+  assert.ok(Math.abs(dist(shipSys, earthSys) - geocentric) < 1e-4, "true scale keeps the geocentric separation");
 });
 
 test("a planet-frame trail stays on the frame body instead of shearing along its orbit", () => {
@@ -119,16 +119,21 @@ function angleDeg(a: Vec3, b: Vec3): number {
   return (Math.acos(c) * 180) / Math.PI;
 }
 
-test("a high-eccentricity Earth-Moon trail stays next to Earth on the solar map", () => {
+test("a high-eccentricity Earth-Moon trail stays in the Earth-Moon neighborhood", () => {
   const span = HIGH_E.arriveAt - HIGH_E.departAt;
   const earth = position("earth", HIGH_E.departAt);
+  let maxSep = 0;
   for (let i = 0; i <= 56; i++) {
     const at = HIGH_E.departAt + (span * i) / 56;
     assert.equal(arcSampleInBounds(HIGH_E, at), true);
     const sys = viewOffset(arcViewHelio(HIGH_E, at, HIGH_E.departAt));
     const earthSys = viewOffset(earth);
-    assert.ok(dist(sys, earthSys) < 1, `solar trail left Earth by ${dist(sys, earthSys)}`);
+    const separation = dist(sys, earthSys);
+    assert.ok(Number.isFinite(separation));
+    assert.ok(separation < 2_000_000, `solar trail left Earth by ${separation}`);
+    if (separation > maxSep) maxSep = separation;
   }
+  assert.ok(maxSep > 100_000, `trail stayed crushed near Earth (${maxSep})`);
 });
 
 test("the display tangent does not flip across the old divergent pocket", () => {

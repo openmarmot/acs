@@ -494,6 +494,9 @@ function makeStructureMaterial(): THREE.MeshStandardMaterial {
 function structureMaterial(): THREE.MeshStandardMaterial {
   if (structureMat) return structureMat;
   structureMat = makeStructureMaterial();
+  // A little self-light so a hull still reads when it is parked on the night side.
+  structureMat.emissive.set(0x9aa8b4);
+  structureMat.emissiveIntensity = 0.55;
   return structureMat;
 }
 
@@ -619,6 +622,7 @@ export function createShipModel(shipId: string, shipClass: string | undefined, a
   glow.visible = false;
   glow.renderOrder = 2;
   const inner = new THREE.Group();
+  inner.name = "hull";
   inner.add(structure, accent);
   centerAndScale(inner);
   const group = new THREE.Group();
