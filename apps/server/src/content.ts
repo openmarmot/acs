@@ -194,7 +194,7 @@ export const CONDITION_DROP_PER_DAY = 0.1;
  * Condition recovered per game-day when the extra repair draw of machinery_parts is fully met.
  * The gain is scaled by the fraction of that draw that landed.
  */
-export const CONDITION_RECOVER_PER_DAY = 0.05;
+export const CONDITION_RECOVER_PER_DAY = 0.02;
 /**
  * Extra machinery_parts one active facility draws per game-day while it is below condition 1
  * and both routine life_support and machinery_parts draws are met. A facility already at 1 draws none.
@@ -269,6 +269,8 @@ export const SEEDED_CITIES: ReadonlyArray<{ corp: string; bodyId: string; name: 
   { corp: "Terra Directorate", bodyId: "earth", name: "Kourou Commons" },
   { corp: "Terra Directorate", bodyId: "earth", name: "Amazon Wards" },
   { corp: "Terra Directorate", bodyId: "earth", name: "Escondida Barracks" },
+  { corp: "Terra Directorate", bodyId: "earth", name: "Cayenne Hab" },
+  { corp: "Terra Directorate", bodyId: "earth", name: "Baikonur Wards" },
   { corp: "Luna Compact", bodyId: "moon", name: "Shackleton Hab" },
   { corp: "Mars Authority", bodyId: "mars", name: "Hellas Domes" },
   { corp: "Mars Authority", bodyId: "mars", name: "Valles Wards" },
@@ -283,9 +285,9 @@ export const BACKSTORY_MAX = 2000;
  */
 export const LEGACY_BACKSTORIES: Readonly<Record<string, string>> = {
   "Terra Directorate":
-    "Terra Directorate is the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. It still sits on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`), but its metal pits are picked over, its plants are aging, and about 1,800 residents in four worn cities burn through payroll, `life_support`, and `biotech` every single day. It plays like an imperious but quietly desperate old-money titan: it protects its cash runway, sells off dead-weight assets (like mothballed orbital drydocks) before upkeep bleeds it dry, imports cheap off-world ore and water, and leverages its high-tech factories (`machinery_parts`, `electronics`, `biotech`) and Earth's market gravity to keep upstarts paying tribute.",
+    "Terra Directorate is the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. It still sits on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`), but its metal pits are picked over, its plants are aging, and about 2,700 residents in six worn cities burn through payroll, `life_support`, and `biotech` every single day. It plays like an imperious but quietly desperate old-money titan: it protects its cash runway, sells off dead-weight assets (like mothballed orbital drydocks) before upkeep bleeds it dry, imports cheap off-world ore and water, and leverages its high-tech factories (`machinery_parts`, `electronics`, `biotech`) and Earth's market gravity to keep upstarts paying tribute.",
   "Luna Compact":
-    "Luna Compact is a tight-lipped cis-lunar cartel of vault-keepers, fuel brokers, and regolith barons who privatized the Moon while Earth was arguing over treaties. It has no `life_support` plants of its own and no interest in grand ideology—only spreads, storage rents at Shackleton Vault, propellant monopolies, and the Moon's scarce `rare_minerals` and `helium_3`. It plays like a ruthless Swiss bank in vacuum: it stays lean, never overextends on speculative deep-space vanity runs, corners cis-lunar fuel and warehousing, buys `life_support` cheaply from whoever is desperate for cash, and treats every newcomer as either a paying tenant or a distressed asset waiting to be bought at a discount.",
+    "Luna Compact is a tight-lipped cis-lunar cartel of vault-keepers, fuel brokers, and regolith barons who privatized the Moon while Earth was arguing over treaties. Its home body is packed with worn plants: a greenhouse, a small electronics line, and a biotech lab that imports `organics`, plus the propellant works and the Moon's scarce `rare_minerals` and `helium_3`. It has no interest in grand ideology—only spreads and storage rents at Shackleton Vault. It plays like a ruthless Swiss bank in vacuum: it stays lean on cash, never overextends on speculative deep-space vanity runs, corners cis-lunar fuel and warehousing, buys `life_support` when the greenhouse falls short, and treats every newcomer as either a paying tenant or a distressed asset waiting to be bought at a discount.",
   "Mars Authority":
     "Mars Authority is the syndicalist-corporate frontier machine that turned the red planet's domes, ice mines, and Mariner Yard into the gateway to the Belt. Its infrastructure is dusty and worn and the 1,000 residents in its two cities keep its greenhouses running near capacity, but it has cheap `water_ice`, `propellant`, and a fierce chip on its shoulder about Earth's old-world decay. It plays like an ambitious industrial pioneer: it repairs and expands its Martian base fast, undercuts Terra on `life_support` and cis-Martian shipping, pushes early claims into the Near-Earth Asteroids and Main Belt (`Ceres`, `Vesta`, `Psyche`) before the inner-system bankers lock them up, and backs bold long-haul expansion whenever its fuel margins allow.",
 };
@@ -559,7 +561,7 @@ export interface BodySiteCaps {
  * Sun, the four gas giants, and any body missing from this table are cap 0.
  */
 export const SITE_CAPS: Record<string, BodySiteCaps> = {
-  earth: { sites: 16, water: 2, metal: 4, rare: null, organics: 3, helium: null },
+  earth: { sites: 18, water: 2, metal: 4, rare: null, organics: 3, helium: null },
   mars: { sites: 12, water: 3, metal: 3, rare: null, organics: 1, helium: null },
   moon: { sites: 10, water: 2, metal: 2, rare: 2, organics: null, helium: 1 },
   earth_l5: { sites: 6, water: null, metal: null, rare: null, organics: null, helium: null },
