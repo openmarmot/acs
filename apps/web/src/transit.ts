@@ -89,9 +89,9 @@ export function arcSampleInBounds(arc: FlightArc, at: number): boolean {
 }
 
 /**
- * Ecliptic display-space tangent at `t`.
- * The nose follows `arcVelocity` through the same radial map as the trail,
- * so a bad finite-difference chord cannot yaw the hull.
+ * Ecliptic tangent at `t`, in kilometers per second.
+ * The map is linear, so the nose follows `arcVelocity` and a bad
+ * finite-difference chord cannot yaw the hull.
  */
 export function coastAhead(arc: FlightArc, t: number): Vec3 {
   const at = sampleAt(arc, t);
@@ -125,8 +125,7 @@ function focusOnBody(bodyId: string): { focus: ViewFocus; selectedId: string } {
  * An in-transit ship selects the arc's frame: the Sun for a heliocentric
  * transfer, and that planet or moon for a local one. The panel follows that
  * selection. The scene stays on the solar map and flies the camera to the hull.
- * The square-root scale crushes a Moon–Earth coast onto Earth's disk, and the
- * hull is parked just outside that disk.
+ * A Moon–Earth coast keeps its real geocentric distance on that map.
  */
 export function placeShip(ship: ShipFix, t: number): ShipPlacement {
   if (!isCoasting(ship, t) || !ship.flight) {

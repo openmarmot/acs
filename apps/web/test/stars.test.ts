@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as THREE from "three";
+import { AU_KM } from "@acs/astro";
 import {
   CAMERA_FAR,
   CAMERA_MAX_DISTANCE,
@@ -9,6 +10,8 @@ import {
   STAR_HERO_COUNT,
   STAR_HERO_PIXEL_SIZE,
   STAR_PIXEL_SIZE,
+  STAR_SHELL_FAR,
+  STAR_SHELL_NEAR,
   STAR_SHELL_RADIUS,
   anchorStarfield,
   galacticPositions,
@@ -31,15 +34,17 @@ function assertOnShell(data: Float32Array, count: number): void {
     const z = data[i * 3 + 2] ?? 0;
     const radius = Math.hypot(x, y, z);
     assert.ok(Math.abs(radius - STAR_SHELL_RADIUS) < 0.05, `star ${i} radius ${radius}`);
-    assert.ok(radius > CAMERA_MAX_DISTANCE);
+    assert.ok(radius > STAR_SHELL_NEAR && radius < STAR_SHELL_FAR);
   }
 }
 
 test("every star sits on a shell the camera cannot reach", () => {
   assert.ok(CAMERA_NEAR > 0);
-  assert.ok(STAR_SHELL_RADIUS > CAMERA_NEAR);
-  assert.ok(STAR_SHELL_RADIUS > CAMERA_MAX_DISTANCE);
-  assert.ok(STAR_SHELL_RADIUS < CAMERA_FAR);
+  assert.ok(CAMERA_FAR > CAMERA_MAX_DISTANCE);
+  assert.ok(CAMERA_MAX_DISTANCE > 40 * AU_KM);
+  // The shell is its own pass, recentered on the lens, so its radius is not a solar distance.
+  assert.ok(STAR_SHELL_NEAR < STAR_SHELL_RADIUS);
+  assert.ok(STAR_SHELL_RADIUS < STAR_SHELL_FAR);
   assert.ok(STAR_PIXEL_SIZE > 0 && STAR_PIXEL_SIZE <= 2.5);
   assert.ok(STAR_HERO_PIXEL_SIZE > STAR_PIXEL_SIZE && STAR_HERO_PIXEL_SIZE <= 4);
   const count = 480;

@@ -1,26 +1,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { position, viewBodyRadius, viewOffset } from "@acs/astro";
+import { AU_KM, position, viewBodyRadius, viewOffset } from "@acs/astro";
 import {
   FOCUS_DISTANCE_FACTOR,
-  FOCUS_DISTANCE_FLOOR,
   FOCUS_SURFACE_FACTOR,
-  MARKER_REVEAL_FLOOR,
+  LABEL_FADE_PX,
+  LABEL_PARENT_PAD_PX,
+  MARKER_MESH_PX,
   MIN_MARKER_PX,
   OVERVIEW_MIN_DISTANCE,
+  childLabelOpacity,
   enclosedOrbitRadius,
   focusFrameDistance,
   focusMinDistance,
-  labelBesideParent,
-  markerRevealDistance,
-  markerWorldDiameter,
+  markerAlpha,
   pickRadiusFor,
   shipFrameDistance,
   shipMinDistance,
   smoothstep,
+  subtractOrigin,
   worldClipPlanes,
 } from "../src/focusCamera.ts";
-import { SYSTEM_VIEW_CAMERA, SYSTEM_VIEW_FOV_DEG, pixelsForWorldLength, systemHullWorldLength } from "../src/screenScale.ts";
+import { hullLengthKm } from "../src/shipShape.ts";
+import { SYSTEM_VIEW_FOV_DEG, pixelsForWorldLength } from "../src/screenScale.ts";
 
 test("a focus flight eases in and out and stays inside the unit interval", () => {
   assert.equal(smoothstep(0), 0);
@@ -31,95 +33,91 @@ test("a focus flight eases in and out and stays inside the unit interval", () =>
   assert.ok(smoothstep(0.2) < 0.2);
 });
 
-test("the camera stays outside a body and outside a parent that swallows it", () => {
+test("the camera stops just outside the real surface", () => {
   const earthRadius = viewBodyRadius("earth");
-  const earthFrame = focusFrameDistance(earthRadius, 0);
   const earthMin = focusMinDistance(earthRadius, 0);
-  assert.ok(earthFrame > earthRadius * 4, `Earth opens with context, got ${earthFrame}`);
-  assert.ok(earthMin >= earthRadius * FOCUS_SURFACE_FACTOR);
+  assert.ok(Math.abs(earthMin / earthRadius - FOCUS_SURFACE_FACTOR) < 1e-12);
+  const earthFrame = focusFrameDistance(earthRadius, 0);
+  assert.equal(earthFrame, earthRadius * FOCUS_DISTANCE_FACTOR);
   assert.ok(earthMin < earthFrame);
 
   const t = 86_400 * 40;
   const earth = viewOffset(position("earth", t));
   const moon = viewOffset(position("moon", t));
   const separation = Math.hypot(moon.x - earth.x, moon.y - earth.y, moon.z - earth.z);
+  assert.ok(separation > earthRadius * 40, "the Moon is outside Earth");
   const enclosed = enclosedOrbitRadius(moon, [{ ...earth, radius: earthRadius }]);
-  assert.ok(separation < earthRadius);
-  assert.ok(Math.abs(enclosed - (earthRadius + separation)) < 1e-9);
-  const moonFrame = focusFrameDistance(viewBodyRadius("moon"), enclosed);
-  const moonMin = focusMinDistance(viewBodyRadius("moon"), enclosed);
-  assert.ok(moonMin >= enclosed, "dolly cannot enter Earth while aimed at the Moon");
-  assert.ok(moonFrame >= moonMin);
-  assert.ok(moonFrame >= FOCUS_DISTANCE_FLOOR);
-  // The Moon's disk reaches Earth's center, but that overlap is smaller than Earth itself.
-  const moonOnEarth = enclosedOrbitRadius(earth, [{ ...moon, radius: viewBodyRadius("moon") }]);
-  assert.ok(moonOnEarth > 0 && moonOnEarth < earthRadius);
-  assert.equal(focusFrameDistance(earthRadius, moonOnEarth), earthRadius * FOCUS_DISTANCE_FACTOR);
+  assert.equal(enclosed, 0);
+  const frame = focusFrameDistance(viewBodyRadius("moon"), 0);
+  assert.ok(focusMinDistance(viewBodyRadius("moon"), 0) < frame);
 });
 
-test("a station frames on its neighborhood and a ship frames on its hull", () => {
+test("Earth's frame holds the Moon outside the planet, and a ship frames its hull", () => {
+  const moonDistance = 384_399;
+  const frame = focusFrameDistance(viewBodyRadius("earth"), moonDistance);
+  const half = Math.atan((moonDistance * 1.08) / frame);
+  const fovHalf = (SYSTEM_VIEW_FOV_DEG * Math.PI) / 360;
+  assert.ok(half < fovHalf * 0.9, `Moon sits too close to the edge (${half} vs ${fovHalf})`);
+  assert.ok(half > fovHalf * 0.55, "Moon is not left as a speck on Earth's limb");
+  assert.ok(frame > moonDistance);
+
   const station = viewBodyRadius("earth_l5");
-  assert.ok(station < 0.01);
-  assert.equal(focusFrameDistance(station, 0), FOCUS_DISTANCE_FLOOR);
-  assert.ok(focusMinDistance(station, 0) > station);
+  assert.equal(station, 4);
+  assert.equal(focusFrameDistance(station, 0), station * FOCUS_DISTANCE_FACTOR);
+  assert.ok(Math.abs(focusMinDistance(station, 0) / station - FOCUS_SURFACE_FACTOR) < 1e-12);
 
-  const hull = systemHullWorldLength();
-  assert.ok(shipFrameDistance(hull, 0) > hull * 4);
-  assert.ok(shipMinDistance(hull, 0) >= hull * 0.9);
-  assert.ok(shipMinDistance(hull, 4) > 4);
+  const hull = hullLengthKm("hauler");
+  assert.ok(hull < 1);
+  assert.equal(shipFrameDistance(hull), hull * 7);
+  assert.ok(Math.abs(shipMinDistance(hull, 0) / hull - 0.85) < 1e-12);
+  assert.ok(shipMinDistance(hull, 0) < shipFrameDistance(hull));
+  assert.ok(shipMinDistance(hull, 10) > 10);
 });
 
-test("markers stay hidden at the overview distance and readable up close", () => {
-  const overview = Math.hypot(SYSTEM_VIEW_CAMERA.x, SYSTEM_VIEW_CAMERA.y, SYSTEM_VIEW_CAMERA.z);
-  const earthReveal = markerRevealDistance(viewBodyRadius("earth"));
-  assert.ok(earthReveal >= MARKER_REVEAL_FLOOR);
-  assert.ok(overview > earthReveal, "the default camera is outside the marker range");
-  assert.ok(markerRevealDistance(viewBodyRadius("jupiter")) > focusFrameDistance(viewBodyRadius("jupiter"), 0) * 0.9);
-
-  const close = markerWorldDiameter(2, 800, 0.0002);
-  const pixels = pixelsForWorldLength(close, 2, SYSTEM_VIEW_FOV_DEG, 800);
-  assert.ok(Math.abs(pixels - MIN_MARKER_PX) < 1e-6);
-  const huge = markerWorldDiameter(2, 800, 5);
-  assert.equal(huge, 5);
-});
-
-test("pick targets shrink to the mesh up close and stay capped far away", () => {
+test("markers replace sub-pixel bodies and pick targets follow that choice", () => {
+  assert.equal(markerAlpha(1), 1);
+  assert.equal(markerAlpha(MARKER_MESH_PX), 0);
+  assert.ok(markerAlpha(5) > 0 && markerAlpha(5) < 1);
   const shown = viewBodyRadius("earth");
-  const far = pickRadiusFor(shown, 120, 800);
-  const close = pickRadiusFor(shown, 2, 800);
-  assert.equal(far, 0.72);
+  const far = pickRadiusFor(shown, 5 * AU_KM, 800);
+  const farPx = pixelsForWorldLength(far * 2, 5 * AU_KM, SYSTEM_VIEW_FOV_DEG, 800);
+  assert.ok(Math.abs(farPx - MIN_MARKER_PX) < 0.2);
+  const close = pickRadiusFor(shown, shown * 4, 800);
   assert.equal(close, shown);
-  assert.equal(OVERVIEW_MIN_DISTANCE, 0.35);
+  assert.ok(OVERVIEW_MIN_DISTANCE > viewBodyRadius("sun"));
+  assert.ok(OVERVIEW_MIN_DISTANCE < viewBodyRadius("sun") * 1.3);
 });
 
-test("labels of buried bodies sit outside the parent disk", () => {
-  const nudged = labelBesideParent({
-    bodyX: 102,
-    bodyY: 100,
-    parentX: 100,
-    parentY: 100,
-    parentRadiusPx: 40,
-    gapPx: 16,
-  });
-  assert.ok(Math.hypot(nudged.x - 100, nudged.y - 100) >= 56 - 1e-6);
-  const already = labelBesideParent({
-    bodyX: 180,
-    bodyY: 100,
-    parentX: 100,
-    parentY: 100,
-    parentRadiusPx: 40,
-    gapPx: 16,
-  });
-  assert.equal(already.x, 180);
-  assert.equal(already.y, 100);
+test("child labels fade when they would sit on the parent", () => {
+  const hidden = childLabelOpacity(4, 10);
+  assert.equal(hidden, 0);
+  const limit = 10 * 0.5 + LABEL_PARENT_PAD_PX;
+  const shown = childLabelOpacity(limit + LABEL_FADE_PX + 2, 10);
+  assert.equal(shown, 1);
+  const mid = childLabelOpacity(limit + LABEL_FADE_PX / 2, 10);
+  assert.ok(Math.abs(mid - 0.5) < 1e-9);
 });
 
-test("world clip planes stay outside the surface and cover the map", () => {
-  const close = worldClipPlanes(2.2, 18, 1.9);
-  assert.ok(close.near < 1.9 * 0.5);
+test("a meter-scale offset survives at 40 AU only after a float64 subtract", () => {
+  const au = 40 * AU_KM;
+  const origin = { x: au, y: -0.25 * au, z: 0.5 * au };
+  const absolute = new Float64Array([origin.x + 0.01, origin.y - 0.004, origin.z + 0.008]);
+  assert.equal(Math.fround(origin.x + 0.01), Math.fround(origin.x));
+  const out: number[] = [];
+  subtractOrigin(absolute, origin, out);
+  assert.ok(Math.abs(out[0] - 0.01) < 1e-6, `x ${out[0]}`);
+  assert.ok(Math.abs(out[1] + 0.004) < 1e-6, `y ${out[1]}`);
+  assert.ok(Math.abs(out[2] - 0.008) < 1e-6, `z ${out[2]}`);
+  assert.ok(Math.abs(Math.fround(out[0]) - 0.01) < 1e-5);
+});
+
+test("world clip planes stay outside the surface and cover the outer system", () => {
+  const close = worldClipPlanes(8_000, 1_400);
   assert.ok(close.near > 0);
-  assert.ok(close.far > 18 + 100);
-  const grazed = worldClipPlanes(0.35, 16, 0.06);
-  assert.ok(grazed.near < 0.06);
-  assert.ok(grazed.far / grazed.near < 80_000);
+  assert.ok(close.near < 1_400);
+  assert.ok(close.far > 40 * AU_KM);
+  const grazed = worldClipPlanes(6_700, 40);
+  assert.ok(grazed.near < 40);
+  assert.ok(grazed.near > 0);
+  assert.ok(grazed.far / grazed.near > 1_000_000);
 });

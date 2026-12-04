@@ -1,24 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getBody, viewBodyRadius } from "@acs/astro";
+import { AU_KM, getBody } from "@acs/astro";
 import * as THREE from "three";
+import { CAMERA_MAX_DISTANCE } from "../src/stars.ts";
+import { hullLengthKm } from "../src/shipShape.ts";
 import {
-  MIN_RETICLE_PX,
+  OVERVIEW_DISTANCE_AU,
+  SHIP_GLYPH_PX,
+  SHIP_MODEL_SHOW_PX,
   SYSTEM_VIEW_CAMERA,
   SYSTEM_VIEW_FOV_DEG,
   pixelsForWorldLength,
-  reticleFloorScale,
+  shipModelVisible,
   shownBodyRadius,
-  systemHullWorldLength,
   worldLengthForPixels,
 } from "../src/screenScale.ts";
 
-/** Viewport used for the numeric example. The ship/planet ratio does not depend on zoom. */
+/** Viewport used for the numeric example. */
 const CSS_HEIGHT = 800;
-/** Corner-to-corner size of the unit reticle in `shipField.ts`. */
-const RETICLE_SPAN_X = 1.44;
-const RETICLE_SPAN_Y = 0.68;
-const REFERENCE_DISTANCE = Math.hypot(SYSTEM_VIEW_CAMERA.x, SYSTEM_VIEW_CAMERA.y, SYSTEM_VIEW_CAMERA.z);
 
 /** Pixel span of a vertical world length, using Three's own perspective camera. */
 function threePixels(worldLength: number, distance: number, fovDeg: number, height: number): number {
@@ -31,53 +30,56 @@ function threePixels(worldLength: number, distance: number, fovDeg: number, heig
   return Math.abs(top.y - bottom.y) * 0.5 * height;
 }
 
-/**
- * The old dwarf and asteroid radius from `scene.ts`.
- * World radius grew with camera distance, up to 3/4 of Mercury, so the body
- * stayed about 3.2px until that cap.
- */
-function legacyDwarfRadius(id: string, distance: number, height: number): number {
-  const real = viewBodyRadius(id);
-  const cap = viewBodyRadius("mercury") * 0.75;
-  const fov = (SYSTEM_VIEW_FOV_DEG * Math.PI) / 180;
-  const diameter = (3.2 / Math.max(height, 1)) * Math.max(distance, 1) * 2 * Math.tan(fov / 2);
-  return Math.max(real, Math.min(cap, diameter / 2));
+function placeCamera(distanceKm: number): THREE.PerspectiveCamera {
+  const len = Math.hypot(SYSTEM_VIEW_CAMERA.x, SYSTEM_VIEW_CAMERA.y, SYSTEM_VIEW_CAMERA.z);
+  const camera = new THREE.PerspectiveCamera(SYSTEM_VIEW_FOV_DEG, 16 / 9, 1, distanceKm * 4);
+  camera.position.set(
+    (SYSTEM_VIEW_CAMERA.x / len) * distanceKm,
+    (SYSTEM_VIEW_CAMERA.y / len) * distanceKm,
+    (SYSTEM_VIEW_CAMERA.z / len) * distanceKm,
+  );
+  camera.lookAt(0, 0, 0);
+  camera.updateMatrixWorld();
+  return camera;
 }
 
-test("a system hull is Earth's diameter and does not depend on camera distance", () => {
-  const earthDiameter = viewBodyRadius("earth") * 2;
-  const hull = systemHullWorldLength();
-  assert.equal(hull, earthDiameter);
-  assert.equal(systemHullWorldLength(), hull);
-  assert.equal(REFERENCE_DISTANCE, Math.hypot(0, 48, 110));
+/** True when a sphere of `radiusKm` around the Sun stays inside the frame. */
+function framesRadius(camera: THREE.PerspectiveCamera, radiusKm: number): boolean {
+  for (let i = 0; i < 12; i++) {
+    const angle = (i / 12) * Math.PI * 2;
+    const samples = [
+      new THREE.Vector3(Math.cos(angle) * radiusKm, 0, Math.sin(angle) * radiusKm),
+      new THREE.Vector3(0, Math.sin(angle) * radiusKm, Math.cos(angle) * radiusKm),
+    ];
+    for (const sample of samples) {
+      const ndc = sample.project(camera);
+      if (!(Math.abs(ndc.x) < 0.98 && Math.abs(ndc.y) < 0.98 && ndc.z < 1)) return false;
+    }
+  }
+  return true;
+}
 
-  const near = REFERENCE_DISTANCE;
-  const far = near * 2;
-  const closer = near / 2;
-  const ship = (distance: number) => pixelsForWorldLength(hull, distance, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT);
-  const earth = (distance: number) => pixelsForWorldLength(earthDiameter, distance, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT);
-  assert.ok(Math.abs(ship(near) / earth(near) - 1) < 1e-9);
-  assert.ok(Math.abs(ship(near) / ship(far) - 2) < 1e-6);
-  assert.ok(Math.abs(earth(near) / earth(far) - 2) < 1e-6);
-  assert.ok(Math.abs(ship(near) / earth(near) - ship(far) / earth(far)) < 1e-6);
-  assert.ok(Math.abs(ship(near) / earth(near) - ship(closer) / earth(closer)) < 1e-6);
+test("the overview frames Mars and a full zoom-out frames the outer system", () => {
+  const distance = Math.hypot(SYSTEM_VIEW_CAMERA.x, SYSTEM_VIEW_CAMERA.y, SYSTEM_VIEW_CAMERA.z);
+  assert.ok(Math.abs(distance / AU_KM - OVERVIEW_DISTANCE_AU) < 1e-9);
+  const overview = placeCamera(distance);
+  assert.equal(framesRadius(overview, 1.524 * AU_KM), true);
+  assert.equal(framesRadius(overview, 0.387 * AU_KM), true);
+
+  const pulled = placeCamera(CAMERA_MAX_DISTANCE);
+  assert.equal(framesRadius(pulled, 30.1 * AU_KM), true);
+  const eris = getBody("eris").orbit;
+  assert.equal(eris?.model, "fixed");
+  if (!eris || eris.model !== "fixed") return;
+  const apKm = eris.aKm * (1 + eris.e);
+  assert.equal(framesRadius(pulled, apKm), true);
 });
 
-test("holding a pixel size still would grow the mesh with distance, so the hull does not", () => {
-  const near = REFERENCE_DISTANCE;
-  const far = near * 2;
-  const compensatedNear = worldLengthForPixels(near, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT, 38);
-  const compensatedFar = worldLengthForPixels(far, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT, 38);
-  assert.ok(Math.abs(compensatedFar / compensatedNear - 2) < 1e-9);
-  assert.ok(Math.abs(pixelsForWorldLength(compensatedFar, far, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT) - 38) < 1e-6);
-  assert.ok(systemHullWorldLength() < compensatedNear);
-});
-
-test("a zoom shrinks the hull, and Three agrees on the pixel span", () => {
+test("a zoom changes pixel size and Three agrees", () => {
   const height = 640;
-  const hull = systemHullWorldLength();
-  const near = REFERENCE_DISTANCE;
-  const far = near * 2;
+  const hull = hullLengthKm("hauler");
+  const near = 20;
+  const far = 40;
   const formulaNear = pixelsForWorldLength(hull, near, SYSTEM_VIEW_FOV_DEG, height);
   const formulaFar = pixelsForWorldLength(hull, far, SYSTEM_VIEW_FOV_DEG, height);
   assert.ok(Math.abs(threePixels(hull, near, SYSTEM_VIEW_FOV_DEG, height) - formulaNear) < 1e-4);
@@ -85,58 +87,38 @@ test("a zoom shrinks the hull, and Three agrees on the pixel span", () => {
   assert.ok(Math.abs(formulaNear / formulaFar - 2) < 1e-6);
 });
 
-test("the reticle floor holds about 11px and does not change the hull", () => {
-  const hull = systemHullWorldLength();
-  const far = REFERENCE_DISTANCE;
-  const sine = 0.6;
-  const raised = reticleFloorScale({
-    hull,
-    distance: far,
-    fovDeg: SYSTEM_VIEW_FOV_DEG,
-    cssHeight: CSS_HEIGHT,
-    spanX: RETICLE_SPAN_X,
-    spanY: RETICLE_SPAN_Y,
-    sine,
-  });
-  assert.ok(raised > 1);
-  const longer = Math.max(
-    pixelsForWorldLength(hull * RETICLE_SPAN_X * sine * raised, far, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT),
-    pixelsForWorldLength(hull * RETICLE_SPAN_Y * raised, far, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT),
-  );
-  assert.ok(Math.abs(longer - MIN_RETICLE_PX) < 1e-6);
-  assert.equal(systemHullWorldLength(), hull);
-
-  const close = far / 6;
-  const held = reticleFloorScale({
-    hull,
-    distance: close,
-    fovDeg: SYSTEM_VIEW_FOV_DEG,
-    cssHeight: CSS_HEIGHT,
-    spanX: RETICLE_SPAN_X,
-    spanY: RETICLE_SPAN_Y,
-    sine: 1,
-  });
-  assert.equal(held, 1);
-  const closePx = pixelsForWorldLength(hull * RETICLE_SPAN_X, close, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT);
-  assert.ok(closePx > MIN_RETICLE_PX);
+test("holding a pixel size still grows the world length with distance", () => {
+  const near = 10;
+  const far = 20;
+  const compensatedNear = worldLengthForPixels(near, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT, SHIP_GLYPH_PX);
+  const compensatedFar = worldLengthForPixels(far, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT, SHIP_GLYPH_PX);
+  assert.ok(Math.abs(compensatedFar / compensatedNear - 2) < 1e-9);
+  assert.ok(Math.abs(pixelsForWorldLength(compensatedFar, far, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT) - SHIP_GLYPH_PX) < 1e-6);
 });
 
-test("dwarf planets and asteroids keep a fixed cap instead of growing as the camera retreats", () => {
-  const cap = viewBodyRadius("mercury") * 0.75;
-  for (const id of ["bennu", "eros", "hektor", "chariklo", "ceres", "vesta", "pallas", "psyche", "pluto", "eris"]) {
-    const shown = shownBodyRadius(getBody(id));
-    assert.equal(shown, cap);
-    assert.ok(shown < viewBodyRadius("mercury"));
-    assert.ok(shown > viewBodyRadius(id));
-  }
-  assert.equal(shownBodyRadius(getBody("earth")), viewBodyRadius("earth"));
-  assert.equal(shownBodyRadius(getBody("ceres")), cap);
+test("the real hull is spacecraft-sized and appears only when it is large on screen", () => {
+  const hauler = hullLengthKm("hauler");
+  const skiff = hullLengthKm("skiff");
+  const liner = hullLengthKm("deep_liner");
+  assert.ok(skiff < hauler && hauler < liner);
+  assert.ok(liner < 1);
+  assert.ok(hauler * 1000 > 50 && hauler * 1000 < 400);
+  assert.ok(liner < getBody("earth").radiusKm / 1000);
 
-  const close = 16;
-  const mid = 32;
-  const pulledBack = legacyDwarfRadius("ceres", close, CSS_HEIGHT);
-  const further = legacyDwarfRadius("ceres", mid, CSS_HEIGHT);
-  assert.ok(further > pulledBack, "the old radius grew when the camera moved from 16 to 32");
-  assert.ok(further < cap);
-  assert.equal(shownBodyRadius(getBody("ceres")), cap);
+  const framed = pixelsForWorldLength(hauler, hauler * 7, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT);
+  assert.ok(framed > SHIP_MODEL_SHOW_PX);
+  assert.equal(shipModelVisible(false, framed), true);
+  const overview = pixelsForWorldLength(hauler, OVERVIEW_DISTANCE_AU * AU_KM, SYSTEM_VIEW_FOV_DEG, CSS_HEIGHT);
+  assert.ok(overview < 1);
+  assert.equal(shipModelVisible(false, overview), false);
+  assert.equal(shipModelVisible(true, SHIP_MODEL_SHOW_PX - 1), true);
+  assert.equal(shipModelVisible(false, SHIP_MODEL_SHOW_PX - 1), false);
+});
+
+test("every body keeps its catalog radius", () => {
+  for (const id of ["sun", "mercury", "earth", "moon", "earth_l5", "bennu", "ceres", "jupiter", "pluto", "eris"]) {
+    assert.equal(shownBodyRadius(getBody(id)), getBody(id).radiusKm);
+  }
+  assert.ok(shownBodyRadius(getBody("ceres")) < shownBodyRadius(getBody("mercury")));
+  assert.ok(shownBodyRadius(getBody("bennu")) < 1);
 });

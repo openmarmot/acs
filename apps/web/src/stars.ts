@@ -1,25 +1,33 @@
+import { AU_KM } from "@acs/astro";
 import * as THREE from "three";
 
 /**
- * OrbitControls dolly limit, measured from the focus target.
- * The shell is recentered on the camera, so a flight toward a planet or a
- * zoom-out to this limit still has a full sky. The limit stops a zoom-out
- * from running the system off the number line.
+ * OrbitControls dolly limit, measured from the focus target, in kilometers.
+ * Far enough that Eris's aphelion still fits in the frame when the target is
+ * the Sun. The shell is recentered on the camera, so a flight out to this
+ * limit still has a full sky.
  */
-export const CAMERA_MAX_DISTANCE = 6000;
+export const CAMERA_MAX_AU = 260;
+export const CAMERA_MAX_DISTANCE = CAMERA_MAX_AU * AU_KM;
 
 /**
- * Observer clip planes. The shell is anchored to the camera and has to sit
- * strictly between them, or the far plane slices the sky into a disc.
+ * Initial observer clip planes, in kilometers. The solar pass replaces these
+ * every frame. The star shell is a separate pass with its own clip range.
  */
-export const CAMERA_NEAR = 0.08;
-export const CAMERA_FAR = 80_000;
+export const CAMERA_NEAR = 1;
+export const CAMERA_FAR = CAMERA_MAX_DISTANCE * 2;
 
 /**
- * Backdrop radius. Far enough that a star stays a point, near enough that
- * `CAMERA_FAR` cannot clip the shell once it follows the lens.
+ * Backdrop radius in the star pass's own coordinates, not solar kilometers.
+ * The shell is drawn in a separate pass, recentered on the camera, with clip
+ * planes that bracket this radius. A star stays a point, and the solar pass
+ * cannot clip the sky.
  */
 export const STAR_SHELL_RADIUS = 12_000;
+
+/** Star-pass clip planes. The shell sits strictly between them. */
+export const STAR_SHELL_NEAR = STAR_SHELL_RADIUS * 0.5;
+export const STAR_SHELL_FAR = STAR_SHELL_RADIUS * 1.5;
 
 /** Screen size of the fine background field. Stars do not grow as the camera moves. */
 export const STAR_PIXEL_SIZE = 2;

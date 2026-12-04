@@ -1,44 +1,63 @@
-import { viewBodyRadius, type BodyDef } from "@acs/astro";
+import { AU_KM, type BodyDef } from "@acs/astro";
 
 /**
- * How big a system-view hull is, and how a zoom changes that size.
+ * Pixel size of a true-scale length, and where the overview camera sits.
  *
- * OrbitControls zooms a perspective camera by dollying it. The field of view
- * stays 50°. There is no level-of-detail step. A body's mesh keeps one world
+ * World units are kilometers. OrbitControls zooms by dollying a perspective
+ * camera; the field of view stays 50°. A body's mesh keeps its catalog
  * radius, so it covers half as many pixels when the camera is twice as far.
- *
- * A system-view hull is Earth's diameter in that same view. The length does
- * not read the live camera distance, so a zoom shrinks the hull at the same
- * rate as a planet. The owner reticle scales with that hull. Its longer
- * on-screen axis has a floor, and only that floor uses camera distance.
+ * Anything that would be smaller than a few pixels is a screen-space marker
+ * instead of a stretched mesh. Ships use the same rule: a fixed-pixel glyph
+ * until the real hull would be large enough to read.
  */
 
 /** Field of view of the observer camera, in degrees. Zoom does not change it. */
 export const SYSTEM_VIEW_FOV_DEG = 50;
 
-/** Where the system view places the camera: `(0, 48, 110)`, looking at the Sun. */
-export const SYSTEM_VIEW_CAMERA = { x: 0, y: 48, z: 110 } as const;
+/**
+ * Default camera distance, in AU. Mars's orbit fits inside the vertical
+ * field with a margin; the belt and the outer planets need a zoom out.
+ */
+export const OVERVIEW_DISTANCE_AU = 4.6;
+
+const OVERVIEW_DIR_Y = 48;
+const OVERVIEW_DIR_Z = 110;
+const OVERVIEW_DIR_LEN = Math.hypot(OVERVIEW_DIR_Y, OVERVIEW_DIR_Z);
+const OVERVIEW_DISTANCE_KM = OVERVIEW_DISTANCE_AU * AU_KM;
 
 /**
- * Longer on-screen axis of a system-view reticle, in CSS pixels.
- * The hull itself is not raised to meet this.
+ * Where the overview places the camera, in kilometers, looking at the Sun.
+ * The direction matches the old elevated view so the ecliptic reads as a
+ * set of ellipses rather than edge-on lines.
  */
-export const MIN_RETICLE_PX = 11;
+export const SYSTEM_VIEW_CAMERA = {
+  x: 0,
+  y: (OVERVIEW_DIR_Y / OVERVIEW_DIR_LEN) * OVERVIEW_DISTANCE_KM,
+  z: (OVERVIEW_DIR_Z / OVERVIEW_DIR_LEN) * OVERVIEW_DISTANCE_KM,
+} as const;
+
+/** Fixed on-screen size of a ship glyph, in CSS pixels. The hull is not scaled up to this. */
+export const SHIP_GLYPH_PX = 7;
+
+/** Show the real hull once it covers this many CSS pixels. */
+export const SHIP_MODEL_SHOW_PX = 14;
+
+/** Hide the hull again only after it shrinks below this, so the swap does not flicker. */
+export const SHIP_MODEL_HIDE_PX = 9;
 
 /**
  * World-unit height of the perspective view at `distance`.
- * It grows with distance and with the field of view. It does not read a zoom
- * property. OrbitControls leaves that at 1 and moves the camera instead.
+ * It grows with distance and with the field of view. OrbitControls leaves
+ * zoom at 1 and moves the camera instead.
  */
 export function visibleHeight(distance: number, fovDeg: number): number {
   const vFov = (fovDeg * Math.PI) / 180;
-  return 2 * Math.tan(vFov / 2) * Math.max(distance, 0.05);
+  return 2 * Math.tan(vFov / 2) * Math.max(distance, 1e-6);
 }
 
 /**
  * World length that covers `cssPixels` at `distance`.
- * Passing the live camera distance holds a pixel size still as the camera
- * dollies. The hull does not use this. The reticle floor does.
+ * Passing the live camera distance holds a pixel size still as the camera dollies.
  */
 export function worldLengthForPixels(distance: number, fovDeg: number, cssHeight: number, cssPixels: number): number {
   return (visibleHeight(distance, fovDeg) * cssPixels) / Math.max(cssHeight, 1);
@@ -51,53 +70,18 @@ export function pixelsForWorldLength(worldLength: number, distance: number, fovD
 }
 
 /**
- * World length of every system-view hull.
- * Earth's diameter in the system view. Independent of the camera.
+ * True when the hull mesh should be drawn.
+ * `showing` is the previous frame, so the threshold has a little hysteresis.
  */
-export function systemHullWorldLength(): number {
-  return 2 * viewBodyRadius("earth");
+export function shipModelVisible(showing: boolean, hullPx: number): boolean {
+  if (showing) return hullPx >= SHIP_MODEL_HIDE_PX;
+  return hullPx >= SHIP_MODEL_SHOW_PX;
 }
 
 /**
- * Local scale applied on top of the hull so the reticle's longer on-screen
- * axis is at least `MIN_RETICLE_PX`.
- *
- * `spanX` is the unit reticle's corner-to-corner length, `spanY` its height.
- * `sine` is the sine of the angle between the hull axis and the view ray:
- * 1 when the length is fully broadside. The height axis faces the camera.
- * The result is at least 1, so a close view lets the bracket grow with the hull.
- */
-export function reticleFloorScale(opts: {
-  hull: number;
-  distance: number;
-  fovDeg: number;
-  cssHeight: number;
-  spanX: number;
-  spanY: number;
-  sine: number;
-}): number {
-  if (!(opts.hull > 0)) return 1;
-  const sine = Math.min(1, Math.max(0, opts.sine));
-  const xPx = pixelsForWorldLength(opts.hull * opts.spanX * sine, opts.distance, opts.fovDeg, opts.cssHeight);
-  const yPx = pixelsForWorldLength(opts.hull * opts.spanY, opts.distance, opts.fovDeg, opts.cssHeight);
-  const visible = Math.max(xPx, yPx, 0.01);
-  return Math.max(1, MIN_RETICLE_PX / visible);
-}
-
-/**
- * Display radius of a body on the solar map.
- * Planets, the Sun, and moons already use a fixed radius from `viewBodyRadius`.
- * Dwarf planets and asteroids used to raise that radius with camera distance,
- * up to 3/4 of Mercury, so a close zoom-out held them at about 3.2px. That is
- * the same compensation as the old hull. They now keep that Mercury cap as a
- * fixed exaggeration, still smaller than Mercury, and the camera scales them
- * with everything else.
- * A station keeps its true radius. It is a few kilometers across, so the
- * observer draws a marker instead of enlarging the mesh.
+ * Catalog radius in kilometers. Dwarfs, asteroids, and stations are not enlarged.
+ * A body smaller than a few pixels is drawn with a marker instead.
  */
 export function shownBodyRadius(body: BodyDef): number {
-  const real = viewBodyRadius(body.id);
-  if (body.kind !== "dwarf" && body.kind !== "asteroid") return real;
-  const cap = viewBodyRadius("mercury") * 0.75;
-  return Math.max(real, cap);
+  return body.radiusKm;
 }
