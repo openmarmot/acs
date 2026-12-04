@@ -34,6 +34,26 @@ export function formatTons(n: number): string {
   return rounded.toLocaleString();
 }
 
+/** Tonnes small enough that formatTons would round them to 0. */
+export function formatSmallTons(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 10) return formatTons(n);
+  const digits = n >= 1 ? 2 : n >= 0.01 ? 3 : 4;
+  return n.toLocaleString(undefined, { maximumFractionDigits: digits });
+}
+
+export function luxuryLine(need: number, fulfillment: number): string {
+  return `luxury need ${formatSmallTons(need)} t/day · fulfillment ${formatFulfillment(fulfillment)}`;
+}
+
+/** A 0–1 fulfillment ratio, as a percent. */
+export function formatFulfillment(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0%";
+  const pct = Math.round(Math.min(1, n) * 1000) / 10;
+  const text = Number.isInteger(pct) ? String(pct) : pct.toLocaleString(undefined, { maximumFractionDigits: 1 });
+  return `${text}%`;
+}
+
 export function formatGoods(goods: Record<string, number> | undefined): string {
   if (!goods) return "empty";
   const parts = Object.entries(goods)

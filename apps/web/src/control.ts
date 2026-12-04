@@ -902,7 +902,7 @@ export function lockSummary(order: Pick<OrderView, "lockedCredits" | "lockedGood
   return parts.length ? parts.join(", ") : "nothing";
 }
 
-/** The eleven commodities the exchange lists. Market payloads may add names later; callers can append those. */
+/** The commodities the exchange lists. Market payloads may add names later; callers can append those. */
 export const COMMODITIES = [
   "water_ice",
   "metal_ore",
@@ -915,6 +915,7 @@ export const COMMODITIES = [
   "machinery_parts",
   "electronics",
   "biotech",
+  "luxury_goods",
 ] as const;
 
 /** Buyer fee on commodity trades. The market payload's `fee` overrides this when it is present. */

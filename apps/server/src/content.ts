@@ -10,6 +10,7 @@ export const COMMODITIES = [
   "machinery_parts",
   "electronics",
   "biotech",
+  "luxury_goods",
 ] as const;
 
 export type Commodity = (typeof COMMODITIES)[number];
@@ -30,6 +31,7 @@ export const REFERENCE_PRICES: Record<Commodity, number> = {
   machinery_parts: 450,
   electronics: 700,
   biotech: 1200,
+  luxury_goods: 2500,
 };
 
 /** Display name for market-maker orders. Not a corporation. */
@@ -94,6 +96,7 @@ export const EXCHANGE_BASE_TARGET: Record<Commodity, number> = {
   helium_3: 15,
   electronics: 20,
   biotech: 15,
+  luxury_goods: 8,
 };
 
 /** Opening exchange stock. Every other body starts at 0. */
@@ -110,6 +113,7 @@ export const OPENING_EXCHANGE_STOCK: Record<string, Partial<Record<Commodity, nu
     machinery_parts: 25,
     electronics: 10,
     biotech: 0,
+    luxury_goods: 0,
   },
   moon: {
     water_ice: 50,
@@ -123,6 +127,7 @@ export const OPENING_EXCHANGE_STOCK: Record<string, Partial<Record<Commodity, nu
     machinery_parts: 15,
     electronics: 0,
     biotech: 0,
+    luxury_goods: 0,
   },
   mars: {
     water_ice: 50,
@@ -136,6 +141,7 @@ export const OPENING_EXCHANGE_STOCK: Record<string, Partial<Record<Commodity, nu
     machinery_parts: 15,
     electronics: 0,
     biotech: 0,
+    luxury_goods: 0,
   },
 };
 
@@ -218,6 +224,42 @@ export const ELEC_PER_PERSON_DAY = 0.00008;
 export const ELECTRONICS_PER_RESIDENT_DAY = 0.0001;
 /** Tonnes of biotech one person consumes per game-day. Not drawn by ships in transit. */
 export const BIOTECH_PER_PERSON_DAY = 0.00004;
+/**
+ * Tonnes of luxury_goods one effective city resident consumes per game-day.
+ * Drawn from the owner's stock on that body. A shortage does not lower condition.
+ */
+export const LUXURY_PER_RESIDENT_DAY = 0.0002;
+/**
+ * Extra fraction of CONDITION_RECOVER_PER_DAY a repairing city gains at luxury fulfillment 1.
+ * The rate is CONDITION_RECOVER_PER_DAY * (1 + this * fulfillment). Fulfillment 0 leaves it unchanged.
+ */
+export const LUXURY_RECOVERY_BONUS = 0.5;
+/**
+ * Extra fraction of the resident mint at luxury fulfillment 1.
+ * The resident portion is multiplied by (1 + this * fulfillment) and still shares the purse cap.
+ */
+export const LUXURY_MINT_BONUS = 0.25;
+
+function clampUnit(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(1, value);
+}
+
+/** Luxury drawn divided by luxury need, in [0, 1]. A need of 0 is fulfillment 0, so the bonuses stay off. */
+export function luxuryFulfillment(drawn: number, need: number): number {
+  if (!(need > 0) || !(drawn > 0)) return 0;
+  return clampUnit(drawn / need);
+}
+
+/** Condition a repairing city recovers per game-day, before the repair-parts fraction. */
+export function cityRecoveryPerDay(fulfillment: number): number {
+  return CONDITION_RECOVER_PER_DAY * (1 + LUXURY_RECOVERY_BONUS * clampUnit(fulfillment));
+}
+
+/** Scale on one city's resident mint base. Fulfillment 0 is 1. */
+export function residentMintScale(fulfillment: number): number {
+  return 1 + LUXURY_MINT_BONUS * clampUnit(fulfillment);
+}
 /** Residents a city houses at condition 1. Effective residents are round(capacity * condition). */
 export const CITY_RESIDENT_CAPACITY = 1000;
 /**
@@ -403,6 +445,7 @@ export const WORKERS: Record<string, number> = {
   factory_parts: 44,
   factory_electronics: 48,
   factory_biotech: 46,
+  factory_luxury: 40,
   shipyard: 70,
   /** Operating staff. Residents are the population and are not workers, so a city adds none. */
   city: 0,
@@ -454,6 +497,7 @@ export const TRANSFORMS: Record<string, TransformRecipe> = {
   factory_parts: { out: "machinery_parts", inputs: { refined_metals: 1 } },
   factory_electronics: { out: "electronics", inputs: { rare_minerals: 0.4, refined_metals: 0.4 } },
   factory_biotech: { out: "biotech", inputs: { organics: 0.6, rare_minerals: 0.2, electronics: 0.3 } },
+  factory_luxury: { out: "luxury_goods", inputs: { rare_minerals: 0.5, organics: 0.4, electronics: 0.1 } },
 };
 
 export const MINE_OUTPUT: Record<string, Commodity> = {
@@ -537,6 +581,7 @@ export const SITE_FEE_ADDON: Record<string, number> = {
   factory_parts: 120,
   factory_electronics: 100,
   factory_biotech: 130,
+  factory_luxury: 140,
   shipyard: 400,
   city: 200,
 };
@@ -636,6 +681,7 @@ export const BUILD: Record<string, BuildRecipe> = {
   factory_parts: { kind: "facility", facilityKind: "factory_parts", days: 5, credits: 16000, materials: { refined_metals: 10, machinery_parts: 4, electronics: 1 }, capacity: 5 },
   factory_electronics: { kind: "facility", facilityKind: "factory_electronics", days: 6, credits: 22000, materials: { refined_metals: 6, machinery_parts: 4, electronics: 2 }, capacity: 1.5 },
   factory_biotech: { kind: "facility", facilityKind: "factory_biotech", days: 6, credits: 24000, materials: { refined_metals: 12, machinery_parts: 8, electronics: 4 }, capacity: 2 },
+  factory_luxury: { kind: "facility", facilityKind: "factory_luxury", days: 6, credits: 26000, materials: { refined_metals: 10, machinery_parts: 6, electronics: 3 }, capacity: 1.5 },
   shipyard: { kind: "facility", facilityKind: "shipyard", days: 8, credits: 40000, materials: { refined_metals: 30, machinery_parts: 12, electronics: 4 }, capacity: 1 },
   city: { kind: "facility", facilityKind: "city", days: 12, credits: 60000, materials: { refined_metals: 40, machinery_parts: 16, electronics: 6, life_support: 8 }, capacity: CITY_RESIDENT_CAPACITY },
   warehouse_small: { kind: "warehouse", days: 3, credits: 6000, materials: { refined_metals: 12, machinery_parts: 3 }, warehouseTons: 400 },
@@ -757,13 +803,14 @@ export function worldRules(): Record<string, unknown> {
       mintPurseCapPerSite: EXCHANGE_MINT_PURSE_CAP_PER_SITE,
       targetFloorTons: EXCHANGE_TARGET_FLOOR,
       baseTargetTonsAtSiteCap10: { ...EXCHANGE_BASE_TARGET },
-      note: "Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Once per sim day, after site fees, payroll, and the mint, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10). localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Each economy step, after site fees and payroll, the purse mints mintPerWorkerDay credits per effective worker per game-day, plus mintPerResidentDay credits per unit of city resident-capacity times condition. Effective workers are the sum of workersByFacility[kind] times condition over active facilities on that body, every corporation together. A city's workersByFacility entry is 0, so its staff does not mint twice. The resident mint base is capacity times condition, not the rounded resident headcount. Ship crews are not included. A facility that is not active is not included. Worker mint and resident mint share one cap: minting stops at mintPurseCapPerSite times the site cap. The mint is the lesser of that step's combined amount and the room left under the cap after this step's fees and payroll, and a purse already at the cap receives no mint. Site fees, payroll, shipyard build credits, and later repayments of unpaid fees owed to that body still enter the purse when it is at or above the cap. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed.",
+      note: "Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Once per sim day, after site fees, payroll, and the mint, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10). localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Each economy step, after site fees and payroll, the purse mints mintPerWorkerDay credits per effective worker per game-day, plus mintPerResidentDay credits per unit of city resident-capacity times condition. Effective workers are the sum of workersByFacility[kind] times condition over active facilities on that body, every corporation together. A city's workersByFacility entry is 0, so its staff does not mint twice. The resident mint base is capacity times condition, not the rounded resident headcount. Ship crews are not included. A facility that is not active is not included. Worker mint and resident mint share one cap: minting stops at mintPurseCapPerSite times the site cap. The mint is the lesser of that step's combined amount and the room left under the cap after this step's fees and payroll, and a purse already at the cap receives no mint. Site fees, payroll, shipyard build credits, and later repayments of unpaid fees owed to that body still enter the purse when it is at or above the cap. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed. A city's resident mint is multiplied by (1 + population.cities.luxuryMintBonus * that city's luxury fulfillment) before it is added to the worker mint. Fulfillment 0 leaves mintPerResidentDay unchanged. The bonus shares the same mintPurseCapPerSite cap and cannot push the purse past it.",
     },
     population: {
       lifeSupportTonnesPerPersonPerDay: LIFE_PER_PERSON_DAY,
       electronicsTonnesPerPersonPerDay: ELEC_PER_PERSON_DAY,
       electronicsTonnesPerResidentPerDay: ELECTRONICS_PER_RESIDENT_DAY,
       biotechTonnesPerPersonPerDay: BIOTECH_PER_PERSON_DAY,
+      luxuryTonnesPerResidentPerDay: LUXURY_PER_RESIDENT_DAY,
       workersByFacility: WORKERS,
       crewByShipClass: Object.fromEntries(Object.entries(SHIP_CLASSES).map(([id, spec]) => [id, spec.crew])),
       cities: {
@@ -771,12 +818,15 @@ export function worldRules(): Record<string, unknown> {
         residentCapacity: CITY_RESIDENT_CAPACITY,
         effectiveResidents: "round(capacity * condition)",
         laborPoolPayrollRelief: LABOR_POOL_PAYROLL_RELIEF,
+        luxuryTonnesPerResidentPerDay: LUXURY_PER_RESIDENT_DAY,
+        luxuryRecoveryBonus: LUXURY_RECOVERY_BONUS,
+        luxuryMintBonus: LUXURY_MINT_BONUS,
         seeded: SEEDED_CITIES.map((row) => ({
           ...row,
           condition: LEGACY_FACILITY_CONDITION[row.corp] ?? 1,
           residents: cityResidentCount(CITY_RESIDENT_CAPACITY, LEGACY_FACILITY_CONDITION[row.corp] ?? 1),
         })),
-        note: "A city is a facility. It takes a site bay and is built, owned, bought, sold, and repaired like any other plant. Effective residents are round(capacity * condition) on active cities. A new corporation starts with no cities. Unmet demand does not delete residents. Seeded cities use the same legacy condition as that corporation's other plants. workersByFacility.city is 0: residents are not workers. Residents draw life_support and biotech at the per-person rates, and electronics at electronicsTonnesPerResidentPerDay, from the owner's stock on that body. A city does not post orders. On each body, min(local facility workers, effective residents) of those workers are billed at (1 - laborPoolPayrollRelief) pay. Crews and residents pay the full rate. The census still counts every person.",
+        note: "A city is a facility. It takes a site bay and is built, owned, bought, sold, and repaired like any other plant. Effective residents are round(capacity * condition) on active cities. A new corporation starts with no cities. Unmet demand does not delete residents. Seeded cities use the same legacy condition as that corporation's other plants. workersByFacility.city is 0: residents are not workers. Residents draw life_support and biotech at the per-person rates, and electronics at electronicsTonnesPerResidentPerDay, from the owner's stock on that body. A city does not post orders. On each body, min(local facility workers, effective residents) of those workers are billed at (1 - laborPoolPayrollRelief) pay. Crews and residents pay the full rate. The census still counts every person. Residents also draw luxury_goods at luxuryTonnesPerResidentPerDay from the owner's stock on that body. Cities do not post orders for it. Luxury fulfillment is luxury drawn divided by that need, from 0 to 1, and 0 when the need is 0. Every active city that owner has on the body shares one draw, so each city's fulfillment is that shared ratio. A luxury shortage does not lower condition. While a city is repairing, its recovery is recoveryPerDay times (1 + luxuryRecoveryBonus * fulfillment), still scaled by the fraction of the repair draw that landed. Its resident mint is mintPerResidentDay times (1 + luxuryMintBonus * fulfillment), and that bonus shares the purse cap.",
       },
       efficiency: {
         electronicsPenaltyAtZeroFulfillment: ELEC_OUTPUT_PENALTY,
@@ -794,7 +844,7 @@ export function worldRules(): Record<string, unknown> {
         laborPoolPayrollRelief: LABOR_POOL_PAYROLL_RELIEF,
         note: "The rate is this formula. The bill is the rate times payroll headcount. Headcount is total population, minus laborPoolPayrollRelief times the facility workers covered by same-corp city residents on the same body. Covered workers are min(local facility workers, effective residents). Crews and residents are not discounted. People at a body are active-facility workers, orbiting crews, and city residents. In-transit crews are charged to the corporation's home body (most local people; a tie uses the earliest body id), otherwise that ship's last body, otherwise the nearest body, otherwise earth. Paid credits enter that body's local exchange purse. Unpaid payroll shares unpaidFees and unpaid-by-body with site fees and is repaid in body-id order. Payroll does not mint credits; it moves the corporation's own credits into that purse. Capped minting from active-facility workers and city residents is separate and is described on localExchange.",
       },
-      note: "people(corp, body) is active-facility workers plus orbiting crews plus effective city residents at that body. Total population adds crews of ships in transit. Workers and crews consume electronicsTonnesPerPersonPerDay. City residents consume electronicsTonnesPerResidentPerDay. Everyone at a body consumes life_support and biotech from containers there. Ships in transit consume life_support and electronics from their hold and do not draw biotech. Unmet demand does not delete people or residents. Residents change only when a city's condition or capacity changes, or the city is scrapped, sold, or idled.",
+      note: "people(corp, body) is active-facility workers plus orbiting crews plus effective city residents at that body. Total population adds crews of ships in transit. Workers and crews consume electronicsTonnesPerPersonPerDay. City residents consume electronicsTonnesPerResidentPerDay. Everyone at a body consumes life_support and biotech from containers there. Ships in transit consume life_support and electronics from their hold and do not draw biotech. Unmet demand does not delete people or residents. Residents change only when a city's condition or capacity changes, or the city is scrapped, sold, or idled. City residents also draw luxury_goods at luxuryTonnesPerResidentPerDay. Missing it does not remove residents and does not change condition.",
     },
     upkeep: {
       machineryPartsTonnesPerFacilityPerDay: PARTS_PER_FACILITY_DAY,
@@ -805,13 +855,14 @@ export function worldRules(): Record<string, unknown> {
       floor: CONDITION_FLOOR,
       dropPerDayAtZeroMaintenance: CONDITION_DROP_PER_DAY,
       recoveryPerDay: CONDITION_RECOVER_PER_DAY,
+      cityLuxuryRecoveryBonus: LUXURY_RECOVERY_BONUS,
       repairPartsTonnesPerFacilityPerDay: FACILITY_REPAIR_PARTS_PER_DAY,
       legacySeed: [
         { owner: "Terra Directorate", bodyId: "earth", condition: LEGACY_FACILITY_CONDITION["Terra Directorate"] },
         { owner: "Luna Compact", bodyId: "moon", condition: LEGACY_FACILITY_CONDITION["Luna Compact"] },
         { owner: "Mars Authority", bodyId: "mars", condition: LEGACY_FACILITY_CONDITION["Mars Authority"] },
       ],
-      note: "Facility output scales with condition and with population.efficiency. Maintenance fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. A city's maintenance is that minimum, and also biotech fulfillment and electronics fulfillment, because a city consumes those per resident. When maintenance is below 1, every active facility there loses condition by dropPerDayAtZeroMaintenance * days * (1 - maintenance fulfillment), and not below floor. Recovery runs only when the fulfillments that facility uses are met. Each active facility below 1 then draws up to repairPartsTonnesPerFacilityPerDay extra machinery_parts, and condition rises by recoveryPerDay * days * (repair drawn / repair needed), up to 1. If that extra draw is 0, condition holds. A facility already at 1 does not draw repair parts. Electronics and biotech shortages do not move condition of a plant that is not a city. A newly built facility starts at 1. legacySeed is the condition of plants placed at the start of a world, including seeded cities.",
+      note: "Facility output scales with condition and with population.efficiency. Maintenance fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. A city's maintenance is that minimum, and also biotech fulfillment and electronics fulfillment, because a city consumes those per resident. When maintenance is below 1, every active facility there loses condition by dropPerDayAtZeroMaintenance * days * (1 - maintenance fulfillment), and not below floor. Recovery runs only when the fulfillments that facility uses are met. Each active facility below 1 then draws up to repairPartsTonnesPerFacilityPerDay extra machinery_parts, and condition rises by recoveryPerDay * days * (repair drawn / repair needed), up to 1. If that extra draw is 0, condition holds. A facility already at 1 does not draw repair parts. Electronics and biotech shortages do not move condition of a plant that is not a city. A newly built facility starts at 1. legacySeed is the condition of plants placed at the start of a world, including seeded cities. A repairing city multiplies recoveryPerDay by (1 + cityLuxuryRecoveryBonus * luxury fulfillment). Fulfillment 0 uses recoveryPerDay unchanged. Luxury goods are not part of maintenance, and a shortage of them never lowers condition.",
     },
     shipCondition: {
       floor: SHIP_CONDITION_FLOOR,

@@ -265,6 +265,8 @@ function cityRows(value: unknown): CorpDetail["residents"][number]["cities"] {
       condition: num(row.condition) ?? 0,
       capacity: num(row.capacity) ?? 0,
       residents: countOf(row.residents),
+      luxuryNeedPerDay: num(row.luxuryNeedPerDay) ?? 0,
+      luxuryFulfillment: num(row.luxuryFulfillment) ?? 0,
     });
   }
   return rows;
