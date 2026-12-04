@@ -531,6 +531,7 @@ export function StandingOrderRow(props: { order: StandingOrderView; busy: boolea
           {" "}
           · {sideLabel(order.side)} · target {formatTons(order.targetTons)} t · limit {formatCredits(order.limitPrice)} cr · batch {formatTons(order.batchTons)} t
           {order.bodyId ? ` · ${bodyLabel(order.bodyId)}` : ""}
+          {order.cityDemand ? " · city demand" : ""}
         </span>
       </div>
       <span className="id">{order.id}</span>

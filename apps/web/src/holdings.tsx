@@ -105,6 +105,7 @@ interface FacilityRow {
   askPrice: number | null;
   condition: number;
   active: boolean;
+  residents?: number;
 }
 
 interface WarehouseRow extends SpaceStationFacts {
@@ -1484,6 +1485,7 @@ export function BodyHoldings(props: {
               <span className="muted">
                 {" "}
                 · {row.kind.replaceAll("_", " ")} · {row.ownerName}
+                {row.kind === "city" && typeof row.residents === "number" ? ` · ${row.residents.toLocaleString()} residents` : ""}
                 {row.askPrice != null ? ` · listed ${formatCredits(row.askPrice)} cr` : ""}
                 {row.active ? "" : " · idle"}
               </span>

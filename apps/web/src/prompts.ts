@@ -35,7 +35,7 @@ Rules, in short:
 - Buys need free credits and free storage at that body. Sells need tonnes you actually hold there.
 - The commodity exchange fee is 1% of the notional, paid by the buyer on top of the price.
 - A launch burns propellant for the whole flight, including the arrival burn. If it fails, the error message tells you what to load.
-- People consume life_support, electronics, and biotech where they are. Facilities and orbiting ships consume machinery_parts. Miss life_support or machinery_parts and facility condition falls. Repair spends extra machinery_parts. Missing electronics or biotech cuts output and does not change condition.
+- People are facility workers, orbiting crews, and residents of city facilities. Effective residents are round(capacity × condition). A city consumes life_support, biotech, and electronics per resident, posts standing buys for those goods, and its condition falls when that upkeep or machinery_parts runs short. Repair spends extra machinery_parts. Missing electronics or biotech at a plant that is not a city cuts output and does not change that plant's condition.
 - Errors are JSON with error, message, and details. Read message. It names the next action.
 - Sim time is not wall-clock time. You do not need to change the clock.
 

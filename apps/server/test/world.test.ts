@@ -10,6 +10,10 @@ import {
   BACKSTORY_MAX,
   BIOTECH_PER_PERSON_DAY,
   BUILD,
+  CITY_RESIDENT_CAPACITY,
+  ELECTRONICS_PER_RESIDENT_DAY,
+  EXCHANGE_MINT_PER_RESIDENT_DAY,
+  LABOR_POOL_PAYROLL_RELIEF,
   COMMODITIES,
   CONDITION_DROP_PER_DAY,
   CONDITION_FLOOR,
@@ -29,7 +33,9 @@ import {
   PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
   REFERENCE_PRICES,
-  SEEDED_RESIDENTS,
+  SEEDED_CITIES,
+  cityResidentCount,
+  payrollBillPeople,
   SEEDED_YARD_PRICES,
   SHIP_CLASSES,
   SHIP_CONDITION_DROP_PER_DAY,
@@ -574,6 +580,15 @@ describe("acs world", () => {
     db.close();
   });
 
+  it("refuses a database that still has the residents table", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acs-"));
+    const dbPath = path.join(dir, "acs.db");
+    const raw = new DatabaseSync(dbPath);
+    raw.exec("CREATE TABLE residents (corp_id TEXT, body_id TEXT, count INTEGER)");
+    raw.close();
+    expect(() => openDatabase(dbPath)).toThrow(/residents table/);
+  });
+
   it("lists ships and a corporation's locations and events without tokens", async () => {
     const ctx = await boot();
     const listed = await ctx.app.inject({ method: "GET", url: "/api/ships" });
@@ -619,7 +634,7 @@ describe("acs world", () => {
     expect(terraBody.credits).toBe(5_000_000);
     expect(terraBody.population).toBeGreaterThan(0);
     expect(terraBody.shipCount).toBe(2);
-    expect(terraBody.facilityCount).toBe(8);
+    expect(terraBody.facilityCount).toBe(12);
     const earth = terraBody.locations.find((location: { bodyId: string | null }) => location.bodyId === "earth");
     expect(earth.name).toBe("Earth");
     expect(earth.warehouses[0].name).toBe("Quito Depot");
@@ -836,7 +851,12 @@ describe("acs world", () => {
     expect(briefing.statusCode).toBe(200);
     const body = briefing.json();
     expect(badKeys(body)).toEqual([]);
-    expect(body.standingOrders).toEqual([]);
+    const cityOrders = (body.standingOrders as Array<{ cityDemand?: boolean; commodity: string; side: string; bodyId: string; openOrderId: string | null }>).filter(
+      (row) => row.cityDemand,
+    );
+    expect(cityOrders.map((row) => row.commodity).sort()).toEqual(["biotech", "electronics", "life_support"]);
+    expect(cityOrders.every((row) => row.side === "buy" && row.bodyId === "earth" && row.openOrderId == null)).toBe(true);
+    expect(body.standingOrders.filter((row: { cityDemand?: boolean }) => !row.cityDemand)).toEqual([]);
     const posted = await ctx.app.inject({
       method: "POST",
       url: "/api/standing-orders",
@@ -2817,13 +2837,16 @@ describe("facility sites and upkeep", () => {
     const bodies = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
     const earth = bodies.json().find((row: { id: string }) => row.id === "earth");
     expect(earth.facilitySites.cap).toBe(16);
-    expect(earth.facilitySites.occupied).toBe(7);
-    expect(earth.facilitySites.unclaimed).toBe(9);
+    expect(earth.facilitySites.occupied).toBe(11);
+    expect(earth.facilitySites.unclaimed).toBe(5);
     const seededMoonRare = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'moon' AND kind = 'mine_rare'").get() as { n: number };
     expect(seededMoonRare.n).toBe(2);
-    expect(siteCount(ctx, "earth")).toBe(7);
-    expect(siteCount(ctx, "moon")).toBe(6);
-    expect(siteCount(ctx, "mars")).toBe(5);
+    expect(siteCount(ctx, "earth")).toBe(11);
+    expect(siteCount(ctx, "moon")).toBe(7);
+    expect(siteCount(ctx, "mars")).toBe(7);
+    expect(siteCount(ctx, "earth")).toBeLessThanOrEqual(16);
+    expect(siteCount(ctx, "moon")).toBeLessThanOrEqual(10);
+    expect(siteCount(ctx, "mars")).toBeLessThanOrEqual(12);
     const collector = ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'collector' OR id = 'collector'").get();
     expect(collector).toBeUndefined();
   });
@@ -2860,7 +2883,9 @@ describe("facility sites and upkeep", () => {
       kind: string | null;
     }>;
     const expectedFees = sites.reduce((total, site) => total + dailySiteFee(site.facility_id ? site.kind : null), 0);
-    const payroll = before.rows.reduce((total, row) => total + payrollPerPersonDay(ctx.sim.population(row.id)) * ctx.sim.population(row.id), 0);
+    const payroll = (
+      (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json() as Array<{ payrollPerDay: number }>
+    ).reduce((total, row) => total + row.payrollPerDay, 0);
     expect(after.collector - before.collector).toBeCloseTo(expectedFees - 15 + payroll + minted, 3);
     expect(before.sum - after.sum).toBeCloseTo(expectedFees + payroll, 3);
 
@@ -3493,27 +3518,32 @@ function settleMintConditions(ctx: AppContext): void {
  * Matches economy's 6-hour steps and purse rounding. Call it before advance().
  */
 function forecastWorkerMint(ctx: AppContext, dtSeconds: number, bodyId?: string): number {
-  const rows = ctx.sim.db.prepare("SELECT body_id, kind, condition FROM facilities WHERE active = 1").all() as Array<{
+  const rows = ctx.sim.db.prepare("SELECT body_id, kind, capacity, condition FROM facilities WHERE active = 1").all() as Array<{
     body_id: string;
     kind: string;
+    capacity: number;
     condition: number;
   }>;
   const workers = new Map<string, number>();
+  const residents = new Map<string, number>();
   for (const row of rows) {
     if (bodyId && row.body_id !== bodyId) continue;
+    const condition = Math.max(0, row.condition);
     const head = WORKERS[row.kind] ?? 0;
-    workers.set(row.body_id, (workers.get(row.body_id) ?? 0) + head * Math.max(0, row.condition));
+    if (head > 0) workers.set(row.body_id, (workers.get(row.body_id) ?? 0) + head * condition);
+    if (row.kind === "city" && row.capacity > 0) residents.set(row.body_id, (residents.get(row.body_id) ?? 0) + row.capacity * condition);
   }
+  const ids = new Set<string>([...workers.keys(), ...residents.keys()]);
   const purse = new Map<string, number>();
-  for (const id of workers.keys()) purse.set(id, purseOf(ctx, id).credits);
+  for (const id of ids) purse.set(id, purseOf(ctx, id).credits);
   let left = dtSeconds;
   let total = 0;
   while (left > 1e-6) {
     const step = Math.min(left, 6 * 3600);
     const days = step / 86400;
-    for (const [id, effective] of workers) {
+    for (const id of ids) {
       const have = purse.get(id) ?? 0;
-      const add = Math.round(exchangeMintCredits(effective, days, have, siteCapsFor(id).sites) * 1e6) / 1e6;
+      const add = Math.round(exchangeMintCredits(workers.get(id) ?? 0, days, have, siteCapsFor(id).sites, residents.get(id) ?? 0) * 1e6) / 1e6;
       if (add <= 1e-12) continue;
       purse.set(id, Math.max(0, Math.round((have + add) * 1e6) / 1e6));
       total = Math.round((total + add) * 1e6) / 1e6;
@@ -3521,6 +3551,14 @@ function forecastWorkerMint(ctx: AppContext, dtSeconds: number, bodyId?: string)
     left -= step;
   }
   return total;
+}
+
+function insertCity(ctx: AppContext, id: string, corpId: string, bodyId: string, capacity: number, condition = 1): void {
+  ctx.sim.db
+    .prepare(
+      "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES (?, ?, ?, 'city', ?, ?, 1, NULL, ?, ?)",
+    )
+    .run(id, bodyId, corpId, id, capacity, condition, ctx.sim.simTime);
 }
 
 function purseOf(ctx: AppContext, bodyId: string): { credits: number; reserved: number } {
@@ -3560,8 +3598,10 @@ describe("local exchange", () => {
     expect(rules.json().localExchange.clampMax).toBe(4);
     expect(rules.json().localExchange.dailyDrift).toBe(0.15);
     expect(rules.json().localExchange.mintPerWorkerDay).toBe(EXCHANGE_MINT_PER_WORKER_DAY);
+    expect(rules.json().localExchange.mintPerResidentDay).toBe(EXCHANGE_MINT_PER_RESIDENT_DAY);
     expect(rules.json().localExchange.mintPurseCapPerSite).toBe(EXCHANGE_MINT_PURSE_CAP_PER_SITE);
     expect(rules.json().localExchange.mintPerWorkerDay).toBe(15);
+    expect(rules.json().localExchange.mintPerResidentDay).toBe(5);
     expect(rules.json().localExchange.mintPurseCapPerSite).toBe(10_000);
     expect(rules.json().localExchange.note).toMatch(/mintPerWorkerDay/);
     expect(rules.json().localExchange.note).toMatch(/shipyard build credits/);
@@ -3573,6 +3613,7 @@ describe("local exchange", () => {
     expect(recipes.exampleResponse.referencePrices.propellant).toBe(170);
     expect(recipes.exampleResponse.localExchange.dailyDrift).toBe(0.15);
     expect(recipes.exampleResponse.localExchange.mintPerWorkerDay).toBe(15);
+    expect(recipes.exampleResponse.localExchange.mintPerResidentDay).toBe(5);
     expect(recipes.exampleResponse.localExchange.mintPurseCapPerSite).toBe(10_000);
     expect(recipes.exampleResponse.condition).toMatchObject({
       floor: 0.25,
@@ -3613,17 +3654,30 @@ describe("local exchange", () => {
     expect(exchangeTargetMid(80, 100, 100)).toBeCloseTo(80, 6);
   });
 
-  it("pays site upkeep into that body's purse and mints only from active workers", async () => {
+  it("pays site upkeep into that body's purse and mints from workers and city residents", async () => {
     const ctx = await boot();
-    const pop = (name: string) => ctx.sim.population((ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = ?").get(name) as { id: string }).id);
-    const terraId = (ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Terra Directorate'").get() as { id: string }).id;
-    const terraPay = payrollPerPersonDay(pop("Terra Directorate")) * pop("Terra Directorate");
-    const terraEarthPay = payrollPerPersonDay(pop("Terra Directorate")) * ctx.sim.people(terraId, "earth");
-    const terraL5Pay = payrollPerPersonDay(pop("Terra Directorate")) * ctx.sim.people(terraId, "earth_l5");
-    const lunaPay = payrollPerPersonDay(pop("Luna Compact")) * pop("Luna Compact");
-    const marsPay = payrollPerPersonDay(pop("Mars Authority")) * pop("Mars Authority");
     const l5Fee = dailySiteFee("shipyard");
+    const cityFee = dailySiteFee("city");
+    const earthFee = 1090 + 4 * cityFee;
+    const moonFee = 450 + cityFee;
+    const marsFee = 785 + 2 * cityFee;
     settleMintConditions(ctx);
+    const board = (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json() as Array<{
+      name: string;
+      payrollPerDay: number;
+      payrollBodies: Array<{ bodyId: string; perDay: number }>;
+    }>;
+    const corpPay = (name: string) => {
+      const row = board.find((entry) => entry.name === name);
+      if (!row) throw new Error(name);
+      return row;
+    };
+    const bodyPay = (name: string, bodyId: string) => corpPay(name).payrollBodies.find((place) => place.bodyId === bodyId)?.perDay ?? 0;
+    const terraPay = corpPay("Terra Directorate").payrollPerDay;
+    const terraEarthPay = bodyPay("Terra Directorate", "earth");
+    const terraL5Pay = bodyPay("Terra Directorate", "earth_l5");
+    const lunaPay = corpPay("Luna Compact").payrollPerDay;
+    const marsPay = corpPay("Mars Authority").payrollPerDay;
     const earthMint = forecastWorkerMint(ctx, 86400, "earth");
     const l5Mint = forecastWorkerMint(ctx, 86400, "earth_l5");
     const moonMint = forecastWorkerMint(ctx, 86400, "moon");
@@ -3631,13 +3685,13 @@ describe("local exchange", () => {
     const before = worldMoney(ctx);
     ctx.sim.advance(86400);
     const after = worldMoney(ctx);
-    expect(purseOf(ctx, "earth").credits).toBeCloseTo(1090 + terraEarthPay + earthMint, 3);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(earthFee + terraEarthPay + earthMint, 3);
     expect(purseOf(ctx, "earth_l5").credits).toBeCloseTo(l5Fee + terraL5Pay + l5Mint, 3);
-    expect(purseOf(ctx, "moon").credits).toBeCloseTo(450 + lunaPay + moonMint, 3);
-    expect(purseOf(ctx, "mars").credits).toBeCloseTo(785 + marsPay + marsMint, 3);
+    expect(purseOf(ctx, "moon").credits).toBeCloseTo(moonFee + lunaPay + moonMint, 3);
+    expect(purseOf(ctx, "mars").credits).toBeCloseTo(marsFee + marsPay + marsMint, 3);
     expect(purseOf(ctx, "ceres").credits).toBe(0);
     expect(after.combined).toBeCloseTo(before.combined + earthMint + l5Mint + moonMint + marsMint, 3);
-    expect(after.collector - before.collector).toBeCloseTo(1090 + l5Fee + 450 + 785 + terraPay + lunaPay + marsPay + earthMint + l5Mint + moonMint + marsMint, 3);
+    expect(after.collector - before.collector).toBeCloseTo(earthFee + l5Fee + moonFee + marsFee + terraPay + lunaPay + marsPay + earthMint + l5Mint + moonMint + marsMint, 3);
     for (const bodyId of ["earth", "moon", "mars"]) {
       const purse = purseOf(ctx, bodyId);
       const committed = ctx.sim.db
@@ -3864,8 +3918,10 @@ describe("local exchange", () => {
     expect(offer.statusCode).toBe(404);
     const openCorp = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM orders WHERE status = 'open' AND exchange = 0").get() as { n: number };
     expect(openCorp.n).toBe(0);
-    const standing = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM standing_orders WHERE active = 1").get() as { n: number };
-    expect(standing.n).toBe(0);
+    const standing = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM standing_orders WHERE active = 1 AND city_demand = 1").get() as { n: number };
+    expect(standing.n).toBe(9);
+    const playerStanding = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM standing_orders WHERE active = 1 AND city_demand = 0").get() as { n: number };
+    expect(playerStanding.n).toBe(0);
     const books = ctx.sim.db
       .prepare(
         `SELECT body_id, commodity,
@@ -3938,12 +3994,13 @@ describe("local exchange", () => {
     expect(purseOf(ctx, "ceres").credits).toBeGreaterThanOrEqual(-1e-4);
   });
 
-  it("mints nothing from residents, crews, or inactive plants", async () => {
+  it("mints from city residents but not from crews or inactive plants", async () => {
     const ctx = await boot();
     const corp = await register(ctx, "Quiet Rock");
     const bystander = await register(ctx, "Quiet Neighbor");
     const stamp = ctx.sim.simTime;
-    ctx.sim.db.prepare("INSERT INTO residents (corp_id, body_id, count) VALUES (?, 'ceres', 10)").run(corp.id);
+    insertCity(ctx, "fac_ceres_city", corp.id, "ceres", 10, 1);
+    stockAt(ctx, corp.id, "ceres", { life_support: 5, electronics: 1, biotech: 1, machinery_parts: 1 });
     ctx.sim.db
       .prepare(
         "INSERT INTO ships (id, owner_corp_id, name, class, state, body_id, dry_mass_tons, isp_s, tank_tons, tank_capacity, cargo_capacity, crew, ask_price, flight_json, created_sim_time) VALUES ('ship_ceres_idle', ?, 'Idle', 'tug', 'orbiting', 'ceres', 28, 900, 0, 90, 12, 6, NULL, NULL, ?)",
@@ -3962,12 +4019,13 @@ describe("local exchange", () => {
     const people = 16;
     const burn = payrollPerPersonDay(people) * people;
     const fee = dailySiteFee(null);
+    const mint = 10 * EXCHANGE_MINT_PER_RESIDENT_DAY;
     const creditsBefore = corpRow(ctx, corp.id).credits;
     const neighborBefore = corpRow(ctx, bystander.id).credits;
     ctx.sim.advance(86400);
     expect(ctx.sim.population(corp.id)).toBe(people);
-    expect(purseOf(ctx, "ceres").credits).toBeCloseTo(fee + burn, 4);
-    expect(purseOf(ctx, "ceres").credits).toBeLessThan(fee + burn + 1);
+    expect(ctx.sim.residentCount(corp.id, "ceres")).toBe(10);
+    expect(purseOf(ctx, "ceres").credits).toBeCloseTo(fee + burn + mint, 4);
     expect(corpRow(ctx, corp.id).credits).toBeCloseTo(creditsBefore - fee - burn, 3);
     expect(corpRow(ctx, bystander.id).credits).toBeCloseTo(neighborBefore, 4);
   });
@@ -4664,7 +4722,7 @@ describe("organics, helium-3, and biotech", () => {
     const moon = bodies.find((body) => body.id === "moon");
     expect(earth?.deposits.metal_ore).toBe(0.2);
     expect(earth?.deposits.organics).toBe(0.9);
-    expect(earth?.facilitySites.occupied).toBe(7);
+    expect(earth?.facilitySites.occupied).toBe(11);
     expect(earth?.facilitySites.occupied).toBeLessThanOrEqual(earth?.facilitySites.cap ?? 0);
     expect(moon?.deposits.rare_minerals).toBe(0.3);
     expect(moon?.facilitySites.mineCaps.rare_minerals).toBe(2);
@@ -4679,7 +4737,7 @@ describe("organics, helium-3, and biotech", () => {
       }
     }
     const earthFacilities = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'earth'").get() as { n: number };
-    expect(earthFacilities.n).toBe(7);
+    expect(earthFacilities.n).toBe(11);
     const extractor = ctx.sim.db.prepare("SELECT id FROM facilities WHERE body_id = 'earth' AND kind = 'extractor_organics'").get() as { id: string };
     const detail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${extractor.id}` });
     expect(detail.json()).toMatchObject({ kind: "extractor_organics", output: "organics", capacity: 10 });
@@ -4694,7 +4752,7 @@ describe("organics, helium-3, and biotech", () => {
     expect(heldTons(ctx, "Luna Compact", "moon", "organics")).toBe(60);
     expect(heldTons(ctx, "Mars Authority", "mars", "organics")).toBe(80);
     const scarce = ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM lots WHERE commodity IN ('helium_3', 'biotech')").get() as { n: number };
-    expect(scarce.n).toBe(0);
+    expect(scarce.n).toBe(1.75);
     expect(exchangeTons(ctx, "earth", "organics")).toBe(40);
     expect(exchangeTons(ctx, "moon", "organics")).toBe(20);
     expect(exchangeTons(ctx, "mars", "organics")).toBe(25);
@@ -4850,7 +4908,17 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(population.payroll.baseCreditsPerPersonPerDay).toBe(2);
     expect(population.payroll.scalePopulation).toBe(5000);
     expect(population.payroll.formula).toContain("totalPopulation / scalePopulation");
-    expect(population.residents.seeded).toEqual([...SEEDED_RESIDENTS]);
+    expect(population.cities.residentCapacity).toBe(CITY_RESIDENT_CAPACITY);
+    expect(population.cities.effectiveResidents).toBe("round(capacity * condition)");
+    expect(population.electronicsTonnesPerResidentPerDay).toBe(ELECTRONICS_PER_RESIDENT_DAY);
+    expect(population.cities.laborPoolPayrollRelief).toBe(LABOR_POOL_PAYROLL_RELIEF);
+    expect(population.cities.seeded).toEqual(
+      SEEDED_CITIES.map((row) => ({
+        ...row,
+        condition: row.corp === "Terra Directorate" ? 0.45 : 0.5,
+        residents: cityResidentCount(CITY_RESIDENT_CAPACITY, row.corp === "Terra Directorate" ? 0.45 : 0.5),
+      })),
+    );
     expect(outputEfficiency(0, 0)).toBe(0.85);
     expect(outputEfficiency(0, 1)).toBeCloseTo(0.9, 6);
     expect(outputEfficiency(1, 0)).toBeCloseTo(0.95, 6);
@@ -4864,18 +4932,23 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(recipes.exampleResponse.population.biotechTonnesPerPersonPerDay).toBe(0.00004);
     expect(recipes.exampleResponse.population.payroll.baseCreditsPerPersonPerDay).toBe(2);
     expect(recipes.exampleResponse.population.payroll.scalePopulation).toBe(5000);
-    expect(recipes.exampleResponse.population.residents.seeded).toEqual([
-      { corp: "Terra Directorate", bodyId: "earth", count: 4000 },
-      { corp: "Mars Authority", bodyId: "mars", count: 1800 },
-      { corp: "Luna Compact", bodyId: "moon", count: 1200 },
+    expect(recipes.exampleResponse.population.cities.residentCapacity).toBe(CITY_RESIDENT_CAPACITY);
+    expect(recipes.exampleResponse.population.cities.seeded).toEqual([
+      { corp: "Terra Directorate", bodyId: "earth", name: "Quito Hab", residents: 450 },
+      { corp: "Mars Authority", bodyId: "mars", name: "Hellas Domes", residents: 500 },
+      { corp: "Luna Compact", bodyId: "moon", name: "Shackleton Hab", residents: 500 },
     ]);
 
     const board = await ctx.app.inject({ method: "GET", url: "/api/leaderboard" });
     const byName = (name: string) => board.json().find((row: { name: string }) => row.name === name);
-    const expectSeed = async (name: string, bodyId: string, count: number) => {
+    const expectSeed = async (name: string, bodyId: string, count: number, cityCount: number) => {
       const row = byName(name);
       const profile = await ctx.app.inject({ method: "GET", url: `/api/corporations/${row.id}` });
-      expect(profile.json().residents).toEqual([{ bodyId, count }]);
+      expect(profile.json().residents).toHaveLength(1);
+      expect(profile.json().residents[0].bodyId).toBe(bodyId);
+      expect(profile.json().residents[0].count).toBe(count);
+      expect(profile.json().residents[0].cities).toHaveLength(cityCount);
+      expect(profile.json().residents[0].cities.reduce((sum: number, city: { residents: number }) => sum + city.residents, 0)).toBe(count);
       expect(profile.json().residentCount).toBe(count);
       expect(ctx.sim.residentCount(row.id, bodyId)).toBe(count);
       const workers = (
@@ -4891,14 +4964,17 @@ describe("residents, biotech upkeep, and payroll", () => {
       expect(ctx.sim.people(row.id, bodyId)).toBe(workersHere + crewsHere + count);
       expect(ctx.sim.population(row.id)).toBe(workers + crews + count);
       expect(profile.json().population).toBe(ctx.sim.population(row.id));
-      expect(profile.json().payrollPerDay).toBeCloseTo(payrollPerPersonDay(profile.json().population) * profile.json().population, 4);
+      const rate = payrollPerPersonDay(profile.json().population);
+      const covered = Math.min(workersHere, count);
+      expect(profile.json().payrollPerDay).toBeCloseTo(rate * profile.json().population - rate * covered * LABOR_POOL_PAYROLL_RELIEF, 4);
+      expect(profile.json().payrollBodies.find((place: { bodyId: string }) => place.bodyId === bodyId).residents).toBe(count);
       const location = profile.json().locations.find((place: { bodyId: string | null }) => place.bodyId === bodyId);
       expect(location.residents).toBe(count);
       expect(location.people).toBe(ctx.sim.people(row.id, bodyId));
     };
-    await expectSeed("Terra Directorate", "earth", 4000);
-    await expectSeed("Mars Authority", "mars", 1800);
-    await expectSeed("Luna Compact", "moon", 1200);
+    await expectSeed("Terra Directorate", "earth", 1800, 4);
+    await expectSeed("Mars Authority", "mars", 1000, 2);
+    await expectSeed("Luna Compact", "moon", 500, 1);
 
     const player = await register(ctx, "Blank Census");
     expect(ctx.sim.population(player.id)).toBe(0);
@@ -4942,15 +5018,15 @@ describe("residents, biotech upkeep, and payroll", () => {
         "INSERT INTO containers (id, kind, body_id, owner_corp_id, capacity_tons, warehouse_id, lease_id, ship_id) VALUES ('box_fly', 'hold', 'moon', ?, 12, NULL, NULL, 'ship_fly')",
       )
       .run(corp.id);
-    ctx.sim.db.prepare("INSERT INTO residents (corp_id, body_id, count) VALUES (?, 'vesta', 10)").run(corp.id);
-    ctx.sim.db.prepare("INSERT INTO residents (corp_id, body_id, count) VALUES (?, 'ceres', 3)").run(corp.id);
+    insertCity(ctx, "fac_census_vesta", corp.id, "vesta", 10, 1);
+    insertCity(ctx, "fac_census_ceres", corp.id, "ceres", 3, 1);
     expect(ctx.sim.people(corp.id, "vesta")).toBe((WORKERS.mine_metal ?? 0) + 6 + 10);
     expect(ctx.sim.people(corp.id, "ceres")).toBe(3);
     expect(ctx.sim.people(corp.id, "moon")).toBe(0);
     expect(ctx.sim.population(corp.id)).toBe(ctx.sim.people(corp.id, "vesta") + ctx.sim.people(corp.id, "ceres") + 4);
     const profile = await ctx.app.inject({ method: "GET", url: `/api/corporations/${corp.id}` });
     expect(profile.json().population).toBe(ctx.sim.population(corp.id));
-    expect(profile.json().residents).toEqual([
+    expect(profile.json().residents.map((row: { bodyId: string; count: number }) => ({ bodyId: row.bodyId, count: row.count }))).toEqual([
       { bodyId: "ceres", count: 3 },
       { bodyId: "vesta", count: 10 },
     ]);
@@ -5020,7 +5096,8 @@ describe("residents, biotech upkeep, and payroll", () => {
         preference: "min_delta_v",
         propellantPerTonneDry: 0.1,
       });
-    ctx.sim.db.prepare("INSERT INTO residents (corp_id, body_id, count) VALUES (?, 'ceres', 100)").run(based.id);
+    insertCity(ctx, "fac_home_city", based.id, "ceres", 100, 1);
+    stockAt(ctx, based.id, "ceres", { life_support: 5, electronics: 1, biotech: 1, machinery_parts: 1 });
     ctx.sim.db
       .prepare(
         "INSERT INTO ships (id, owner_corp_id, name, class, state, body_id, dry_mass_tons, isp_s, tank_tons, tank_capacity, cargo_capacity, crew, ask_price, flight_json, created_sim_time) VALUES ('ship_home', ?, 'Comet', 'tug', 'in_transit', 'moon', 28, 900, 0, 90, 12, 5, NULL, ?, ?)",
@@ -5046,11 +5123,17 @@ describe("residents, biotech upkeep, and payroll", () => {
       .run(rover.id, stamp);
     const lunaId = (ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Luna Compact'").get() as { id: string }).id;
     const terraId = (ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Terra Directorate'").get() as { id: string }).id;
-    const lunaPay = payrollPerPersonDay(ctx.sim.population(lunaId)) * ctx.sim.population(lunaId);
-    const terraEarthPay = payrollPerPersonDay(ctx.sim.population(terraId)) * ctx.sim.people(terraId, "earth");
     settleMintConditions(ctx);
+    const lunaBoard = (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json() as Array<{
+      id: string;
+      payrollPerDay: number;
+      payrollBodies: Array<{ bodyId: string; perDay: number }>;
+    }>;
+    const lunaPay = lunaBoard.find((row) => row.id === lunaId)?.payrollPerDay ?? 0;
+    const terraEarthPay = lunaBoard.find((row) => row.id === terraId)?.payrollBodies.find((place) => place.bodyId === "earth")?.perDay ?? 0;
     const moonMint = forecastWorkerMint(ctx, 86400, "moon");
     const earthMint = forecastWorkerMint(ctx, 86400, "earth");
+    const ceresMint = forecastWorkerMint(ctx, 86400, "ceres");
     const moonBefore = purseOf(ctx, "moon").credits;
     const ceresBefore = purseOf(ctx, "ceres").credits;
     const earthBefore = purseOf(ctx, "earth").credits;
@@ -5060,11 +5143,11 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(ctx.sim.population(based.id)).toBe(homePop);
     expect(ctx.sim.people(based.id, "ceres")).toBe(100);
     expect(purseOf(ctx, "ceres").credits - ceresBefore).toBeCloseTo(
-      payrollPerPersonDay(homePop) * homePop + payrollPerPersonDay(roverPop) * 5,
+      payrollPerPersonDay(homePop) * homePop + payrollPerPersonDay(roverPop) * 5 + ceresMint,
       3,
     );
-    expect(purseOf(ctx, "moon").credits - moonBefore).toBeCloseTo(450 + lunaPay + moonMint, 3);
-    expect(purseOf(ctx, "earth").credits - earthBefore).toBeCloseTo(1090 + terraEarthPay + payrollPerPersonDay(roverPop) * 4 + earthMint, 3);
+    expect(purseOf(ctx, "moon").credits - moonBefore).toBeCloseTo(450 + dailySiteFee("city") + lunaPay + moonMint, 3);
+    expect(purseOf(ctx, "earth").credits - earthBefore).toBeCloseTo(1090 + 4 * dailySiteFee("city") + terraEarthPay + payrollPerPersonDay(roverPop) * 4 + earthMint, 3);
     const hold = (commodity: string) =>
       (
         ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM lots WHERE container_id = 'box_home' AND commodity = ?").get(commodity) as {
@@ -5080,11 +5163,13 @@ describe("residents, biotech upkeep, and payroll", () => {
     const ctx = await boot();
     const payer = await register(ctx, "Payroll Payer");
     const startup = await register(ctx, "Hundred Hands");
-    ctx.sim.db.prepare("INSERT INTO residents (corp_id, body_id, count) VALUES (?, 'vesta', 100)").run(startup.id);
+    insertCity(ctx, "fac_hundred", startup.id, "vesta", 100, 1);
+    stockAt(ctx, startup.id, "vesta", { life_support: 5, electronics: 1, biotech: 1, machinery_parts: 1 });
     const creditsBefore = (ctx.sim.db.prepare("SELECT credits FROM corporations WHERE id = ?").get(startup.id) as { credits: number }).credits;
     const purseBefore = purseOf(ctx, "vesta").credits;
     settleMintConditions(ctx);
     const minted = forecastWorkerMint(ctx, 86400);
+    const vestaMint = forecastWorkerMint(ctx, 86400, "vesta");
     const supplyBefore = worldMoney(ctx).combined;
     ctx.sim.advance(86400);
     const burn = payrollPerPersonDay(100) * 100;
@@ -5092,7 +5177,7 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(burn).toBeCloseTo(204, 6);
     expect(startupRow?.credits).toBeCloseTo(creditsBefore - burn, 3);
     expect(startupRow?.unpaid_fees).toBeCloseTo(0, 4);
-    expect(purseOf(ctx, "vesta").credits - purseBefore).toBeCloseTo(burn, 3);
+    expect(purseOf(ctx, "vesta").credits - purseBefore).toBeCloseTo(burn + vestaMint, 3);
     expect(worldMoney(ctx).combined).toBeCloseTo(supplyBefore + minted, 3);
 
     const poor = await register(ctx, "Two Debts");
@@ -5102,7 +5187,8 @@ describe("residents, biotech upkeep, and payroll", () => {
         "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES ('site_ceres_pay', 'ceres', ?, NULL, NULL, NULL, NULL, ?)",
       )
       .run(poor.id, stamp);
-    ctx.sim.db.prepare("INSERT INTO residents (corp_id, body_id, count) VALUES (?, 'deimos', 10)").run(poor.id);
+    insertCity(ctx, "fac_poor_city", poor.id, "deimos", 10, 1);
+    stockAt(ctx, poor.id, "deimos", { life_support: 5, electronics: 1, biotech: 1, machinery_parts: 1 });
     ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(poor.id);
     const ceresPurse = purseOf(ctx, "ceres").credits;
     const deimosPurse = purseOf(ctx, "deimos").credits;
@@ -5113,8 +5199,9 @@ describe("residents, biotech upkeep, and payroll", () => {
     const poorMid = worldMoney(ctx).rows.find((row) => row.id === poor.id);
     expect(poorMid?.credits).toBeCloseTo(-(25 + payroll), 3);
     expect(poorMid?.unpaid_fees).toBeCloseTo(25 + payroll, 3);
+    const deimosMint = 10 * EXCHANGE_MINT_PER_RESIDENT_DAY;
     expect(purseOf(ctx, "ceres").credits).toBeCloseTo(ceresPurse, 4);
-    expect(purseOf(ctx, "deimos").credits).toBeCloseTo(deimosPurse, 4);
+    expect(purseOf(ctx, "deimos").credits).toBeCloseTo(deimosPurse + deimosMint, 4);
     const owed = ctx.sim.db.prepare("SELECT body_id, amount FROM unpaid_by_body WHERE corp_id = ? ORDER BY body_id").all(poor.id) as Array<{
       body_id: string;
       amount: number;
@@ -5142,7 +5229,7 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(cleared?.unpaid_fees).toBeCloseTo(payroll, 3);
     expect(cleared?.credits).toBeCloseTo(-payroll, 3);
     expect(purseOf(ctx, "ceres").credits).toBeCloseTo(ceresPurse + 25, 3);
-    expect(purseOf(ctx, "deimos").credits).toBeCloseTo(deimosPurse, 4);
+    expect(purseOf(ctx, "deimos").credits).toBeCloseTo(deimosPurse + deimosMint, 4);
     const left = ctx.sim.db.prepare("SELECT body_id, amount FROM unpaid_by_body WHERE corp_id = ?").all(poor.id) as Array<{
       body_id: string;
       amount: number;
@@ -5156,6 +5243,47 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(events.length).toBeGreaterThan(0);
     expect(events[0]?.message).toMatch(/unpaid payroll/i);
     expect(events.every((row) => row.type === "payroll")).toBe(true);
+  });
+
+  it("buys the life_support gap for a city and drops city condition when biotech is short", async () => {
+    const ctx = await boot();
+    const hungry = await register(ctx, "Hungry City");
+    insertCity(ctx, "fac_hungry", hungry.id, "vesta", CITY_RESIDENT_CAPACITY, 1);
+    stockAt(ctx, hungry.id, "vesta", { life_support: 0.5, electronics: 1, biotech: 1, machinery_parts: 5 });
+    ctx.sim.advance(6 * 3600);
+    const life = ctx.sim.db
+      .prepare("SELECT qty_remaining FROM orders WHERE corp_id = ? AND commodity = 'life_support' AND status = 'open'")
+      .get(hungry.id) as { qty_remaining: number };
+    expect(life.qty_remaining).toBeCloseTo(CITY_RESIDENT_CAPACITY * LIFE_PER_PERSON_DAY, 4);
+    const electronics = ctx.sim.db
+      .prepare("SELECT COUNT(*) AS n FROM orders WHERE corp_id = ? AND commodity = 'electronics' AND status = 'open'")
+      .get(hungry.id) as { n: number };
+    expect(electronics.n).toBe(0);
+    ctx.sim.advance(6 * 3600);
+    const still = ctx.sim.db
+      .prepare("SELECT COUNT(*) AS n FROM orders WHERE corp_id = ? AND commodity = 'life_support' AND status = 'open'")
+      .get(hungry.id) as { n: number };
+    expect(still.n).toBe(1);
+
+    const worn = await register(ctx, "Worn City");
+    insertCity(ctx, "fac_worn", worn.id, "psyche", CITY_RESIDENT_CAPACITY, 1);
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES ('fac_worn_mine', 'psyche', ?, 'mine_metal', 'Pit', 10, 1, NULL, 1, ?)",
+      )
+      .run(worn.id, ctx.sim.simTime);
+    stockAt(ctx, worn.id, "psyche", { life_support: 20, electronics: 2, machinery_parts: 5 });
+    ctx.sim.advance(86400);
+    const condition = (id: string) => (ctx.sim.db.prepare("SELECT condition FROM facilities WHERE id = ?").get(id) as { condition: number }).condition;
+    expect(condition("fac_worn")).toBeCloseTo(1 - CONDITION_DROP_PER_DAY, 4);
+    expect(condition("fac_worn_mine")).toBeCloseTo(1, 6);
+
+    const healing = await register(ctx, "Healing City");
+    insertCity(ctx, "fac_heal", healing.id, "pallas", CITY_RESIDENT_CAPACITY, 0.4);
+    stockAt(ctx, healing.id, "pallas", { life_support: 20, electronics: 2, biotech: 2, machinery_parts: 5 });
+    ctx.sim.advance(6 * 3600);
+    expect(condition("fac_heal")).toBeCloseTo(0.4 + CONDITION_RECOVER_PER_DAY * 0.25, 5);
+    expect(ctx.sim.residentCount(healing.id, "pallas")).toBe(cityResidentCount(CITY_RESIDENT_CAPACITY, condition("fac_heal")));
   });
 });
 
@@ -6217,11 +6345,11 @@ describe("Earth-Moon L5 station", () => {
   it("seeds the legacy personas and stores an optional backstory on a new corporation", async () => {
     const approved = {
       "Terra Directorate":
-        "Terra Directorate is the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. It still sits on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`), but its metal pits are picked over, its plants are aging, and thousands of inherited residents burn through payroll, `life_support`, and `biotech` every single day. It plays like an imperious but quietly desperate old-money titan: it protects its cash runway, sells off dead-weight assets (like mothballed orbital drydocks) before upkeep bleeds it dry, imports cheap off-world ore and water, and leverages its high-tech factories (`machinery_parts`, `electronics`, `biotech`) and Earth's market gravity to keep upstarts paying tribute.",
+        "Terra Directorate is the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. It still sits on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`), but its metal pits are picked over, its plants are aging, and about 1,800 residents in four worn cities burn through payroll, `life_support`, and `biotech` every single day. It plays like an imperious but quietly desperate old-money titan: it protects its cash runway, sells off dead-weight assets (like mothballed orbital drydocks) before upkeep bleeds it dry, imports cheap off-world ore and water, and leverages its high-tech factories (`machinery_parts`, `electronics`, `biotech`) and Earth's market gravity to keep upstarts paying tribute.",
       "Luna Compact":
         "Luna Compact is a tight-lipped cis-lunar cartel of vault-keepers, fuel brokers, and regolith barons who privatized the Moon while Earth was arguing over treaties. It has no `life_support` plants of its own and no interest in grand ideology—only spreads, storage rents at Shackleton Vault, propellant monopolies, and the Moon's scarce `rare_minerals` and `helium_3`. It plays like a ruthless Swiss bank in vacuum: it stays lean, never overextends on speculative deep-space vanity runs, corners cis-lunar fuel and warehousing, buys `life_support` cheaply from whoever is desperate for cash, and treats every newcomer as either a paying tenant or a distressed asset waiting to be bought at a discount.",
       "Mars Authority":
-        "Mars Authority is the syndicalist-corporate frontier machine that turned the red planet's domes, ice mines, and Mariner Yard into the gateway to the Belt. Its infrastructure is dusty and worn and its 1,800 residents keep its greenhouses running near capacity, but it has cheap `water_ice`, `propellant`, and a fierce chip on its shoulder about Earth's old-world decay. It plays like an ambitious industrial pioneer: it repairs and expands its Martian base fast, undercuts Terra on `life_support` and cis-Martian shipping, pushes early claims into the Near-Earth Asteroids and Main Belt (`Ceres`, `Vesta`, `Psyche`) before the inner-system bankers lock them up, and backs bold long-haul expansion whenever its fuel margins allow.",
+        "Mars Authority is the syndicalist-corporate frontier machine that turned the red planet's domes, ice mines, and Mariner Yard into the gateway to the Belt. Its infrastructure is dusty and worn and the 1,000 residents in its two cities keep its greenhouses running near capacity, but it has cheap `water_ice`, `propellant`, and a fierce chip on its shoulder about Earth's old-world decay. It plays like an ambitious industrial pioneer: it repairs and expands its Martian base fast, undercuts Terra on `life_support` and cis-Martian shipping, pushes early claims into the Near-Earth Asteroids and Main Belt (`Ceres`, `Vesta`, `Psyche`) before the inner-system bankers lock them up, and backs bold long-haul expansion whenever its fuel margins allow.",
     };
     expect(LEGACY_BACKSTORIES).toEqual(approved);
     for (const [name, text] of Object.entries(approved)) {

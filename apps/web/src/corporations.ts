@@ -251,27 +251,53 @@ function parseLocation(row: unknown): CorpLocation | null {
   };
 }
 
-function residentRows(value: unknown): Array<{ bodyId: string; count: number }> {
+function cityRows(value: unknown): CorpDetail["residents"][number]["cities"] {
   if (!Array.isArray(value)) return [];
-  const rows: Array<{ bodyId: string; count: number }> = [];
+  const rows: CorpDetail["residents"][number]["cities"] = [];
   for (const row of value) {
     if (!isRecord(row)) continue;
-    const bodyId = text(row.bodyId);
-    const count = countOf(row.count);
-    if (!bodyId || count <= 0) continue;
-    rows.push({ bodyId, count });
+    const id = text(row.id);
+    const name = text(row.name);
+    if (!id || !name) continue;
+    rows.push({
+      id,
+      name,
+      condition: num(row.condition) ?? 0,
+      capacity: num(row.capacity) ?? 0,
+      residents: countOf(row.residents),
+    });
   }
   return rows;
 }
 
-function payrollBodies(value: unknown): Array<{ bodyId: string; people: number; perDay: number }> {
+function residentRows(value: unknown): Array<{ bodyId: string; count: number; cities: CorpDetail["residents"][number]["cities"] }> {
   if (!Array.isArray(value)) return [];
-  const rows: Array<{ bodyId: string; people: number; perDay: number }> = [];
+  const rows: Array<{ bodyId: string; count: number; cities: CorpDetail["residents"][number]["cities"] }> = [];
+  for (const row of value) {
+    if (!isRecord(row)) continue;
+    const bodyId = text(row.bodyId);
+    const count = countOf(row.count);
+    const cities = cityRows(row.cities);
+    if (!bodyId || (count <= 0 && cities.length === 0)) continue;
+    rows.push({ bodyId, count, cities });
+  }
+  return rows;
+}
+
+function payrollBodies(value: unknown): Array<{ bodyId: string; people: number; residents: number; laborPoolCovered: number; perDay: number }> {
+  if (!Array.isArray(value)) return [];
+  const rows: Array<{ bodyId: string; people: number; residents: number; laborPoolCovered: number; perDay: number }> = [];
   for (const row of value) {
     if (!isRecord(row)) continue;
     const bodyId = text(row.bodyId);
     if (!bodyId) continue;
-    rows.push({ bodyId, people: countOf(row.people), perDay: num(row.perDay) ?? 0 });
+    rows.push({
+      bodyId,
+      people: countOf(row.people),
+      residents: countOf(row.residents),
+      laborPoolCovered: countOf(row.laborPoolCovered),
+      perDay: num(row.perDay) ?? 0,
+    });
   }
   return rows;
 }

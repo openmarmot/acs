@@ -45,22 +45,39 @@ export const EXCHANGE_CLAMP_MAX = 4;
 export const EXCHANGE_DAILY_DRIFT = 0.15;
 /**
  * Credits minted into a body's local exchange purse per effective worker per game-day.
- * Effective workers are WORKERS[kind] * condition on active facilities. Residents and crews are not included.
+ * Effective workers are WORKERS[kind] * condition on active facilities. Ship crews are not included.
+ * City residents mint separately, at EXCHANGE_MINT_PER_RESIDENT_DAY, and share this cap.
  */
 export const EXCHANGE_MINT_PER_WORKER_DAY = 15;
+/**
+ * Credits minted per game-day for one unit of city resident-capacity times condition.
+ * The mint base is capacity * condition, not the rounded headcount. It shares the worker cap.
+ */
+export const EXCHANGE_MINT_PER_RESIDENT_DAY = 5;
 /** Purse cap for that mint, in credits per unit of site cap. Fees and payroll can still pass it. */
 export const EXCHANGE_MINT_PURSE_CAP_PER_SITE = 10_000;
 
 /**
- * Worker mint for one economy step. Zero when the body has no site cap, no effective workers,
- * or the purse is already at mintPurseCapPerSite * siteCap. The result is not rounded.
+ * Worker and city-resident mint for one economy step. Zero when the body has no site cap,
+ * both bases are empty, or the purse is already at mintPurseCapPerSite * siteCap.
+ * residentMintBase is the sum of capacity * condition over active cities. The result is not rounded.
  * Non-mint inflows are not applied here.
  */
-export function exchangeMintCredits(effectiveWorkers: number, days: number, purse: number, siteCap: number): number {
-  if (!(siteCap > 0) || !(effectiveWorkers > 0) || !(days > 0)) return 0;
+export function exchangeMintCredits(
+  effectiveWorkers: number,
+  days: number,
+  purse: number,
+  siteCap: number,
+  residentMintBase = 0,
+): number {
+  if (!(siteCap > 0) || !(days > 0)) return 0;
+  const workers = Math.max(0, effectiveWorkers);
+  const residents = Math.max(0, residentMintBase);
+  const wanted = (workers * EXCHANGE_MINT_PER_WORKER_DAY + residents * EXCHANGE_MINT_PER_RESIDENT_DAY) * days;
+  if (!(wanted > 0)) return 0;
   const mintCap = EXCHANGE_MINT_PURSE_CAP_PER_SITE * siteCap;
   if (!(purse < mintCap)) return 0;
-  return Math.min(effectiveWorkers * EXCHANGE_MINT_PER_WORKER_DAY * days, mintCap - purse);
+  return Math.min(wanted, mintCap - purse);
 }
 /** targetStock never falls below this, so a small site cap does not collapse the target. */
 export const EXCHANGE_TARGET_FLOOR = 5;
@@ -195,10 +212,56 @@ export const LEGACY_FACILITY_CONDITION: Record<string, number> = {
 
 /** Tonnes of life support one person consumes per game-day. */
 export const LIFE_PER_PERSON_DAY = 0.002;
-/** Tonnes of electronics one person consumes per game-day. */
+/** Tonnes of electronics one worker or crew member consumes per game-day. City residents use ELECTRONICS_PER_RESIDENT_DAY. */
 export const ELEC_PER_PERSON_DAY = 0.00008;
+/** Tonnes of electronics one city resident consumes per game-day. Workers and crews keep ELEC_PER_PERSON_DAY. */
+export const ELECTRONICS_PER_RESIDENT_DAY = 0.0001;
 /** Tonnes of biotech one person consumes per game-day. Not drawn by ships in transit. */
 export const BIOTECH_PER_PERSON_DAY = 0.00004;
+/** Residents a city houses at condition 1. Effective residents are round(capacity * condition). */
+export const CITY_RESIDENT_CAPACITY = 1000;
+/**
+ * Standing buy target, in days of effective-resident consumption, for life_support, electronics, and biotech.
+ * One day. The order buys the gap up to that stock and does not stack a fresh bid while inventory already covers it.
+ */
+export const CITY_CONSUMER_DAYS = 1;
+/**
+ * Fraction of payroll waived for facility workers covered by same-corp city residents on the same body.
+ * Covered workers are min(local facility workers, effective residents). Crews and residents pay full rate.
+ * Half pay: a covered worker is billed at 1 - this fraction.
+ */
+export const LABOR_POOL_PAYROLL_RELIEF = 0.5;
+
+/** Effective residents of one city. Capacity times condition, rounded to an integer. Inactive cities are not passed in. */
+export function cityResidentCount(capacity: number, condition: number): number {
+  if (!(capacity > 0) || !(condition > 0)) return 0;
+  return Math.round(capacity * condition);
+}
+
+/** Facility workers whose payroll a city's residents cover on that body. */
+export function laborPoolCoveredWorkers(facilityWorkers: number, residents: number): number {
+  return Math.min(Math.max(0, facilityWorkers), Math.max(0, residents));
+}
+
+/**
+ * Headcount a payroll bill uses. People stay on the census. Covered local workers are billed at
+ * (1 - LABOR_POOL_PAYROLL_RELIEF) by subtracting that fraction from the headcount.
+ */
+export function payrollBillPeople(people: number, facilityWorkers: number, residents: number): number {
+  const waived = laborPoolCoveredWorkers(facilityWorkers, residents) * LABOR_POOL_PAYROLL_RELIEF;
+  return Math.max(0, people - waived);
+}
+
+export const CITY_CONSUMER_GOODS = ["life_support", "electronics", "biotech"] as const;
+export type CityConsumerGood = (typeof CITY_CONSUMER_GOODS)[number];
+
+/** Tonnes per effective resident per game-day of one city consumer good. */
+export function cityConsumerRate(commodity: CityConsumerGood): number {
+  if (commodity === "life_support") return LIFE_PER_PERSON_DAY;
+  if (commodity === "biotech") return BIOTECH_PER_PERSON_DAY;
+  return ELECTRONICS_PER_RESIDENT_DAY;
+}
+
 /**
  * Facility output lost when electronics fulfillment is 0.
  * The cut scales with (1 - fulfillment). It does not change condition.
@@ -213,13 +276,17 @@ export const BASE_PAYROLL_PER_PERSON_DAY = 2;
 /** Population at which the per-person rate has doubled. */
 export const PAYROLL_SCALE_POP = 5000;
 /**
- * Starting residents. Only these counts differ for the seeded corporations.
- * A corporation founded later starts at 0 on every body.
+ * Cities placed for the three legacy corporations, at that corporation's legacy facility condition.
+ * A corporation founded later starts with none. Effective residents are round(capacity * condition).
  */
-export const SEEDED_RESIDENTS: ReadonlyArray<{ corp: string; bodyId: string; count: number }> = [
-  { corp: "Terra Directorate", bodyId: "earth", count: 4000 },
-  { corp: "Mars Authority", bodyId: "mars", count: 1800 },
-  { corp: "Luna Compact", bodyId: "moon", count: 1200 },
+export const SEEDED_CITIES: ReadonlyArray<{ corp: string; bodyId: string; name: string }> = [
+  { corp: "Terra Directorate", bodyId: "earth", name: "Quito Hab" },
+  { corp: "Terra Directorate", bodyId: "earth", name: "Kourou Commons" },
+  { corp: "Terra Directorate", bodyId: "earth", name: "Amazon Wards" },
+  { corp: "Terra Directorate", bodyId: "earth", name: "Escondida Barracks" },
+  { corp: "Luna Compact", bodyId: "moon", name: "Shackleton Hab" },
+  { corp: "Mars Authority", bodyId: "mars", name: "Hellas Domes" },
+  { corp: "Mars Authority", bodyId: "mars", name: "Valles Wards" },
 ];
 
 /** Stored persona length after trimming. Empty is allowed and means no persona. */
@@ -231,11 +298,11 @@ export const BACKSTORY_MAX = 2000;
  */
 export const LEGACY_BACKSTORIES: Readonly<Record<string, string>> = {
   "Terra Directorate":
-    "Terra Directorate is the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. It still sits on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`), but its metal pits are picked over, its plants are aging, and thousands of inherited residents burn through payroll, `life_support`, and `biotech` every single day. It plays like an imperious but quietly desperate old-money titan: it protects its cash runway, sells off dead-weight assets (like mothballed orbital drydocks) before upkeep bleeds it dry, imports cheap off-world ore and water, and leverages its high-tech factories (`machinery_parts`, `electronics`, `biotech`) and Earth's market gravity to keep upstarts paying tribute.",
+    "Terra Directorate is the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. It still sits on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`), but its metal pits are picked over, its plants are aging, and about 1,800 residents in four worn cities burn through payroll, `life_support`, and `biotech` every single day. It plays like an imperious but quietly desperate old-money titan: it protects its cash runway, sells off dead-weight assets (like mothballed orbital drydocks) before upkeep bleeds it dry, imports cheap off-world ore and water, and leverages its high-tech factories (`machinery_parts`, `electronics`, `biotech`) and Earth's market gravity to keep upstarts paying tribute.",
   "Luna Compact":
     "Luna Compact is a tight-lipped cis-lunar cartel of vault-keepers, fuel brokers, and regolith barons who privatized the Moon while Earth was arguing over treaties. It has no `life_support` plants of its own and no interest in grand ideology—only spreads, storage rents at Shackleton Vault, propellant monopolies, and the Moon's scarce `rare_minerals` and `helium_3`. It plays like a ruthless Swiss bank in vacuum: it stays lean, never overextends on speculative deep-space vanity runs, corners cis-lunar fuel and warehousing, buys `life_support` cheaply from whoever is desperate for cash, and treats every newcomer as either a paying tenant or a distressed asset waiting to be bought at a discount.",
   "Mars Authority":
-    "Mars Authority is the syndicalist-corporate frontier machine that turned the red planet's domes, ice mines, and Mariner Yard into the gateway to the Belt. Its infrastructure is dusty and worn and its 1,800 residents keep its greenhouses running near capacity, but it has cheap `water_ice`, `propellant`, and a fierce chip on its shoulder about Earth's old-world decay. It plays like an ambitious industrial pioneer: it repairs and expands its Martian base fast, undercuts Terra on `life_support` and cis-Martian shipping, pushes early claims into the Near-Earth Asteroids and Main Belt (`Ceres`, `Vesta`, `Psyche`) before the inner-system bankers lock them up, and backs bold long-haul expansion whenever its fuel margins allow.",
+    "Mars Authority is the syndicalist-corporate frontier machine that turned the red planet's domes, ice mines, and Mariner Yard into the gateway to the Belt. Its infrastructure is dusty and worn and the 1,000 residents in its two cities keep its greenhouses running near capacity, but it has cheap `water_ice`, `propellant`, and a fierce chip on its shoulder about Earth's old-world decay. It plays like an ambitious industrial pioneer: it repairs and expands its Martian base fast, undercuts Terra on `life_support` and cis-Martian shipping, pushes early claims into the Near-Earth Asteroids and Main Belt (`Ceres`, `Vesta`, `Psyche`) before the inner-system bankers lock them up, and backs bold long-haul expansion whenever its fuel margins allow.",
 };
 
 /**
@@ -350,6 +417,8 @@ export const WORKERS: Record<string, number> = {
   factory_electronics: 48,
   factory_biotech: 46,
   shipyard: 70,
+  /** Operating staff. Residents are the population and are not workers, so a city adds none. */
+  city: 0,
 };
 
 /** Richness multiplies mine capacity. Missing or 0 means the deposit is not there. */
@@ -482,6 +551,7 @@ export const SITE_FEE_ADDON: Record<string, number> = {
   factory_electronics: 100,
   factory_biotech: 130,
   shipyard: 400,
+  city: 200,
 };
 
 /** Commodities a mine claims with sites.mine_right. Order is the mineCaps key order. */
@@ -580,6 +650,7 @@ export const BUILD: Record<string, BuildRecipe> = {
   factory_electronics: { kind: "facility", facilityKind: "factory_electronics", days: 6, credits: 22000, materials: { refined_metals: 6, machinery_parts: 4, electronics: 2 }, capacity: 1.5 },
   factory_biotech: { kind: "facility", facilityKind: "factory_biotech", days: 6, credits: 24000, materials: { refined_metals: 12, machinery_parts: 8, electronics: 4 }, capacity: 2 },
   shipyard: { kind: "facility", facilityKind: "shipyard", days: 8, credits: 40000, materials: { refined_metals: 30, machinery_parts: 12, electronics: 4 }, capacity: 1 },
+  city: { kind: "facility", facilityKind: "city", days: 12, credits: 60000, materials: { refined_metals: 40, machinery_parts: 16, electronics: 6, life_support: 8 }, capacity: CITY_RESIDENT_CAPACITY },
   warehouse_small: { kind: "warehouse", days: 3, credits: 6000, materials: { refined_metals: 12, machinery_parts: 3 }, warehouseTons: 400 },
   skiff: { kind: "ship", shipClass: "skiff", days: 10, credits: 5000, materials: { refined_metals: 6, machinery_parts: 2 }, requiresShipyard: true },
   barge: { kind: "ship", shipClass: "barge", days: 15, credits: 9000, materials: { refined_metals: 18, machinery_parts: 5 }, requiresShipyard: true },
@@ -670,6 +741,15 @@ export function worldRules(): Record<string, unknown> {
     workers: WORKERS.shipyard ?? 0,
     machineryPartsTonnesPerDay: PARTS_PER_FACILITY_DAY,
   });
+  production.push({
+    facilityKind: "city",
+    output: null,
+    inputsPerTonneOutput: {},
+    outputTonnesPerDayAtCondition1: "none. A city houses residents. It does not produce a commodity.",
+    workers: WORKERS.city ?? 0,
+    residentCapacity: CITY_RESIDENT_CAPACITY,
+    machineryPartsTonnesPerDay: PARTS_PER_FACILITY_DAY,
+  });
 
   return {
     commodities: [...COMMODITIES],
@@ -686,22 +766,32 @@ export function worldRules(): Record<string, unknown> {
       clampMax: EXCHANGE_CLAMP_MAX,
       dailyDrift: EXCHANGE_DAILY_DRIFT,
       mintPerWorkerDay: EXCHANGE_MINT_PER_WORKER_DAY,
+      mintPerResidentDay: EXCHANGE_MINT_PER_RESIDENT_DAY,
       mintPurseCapPerSite: EXCHANGE_MINT_PURSE_CAP_PER_SITE,
       targetFloorTons: EXCHANGE_TARGET_FLOOR,
       baseTargetTonsAtSiteCap10: { ...EXCHANGE_BASE_TARGET },
-      note: "Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Once per sim day, after site fees, payroll, and the worker mint, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10). localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Each economy step, after site fees and payroll, the purse mints mintPerWorkerDay credits per effective worker per game-day. Effective workers are the sum of workersByFacility[kind] times condition over active facilities on that body, every corporation together. Residents and ship crews are not included. A facility that is not active is not included. Minting stops at mintPurseCapPerSite times the site cap: the mint is the lesser of that step's worker amount and the room left under the cap after this step's fees and payroll, and a purse already at the cap receives no mint. Site fees, payroll, shipyard build credits, and later repayments of unpaid fees owed to that body still enter the purse when it is at or above the cap. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed.",
+      note: "Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Once per sim day, after site fees, payroll, and the mint, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10). localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Each economy step, after site fees and payroll, the purse mints mintPerWorkerDay credits per effective worker per game-day, plus mintPerResidentDay credits per unit of city resident-capacity times condition. Effective workers are the sum of workersByFacility[kind] times condition over active facilities on that body, every corporation together. A city's workersByFacility entry is 0, so its staff does not mint twice. The resident mint base is capacity times condition, not the rounded resident headcount. Ship crews are not included. A facility that is not active is not included. Worker mint and resident mint share one cap: minting stops at mintPurseCapPerSite times the site cap. The mint is the lesser of that step's combined amount and the room left under the cap after this step's fees and payroll, and a purse already at the cap receives no mint. Site fees, payroll, shipyard build credits, and later repayments of unpaid fees owed to that body still enter the purse when it is at or above the cap. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed.",
     },
     population: {
       lifeSupportTonnesPerPersonPerDay: LIFE_PER_PERSON_DAY,
       electronicsTonnesPerPersonPerDay: ELEC_PER_PERSON_DAY,
+      electronicsTonnesPerResidentPerDay: ELECTRONICS_PER_RESIDENT_DAY,
       biotechTonnesPerPersonPerDay: BIOTECH_PER_PERSON_DAY,
       workersByFacility: WORKERS,
       crewByShipClass: Object.fromEntries(Object.entries(SHIP_CLASSES).map(([id, spec]) => [id, spec.crew])),
-      residents: {
-        table: "residents",
-        key: ["corpId", "bodyId"],
-        seeded: SEEDED_RESIDENTS.map((row) => ({ ...row })),
-        note: "Non-negative integer count, static. A new corporation starts at 0 on every body. Unmet demand does not change the count. The seeded rows are the only legacy difference.",
+      cities: {
+        facilityKind: "city",
+        residentCapacity: CITY_RESIDENT_CAPACITY,
+        effectiveResidents: "round(capacity * condition)",
+        consumerDays: CITY_CONSUMER_DAYS,
+        consumerGoods: [...CITY_CONSUMER_GOODS],
+        laborPoolPayrollRelief: LABOR_POOL_PAYROLL_RELIEF,
+        seeded: SEEDED_CITIES.map((row) => ({
+          ...row,
+          condition: LEGACY_FACILITY_CONDITION[row.corp] ?? 1,
+          residents: cityResidentCount(CITY_RESIDENT_CAPACITY, LEGACY_FACILITY_CONDITION[row.corp] ?? 1),
+        })),
+        note: "A city is a facility. It takes a site bay and is built, owned, bought, sold, and repaired like any other plant. Effective residents are round(capacity * condition) on active cities. A new corporation starts with no cities. Unmet demand does not delete residents. Seeded cities use the same legacy condition as that corporation's other plants. workersByFacility.city is 0: residents are not workers. Each economy step keeps one standing buy per corporation, body, and consumer good. targetTons is consumerDays times the sum of effective residents times that good's per-person rate (electronics uses electronicsTonnesPerResidentPerDay). The limit is the local exchange ask. The buy is paid from the owning corporation's credits through the normal book, and only for the gap below targetTons. Cancelling it lasts until the next economy step, which puts it back. On each body, min(local facility workers, effective residents) of those workers are billed at (1 - laborPoolPayrollRelief) pay. Crews and residents pay the full rate. The census still counts every person.",
       },
       efficiency: {
         electronicsPenaltyAtZeroFulfillment: ELEC_OUTPUT_PENALTY,
@@ -710,15 +800,16 @@ export function worldRules(): Record<string, unknown> {
         max: OUTPUT_EFFICIENCY_MAX,
         formula:
           "1 - electronicsPenaltyAtZeroFulfillment * (1 - electronicsFulfillment) - biotechPenaltyAtZeroFulfillment * (1 - biotechFulfillment)",
-        note: "Multiplies mine and transform output along with condition. Fulfillment is the fraction of that commodity drawn for the people at the facility's body this step. Missing electronics or biotech does not change condition. Ships in transit do not draw biotech.",
+        note: "Multiplies mine and transform output along with condition. Fulfillment is the fraction of that commodity drawn for the people at the facility's body this step. Missing electronics or biotech does not change condition of a plant that is not a city. A city's maintenance also includes those two fulfillments. Ships in transit do not draw biotech.",
       },
       payroll: {
         baseCreditsPerPersonPerDay: BASE_PAYROLL_PER_PERSON_DAY,
         scalePopulation: PAYROLL_SCALE_POP,
         formula: "baseCreditsPerPersonPerDay * (1 + totalPopulation / scalePopulation)",
-        note: "Every corporation pays this rate times its total population. People at a body are active-facility workers, orbiting crews, and residents. In-transit crews are charged to the corporation's home body (most local people; a tie uses the earliest body id), otherwise that ship's last body, otherwise the nearest body, otherwise earth. Paid credits enter that body's local exchange purse. Unpaid payroll shares unpaidFees and unpaid-by-body with site fees and is repaid in body-id order. Payroll does not mint credits; it moves the corporation's own credits into that purse. Capped minting from active-facility workers is separate and is described on localExchange.",
+        laborPoolPayrollRelief: LABOR_POOL_PAYROLL_RELIEF,
+        note: "The rate is this formula. The bill is the rate times payroll headcount. Headcount is total population, minus laborPoolPayrollRelief times the facility workers covered by same-corp city residents on the same body. Covered workers are min(local facility workers, effective residents). Crews and residents are not discounted. People at a body are active-facility workers, orbiting crews, and city residents. In-transit crews are charged to the corporation's home body (most local people; a tie uses the earliest body id), otherwise that ship's last body, otherwise the nearest body, otherwise earth. Paid credits enter that body's local exchange purse. Unpaid payroll shares unpaidFees and unpaid-by-body with site fees and is repaid in body-id order. Payroll does not mint credits; it moves the corporation's own credits into that purse. Capped minting from active-facility workers and city residents is separate and is described on localExchange.",
       },
-      note: "people(corp, body) is active-facility workers plus orbiting crews plus residents at that body. Total population adds crews of ships in transit. People at a body consume life_support, electronics, and biotech from containers there. Ships in transit consume life_support and electronics from their hold and do not draw biotech. Unmet demand does not delete people or residents.",
+      note: "people(corp, body) is active-facility workers plus orbiting crews plus effective city residents at that body. Total population adds crews of ships in transit. Workers and crews consume electronicsTonnesPerPersonPerDay. City residents consume electronicsTonnesPerResidentPerDay. Everyone at a body consumes life_support and biotech from containers there. Ships in transit consume life_support and electronics from their hold and do not draw biotech. Unmet demand does not delete people or residents. Residents change only when a city's condition or capacity changes, or the city is scrapped, sold, or idled.",
     },
     upkeep: {
       machineryPartsTonnesPerFacilityPerDay: PARTS_PER_FACILITY_DAY,
@@ -735,7 +826,7 @@ export function worldRules(): Record<string, unknown> {
         { owner: "Luna Compact", bodyId: "moon", condition: LEGACY_FACILITY_CONDITION["Luna Compact"] },
         { owner: "Mars Authority", bodyId: "mars", condition: LEGACY_FACILITY_CONDITION["Mars Authority"] },
       ],
-      note: "Facility output scales with condition and with population.efficiency. Maintenance fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. When it is below 1, every active facility there loses condition by dropPerDayAtZeroMaintenance * days * (1 - maintenance fulfillment), and not below floor. Recovery runs only when both fulfillments are met. Each active facility below 1 then draws up to repairPartsTonnesPerFacilityPerDay extra machinery_parts, and condition rises by recoveryPerDay * days * (repair drawn / repair needed), up to 1. If that extra draw is 0, condition holds. A facility already at 1 does not draw repair parts. Electronics and biotech shortages do not move condition. A newly built facility starts at 1. legacySeed is the condition of plants placed at the start of a world.",
+      note: "Facility output scales with condition and with population.efficiency. Maintenance fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. A city's maintenance is that minimum, and also biotech fulfillment and electronics fulfillment, because a city consumes those per resident. When maintenance is below 1, every active facility there loses condition by dropPerDayAtZeroMaintenance * days * (1 - maintenance fulfillment), and not below floor. Recovery runs only when the fulfillments that facility uses are met. Each active facility below 1 then draws up to repairPartsTonnesPerFacilityPerDay extra machinery_parts, and condition rises by recoveryPerDay * days * (repair drawn / repair needed), up to 1. If that extra draw is 0, condition holds. A facility already at 1 does not draw repair parts. Electronics and biotech shortages do not move condition of a plant that is not a city. A newly built facility starts at 1. legacySeed is the condition of plants placed at the start of a world, including seeded cities.",
     },
     shipCondition: {
       floor: SHIP_CONDITION_FLOOR,
