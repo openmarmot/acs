@@ -17,6 +17,8 @@ import {
   DEFAULT_SPEED,
   DEPOSITS,
   ELEC_PER_PERSON_DAY,
+  EXCHANGE_MINT_PER_WORKER_DAY,
+  EXCHANGE_MINT_PURSE_CAP_PER_SITE,
   FACILITY_REPAIR_PARTS_PER_DAY,
   LEGACY_BACKSTORIES,
   RETIRED_LEGACY_BACKSTORIES,
@@ -47,8 +49,10 @@ import {
   exchangeAskPrice,
   exchangeBidPrice,
   exchangeBodyIds,
+  exchangeMintCredits,
   exchangeTargetMid,
   exchangeTargetStock,
+  siteCapsFor,
   fixedBuildCredits,
   isShipClass,
   mineCapFor,
@@ -2839,23 +2843,25 @@ describe("facility sites and upkeep", () => {
     expect(job.statusCode, job.body).toBe(200);
     expect(job.json().siteId).toBeTruthy();
     ctx.sim.db.prepare("UPDATE corporations SET credits = 10, reserved_credits = 0 WHERE id = ?").run(poor.id);
+    settleMintConditions(ctx);
+    const minted = forecastWorkerMint(ctx, 86400);
     const before = worldMoney(ctx);
     ctx.sim.advance(86400);
     const after = worldMoney(ctx);
-    expect(after.combined).toBeLessThanOrEqual(before.combined + 1e-6);
+    expect(after.combined).toBeLessThanOrEqual(before.combined + minted + 1e-6);
     const row = after.rows.find((entry) => entry.id === poor.id);
     expect(row?.credits).toBeCloseTo(-15, 4);
     expect(row?.unpaid_fees).toBeCloseTo(15, 4);
     expect(row?.unpaid_fees).toBeCloseTo(Math.max(0, -(row?.credits ?? 0)), 4);
-    expect(after.combined).toBeCloseTo(before.combined - 15, 3);
-    expect(after.positive).toBeCloseTo(before.positive, 3);
+    expect(after.combined).toBeCloseTo(before.combined - 15 + minted, 3);
+    expect(after.positive).toBeCloseTo(before.positive + minted, 3);
     const sites = ctx.sim.db.prepare("SELECT s.facility_id, f.kind FROM sites s LEFT JOIN facilities f ON f.id = s.facility_id").all() as Array<{
       facility_id: string | null;
       kind: string | null;
     }>;
     const expectedFees = sites.reduce((total, site) => total + dailySiteFee(site.facility_id ? site.kind : null), 0);
     const payroll = before.rows.reduce((total, row) => total + payrollPerPersonDay(ctx.sim.population(row.id)) * ctx.sim.population(row.id), 0);
-    expect(after.collector - before.collector).toBeCloseTo(expectedFees - 15 + payroll, 3);
+    expect(after.collector - before.collector).toBeCloseTo(expectedFees - 15 + payroll + minted, 3);
     expect(before.sum - after.sum).toBeCloseTo(expectedFees + payroll, 3);
 
     const partial = await ctx.app.inject({
@@ -2880,7 +2886,7 @@ describe("facility sites and upkeep", () => {
     expect(poorPaid?.unpaid_fees).toBeCloseTo(Math.max(0, -(poorPaid?.credits ?? 0)), 4);
     expect(paid.collector - mid.collector).toBeCloseTo(6, 4);
     expect(paid.combined).toBeCloseTo(mid.combined + 6, 3);
-    expect(paid.combined).toBeLessThanOrEqual(before.combined + 1e-4);
+    expect(paid.combined).toBeLessThanOrEqual(before.combined + minted + 1e-4);
     expect(paid.positive).toBeCloseTo(mid.positive, 3);
 
     const rest = await ctx.app.inject({
@@ -2901,8 +2907,8 @@ describe("facility sites and upkeep", () => {
     const solvent = done.rows.find((entry) => entry.id === poor.id);
     expect(solvent?.unpaid_fees).toBeCloseTo(0, 4);
     expect(solvent?.credits).toBeCloseTo(11, 4);
-    expect(done.combined).toBeCloseTo(before.combined, 3);
-    expect(done.positive).toBeCloseTo(before.positive, 3);
+    expect(done.combined).toBeCloseTo(before.combined + minted, 3);
+    expect(done.positive).toBeCloseTo(before.positive + minted, 3);
   });
 
   it("releases buy orders lowest price first, then credit offers, and leaves sell orders", async () => {
@@ -2950,10 +2956,11 @@ describe("facility sites and upkeep", () => {
     const reservedBefore = (ctx.sim.db.prepare("SELECT reserved_credits AS n FROM corporations WHERE id = ?").get(corp.id) as { n: number }).n;
     expect(reservedBefore).toBeGreaterThan(100);
     ctx.sim.db.prepare("UPDATE corporations SET credits = 30 WHERE id = ?").run(corp.id);
+    const minted = forecastWorkerMint(ctx, 6 * 3600);
     const before = worldMoney(ctx);
     ctx.sim.advance(6 * 3600);
     const after = worldMoney(ctx);
-    expect(after.combined).toBeLessThanOrEqual(before.combined + 1e-6);
+    expect(after.combined).toBeCloseTo(before.combined + minted, 3);
     const lowRow = ctx.sim.db.prepare("SELECT status, qty_remaining FROM orders WHERE id = ?").get(low.json().id) as { status: string; qty_remaining: number };
     const highRow = ctx.sim.db.prepare("SELECT status, qty_remaining FROM orders WHERE id = ?").get(high.json().id) as { status: string; qty_remaining: number };
     const sellRow = ctx.sim.db.prepare("SELECT status, qty_remaining FROM orders WHERE id = ?").get(sell.json().id) as { status: string; qty_remaining: number };
@@ -3472,6 +3479,50 @@ describe("facility sites and upkeep", () => {
   });
 });
 
+/**
+ * Seeded plants on Earth, the Moon, and Mars can hold condition 1 for a short advance.
+ * The L5 yard has no local stores, so it stays on the condition floor and its mint does not drift.
+ */
+function settleMintConditions(ctx: AppContext): void {
+  ctx.sim.db.prepare("UPDATE facilities SET condition = 1 WHERE body_id != 'earth_l5'").run();
+  ctx.sim.db.prepare("UPDATE facilities SET condition = ? WHERE body_id = 'earth_l5'").run(CONDITION_FLOOR);
+}
+
+/**
+ * Worker mint over an advance, assuming condition stays put and same-step fees do not eat the cap room.
+ * Matches economy's 6-hour steps and purse rounding. Call it before advance().
+ */
+function forecastWorkerMint(ctx: AppContext, dtSeconds: number, bodyId?: string): number {
+  const rows = ctx.sim.db.prepare("SELECT body_id, kind, condition FROM facilities WHERE active = 1").all() as Array<{
+    body_id: string;
+    kind: string;
+    condition: number;
+  }>;
+  const workers = new Map<string, number>();
+  for (const row of rows) {
+    if (bodyId && row.body_id !== bodyId) continue;
+    const head = WORKERS[row.kind] ?? 0;
+    workers.set(row.body_id, (workers.get(row.body_id) ?? 0) + head * Math.max(0, row.condition));
+  }
+  const purse = new Map<string, number>();
+  for (const id of workers.keys()) purse.set(id, purseOf(ctx, id).credits);
+  let left = dtSeconds;
+  let total = 0;
+  while (left > 1e-6) {
+    const step = Math.min(left, 6 * 3600);
+    const days = step / 86400;
+    for (const [id, effective] of workers) {
+      const have = purse.get(id) ?? 0;
+      const add = Math.round(exchangeMintCredits(effective, days, have, siteCapsFor(id).sites) * 1e6) / 1e6;
+      if (add <= 1e-12) continue;
+      purse.set(id, Math.max(0, Math.round((have + add) * 1e6) / 1e6));
+      total = Math.round((total + add) * 1e6) / 1e6;
+    }
+    left -= step;
+  }
+  return total;
+}
+
 function purseOf(ctx: AppContext, bodyId: string): { credits: number; reserved: number } {
   const row = ctx.sim.db.prepare("SELECT credits, reserved_credits AS reserved FROM body_purses WHERE body_id = ?").get(bodyId) as
     | { credits: number; reserved: number }
@@ -3508,11 +3559,21 @@ describe("local exchange", () => {
     expect(rules.json().localExchange.clampMin).toBe(0.25);
     expect(rules.json().localExchange.clampMax).toBe(4);
     expect(rules.json().localExchange.dailyDrift).toBe(0.15);
+    expect(rules.json().localExchange.mintPerWorkerDay).toBe(EXCHANGE_MINT_PER_WORKER_DAY);
+    expect(rules.json().localExchange.mintPurseCapPerSite).toBe(EXCHANGE_MINT_PURSE_CAP_PER_SITE);
+    expect(rules.json().localExchange.mintPerWorkerDay).toBe(15);
+    expect(rules.json().localExchange.mintPurseCapPerSite).toBe(10_000);
+    expect(rules.json().localExchange.note).toMatch(/mintPerWorkerDay/);
+    expect(rules.json().localExchange.note).toMatch(/shipyard build credits/);
+    expect(rules.json().localExchange.note).not.toMatch(/nothing is minted/i);
+    expect(rules.json().population.payroll.note).not.toMatch(/nothing is minted/i);
     const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
     const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
     expect(recipes.exampleResponse.referencePrices).toEqual({ ...REFERENCE_PRICES });
     expect(recipes.exampleResponse.referencePrices.propellant).toBe(170);
     expect(recipes.exampleResponse.localExchange.dailyDrift).toBe(0.15);
+    expect(recipes.exampleResponse.localExchange.mintPerWorkerDay).toBe(15);
+    expect(recipes.exampleResponse.localExchange.mintPurseCapPerSite).toBe(10_000);
     expect(recipes.exampleResponse.condition).toMatchObject({
       floor: 0.25,
       dropPerDayAtZeroMaintenance: 0.1,
@@ -3552,9 +3613,8 @@ describe("local exchange", () => {
     expect(exchangeTargetMid(80, 100, 100)).toBeCloseTo(80, 6);
   });
 
-  it("pays site upkeep into that body's purse and does not mint credits", async () => {
+  it("pays site upkeep into that body's purse and mints only from active workers", async () => {
     const ctx = await boot();
-    const before = worldMoney(ctx);
     const pop = (name: string) => ctx.sim.population((ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = ?").get(name) as { id: string }).id);
     const terraId = (ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Terra Directorate'").get() as { id: string }).id;
     const terraPay = payrollPerPersonDay(pop("Terra Directorate")) * pop("Terra Directorate");
@@ -3563,15 +3623,21 @@ describe("local exchange", () => {
     const lunaPay = payrollPerPersonDay(pop("Luna Compact")) * pop("Luna Compact");
     const marsPay = payrollPerPersonDay(pop("Mars Authority")) * pop("Mars Authority");
     const l5Fee = dailySiteFee("shipyard");
+    settleMintConditions(ctx);
+    const earthMint = forecastWorkerMint(ctx, 86400, "earth");
+    const l5Mint = forecastWorkerMint(ctx, 86400, "earth_l5");
+    const moonMint = forecastWorkerMint(ctx, 86400, "moon");
+    const marsMint = forecastWorkerMint(ctx, 86400, "mars");
+    const before = worldMoney(ctx);
     ctx.sim.advance(86400);
     const after = worldMoney(ctx);
-    expect(purseOf(ctx, "earth").credits).toBeCloseTo(1090 + terraEarthPay, 3);
-    expect(purseOf(ctx, "earth_l5").credits).toBeCloseTo(l5Fee + terraL5Pay, 3);
-    expect(purseOf(ctx, "moon").credits).toBeCloseTo(450 + lunaPay, 3);
-    expect(purseOf(ctx, "mars").credits).toBeCloseTo(785 + marsPay, 3);
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(1090 + terraEarthPay + earthMint, 3);
+    expect(purseOf(ctx, "earth_l5").credits).toBeCloseTo(l5Fee + terraL5Pay + l5Mint, 3);
+    expect(purseOf(ctx, "moon").credits).toBeCloseTo(450 + lunaPay + moonMint, 3);
+    expect(purseOf(ctx, "mars").credits).toBeCloseTo(785 + marsPay + marsMint, 3);
     expect(purseOf(ctx, "ceres").credits).toBe(0);
-    expect(after.combined).toBeCloseTo(before.combined, 3);
-    expect(after.collector - before.collector).toBeCloseTo(1090 + l5Fee + 450 + 785 + terraPay + lunaPay + marsPay, 3);
+    expect(after.combined).toBeCloseTo(before.combined + earthMint + l5Mint + moonMint + marsMint, 3);
+    expect(after.collector - before.collector).toBeCloseTo(1090 + l5Fee + 450 + 785 + terraPay + lunaPay + marsPay + earthMint + l5Mint + moonMint + marsMint, 3);
     for (const bodyId of ["earth", "moon", "mars"]) {
       const purse = purseOf(ctx, bodyId);
       const committed = ctx.sim.db
@@ -3598,6 +3664,8 @@ describe("local exchange", () => {
         .run(`site_${bodyId}_split`, bodyId, poor.id, stamp);
     }
     ctx.sim.db.prepare("UPDATE corporations SET credits = 30, reserved_credits = 0 WHERE id = ?").run(poor.id);
+    settleMintConditions(ctx);
+    const minted = forecastWorkerMint(ctx, 86400);
     const before = worldMoney(ctx);
     ctx.sim.advance(86400);
     const mid = worldMoney(ctx);
@@ -3613,7 +3681,7 @@ describe("local exchange", () => {
     expect(owed.map((row) => row.body_id)).toEqual(["ceres", "deimos"]);
     expect(owed[0]?.amount).toBeCloseTo(7.5, 3);
     expect(owed[1]?.amount).toBeCloseTo(12.5, 3);
-    expect(mid.combined).toBeCloseTo(before.combined - 20, 3);
+    expect(mid.combined).toBeCloseTo(before.combined - 20 + minted, 3);
     const offer = await ctx.app.inject({
       method: "POST",
       url: "/api/offers",
@@ -3634,7 +3702,7 @@ describe("local exchange", () => {
     expect(cleared?.credits).toBeCloseTo(0, 3);
     expect(purseOf(ctx, "deimos").credits).toBeCloseTo(25, 3);
     expect(purseOf(ctx, "ceres").credits).toBeCloseTo(25, 3);
-    expect(done.combined).toBeCloseTo(before.combined, 3);
+    expect(done.combined).toBeCloseTo(before.combined + minted, 3);
   });
 
   it("sells only local stock, buys only with the local purse, and does not teleport", async () => {
@@ -3740,13 +3808,15 @@ describe("local exchange", () => {
     });
     expect(job.statusCode, job.body).toBe(200);
     ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0 WHERE id = ?").run(poor.id);
+    settleMintConditions(ctx);
+    const minted = forecastWorkerMint(ctx, 86400);
     const before = worldMoney(ctx);
     ctx.sim.advance(86400);
     const indebted = worldMoney(ctx);
     const row = indebted.rows.find((entry) => entry.id === poor.id);
     expect(row?.credits).toBeCloseTo(-25, 3);
     expect(row?.unpaid_fees).toBeCloseTo(25, 3);
-    expect(indebted.combined).toBeCloseTo(before.combined - 25, 3);
+    expect(indebted.combined).toBeCloseTo(before.combined - 25 + minted, 3);
     const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
     const bid = market.json().commodities.water_ice.bids.find((level: { marketMaker: boolean }) => level.marketMaker);
     expect(bid.price).toBeGreaterThan(0);
@@ -3766,7 +3836,7 @@ describe("local exchange", () => {
     expect(paid?.unpaid_fees).toBeCloseTo(0, 3);
     expect(paid?.credits).toBeCloseTo(-25 + sold.json().notional, 3);
     expect(purseOf(ctx, "earth").credits).toBeCloseTo(purseBefore - sold.json().notional - sold.json().fee + 25, 3);
-    expect(after.combined).toBeLessThanOrEqual(before.combined + 1e-3);
+    expect(after.combined).toBeCloseTo(before.combined + minted - sold.json().fee, 3);
     expect(purseOf(ctx, "earth").credits).toBeGreaterThanOrEqual(-1e-6);
   });
 
@@ -3866,6 +3936,180 @@ describe("local exchange", () => {
       .get() as { n: number };
     expect(left.n).toBe(0);
     expect(purseOf(ctx, "ceres").credits).toBeGreaterThanOrEqual(-1e-4);
+  });
+
+  it("mints nothing from residents, crews, or inactive plants", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Quiet Rock");
+    const bystander = await register(ctx, "Quiet Neighbor");
+    const stamp = ctx.sim.simTime;
+    ctx.sim.db.prepare("INSERT INTO residents (corp_id, body_id, count) VALUES (?, 'ceres', 10)").run(corp.id);
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO ships (id, owner_corp_id, name, class, state, body_id, dry_mass_tons, isp_s, tank_tons, tank_capacity, cargo_capacity, crew, ask_price, flight_json, created_sim_time) VALUES ('ship_ceres_idle', ?, 'Idle', 'tug', 'orbiting', 'ceres', 28, 900, 0, 90, 12, 6, NULL, NULL, ?)",
+      )
+      .run(corp.id, stamp);
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES ('fac_ceres_off', 'ceres', ?, 'mine_metal', 'Dark Pit', 10, 0, NULL, 1, ?)",
+      )
+      .run(corp.id, stamp);
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES ('site_ceres_empty', 'ceres', ?, NULL, NULL, NULL, NULL, ?)",
+      )
+      .run(corp.id, stamp);
+    const people = 16;
+    const burn = payrollPerPersonDay(people) * people;
+    const fee = dailySiteFee(null);
+    const creditsBefore = corpRow(ctx, corp.id).credits;
+    const neighborBefore = corpRow(ctx, bystander.id).credits;
+    ctx.sim.advance(86400);
+    expect(ctx.sim.population(corp.id)).toBe(people);
+    expect(purseOf(ctx, "ceres").credits).toBeCloseTo(fee + burn, 4);
+    expect(purseOf(ctx, "ceres").credits).toBeLessThan(fee + burn + 1);
+    expect(corpRow(ctx, corp.id).credits).toBeCloseTo(creditsBefore - fee - burn, 3);
+    expect(corpRow(ctx, bystander.id).credits).toBeCloseTo(neighborBefore, 4);
+  });
+
+  it("mints WORKERS times condition times 15 per day and scales linearly with condition", async () => {
+    const ctx = await boot();
+    const whole = await register(ctx, "Full Pit");
+    const half = await register(ctx, "Half Pit");
+    const left = await register(ctx, "Left Pit");
+    const right = await register(ctx, "Right Pit");
+    const stamp = ctx.sim.simTime;
+    const plant = (id: string, corpId: string, bodyId: string, condition: number) => {
+      ctx.sim.db
+        .prepare(
+          "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES (?, ?, ?, 'mine_metal', ?, 10, 1, NULL, ?, ?)",
+        )
+        .run(id, bodyId, corpId, id, condition, stamp);
+    };
+    plant("fac_vesta_full", whole.id, "vesta", 1);
+    plant("fac_psyche_half", half.id, "psyche", 0.5);
+    plant("fac_pallas_full", left.id, "pallas", 1);
+    plant("fac_pallas_half", right.id, "pallas", 0.5);
+    for (const id of [whole.id, half.id, left.id, right.id]) {
+      ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(id);
+    }
+    const step = 6 * 3600;
+    const days = step / 86400;
+    const per = (condition: number) => (WORKERS.mine_metal ?? 0) * condition * EXCHANGE_MINT_PER_WORKER_DAY * days;
+    ctx.sim.advance(step);
+    expect(purseOf(ctx, "vesta").credits).toBeCloseTo(per(1), 6);
+    expect(purseOf(ctx, "psyche").credits).toBeCloseTo(per(0.5), 6);
+    expect(purseOf(ctx, "psyche").credits).toBeCloseTo(purseOf(ctx, "vesta").credits / 2, 6);
+    expect(purseOf(ctx, "pallas").credits).toBeCloseTo(per(1) + per(0.5), 6);
+    for (const id of [whole.id, half.id, left.id, right.id]) expect(corpRow(ctx, id).credits).toBeLessThan(0);
+
+    const steady = await register(ctx, "Steady Pit");
+    plant("fac_eros_full", steady.id, "eros", 1);
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(steady.id);
+    stockAt(ctx, steady.id, "eros", { life_support: 5, machinery_parts: 5 });
+    ctx.sim.advance(86400);
+    expect(purseOf(ctx, "eros").credits).toBeCloseTo((WORKERS.mine_metal ?? 0) * EXCHANGE_MINT_PER_WORKER_DAY, 4);
+    expect((ctx.sim.db.prepare("SELECT condition FROM facilities WHERE id = 'fac_eros_full'").get() as { condition: number }).condition).toBeCloseTo(1, 6);
+    expect(corpRow(ctx, steady.id).credits).toBeLessThan(0);
+  });
+
+  it("stops worker mint at 10000 per site and still accepts fees above that cap", async () => {
+    const ctx = await boot();
+    const capped = await register(ctx, "Cap Rock");
+    const filler = await register(ctx, "Fill Rock");
+    const stamp = ctx.sim.simTime;
+    const plant = (id: string, corpId: string, bodyId: string) => {
+      ctx.sim.db
+        .prepare(
+          "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES (?, ?, ?, 'mine_metal', ?, 10, 1, NULL, 1, ?)",
+        )
+        .run(id, bodyId, corpId, id, stamp);
+      ctx.sim.db
+        .prepare(
+          "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES (?, ?, ?, ?, 'metal_ore', NULL, NULL, ?)",
+        )
+        .run(`site_${id}`, bodyId, corpId, id, stamp);
+    };
+    plant("fac_vesta_cap", capped.id, "vesta");
+    plant("fac_eros_fill", filler.id, "eros");
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(capped.id);
+    const mintCap = EXCHANGE_MINT_PURSE_CAP_PER_SITE * siteCapsFor("vesta").sites;
+    expect(mintCap).toBe(40_000);
+    expect(siteCapsFor("eros").sites).toBe(4);
+    ctx.sim.db.prepare("UPDATE body_purses SET credits = ?, reserved_credits = 0 WHERE body_id = 'vesta'").run(mintCap - 100);
+    ctx.sim.db.prepare("UPDATE body_purses SET credits = ?, reserved_credits = 0 WHERE body_id = 'eros'").run(mintCap - 100);
+    const step = 6 * 3600;
+    const days = step / 86400;
+    const wanted = (WORKERS.mine_metal ?? 0) * EXCHANGE_MINT_PER_WORKER_DAY * days;
+    expect(wanted).toBeGreaterThan(100);
+    ctx.sim.advance(step);
+    expect(purseOf(ctx, "vesta").credits).toBeCloseTo(mintCap, 4);
+    const inflow = dailySiteFee("mine_metal") * days + payrollPerPersonDay(WORKERS.mine_metal ?? 0) * (WORKERS.mine_metal ?? 0) * days;
+    expect(inflow).toBeLessThan(100);
+    expect(purseOf(ctx, "eros").credits).toBeCloseTo(mintCap, 4);
+    expect(purseOf(ctx, "eros").credits).toBeLessThan(mintCap + inflow);
+
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 100000, reserved_credits = 0 WHERE id = ?").run(capped.id);
+    const unpaid = corpRow(ctx, capped.id).unpaid_fees;
+    ctx.sim.advance(step);
+    expect(purseOf(ctx, "vesta").credits).toBeCloseTo(mintCap + inflow, 3);
+    expect(purseOf(ctx, "vesta").credits).toBeGreaterThan(mintCap);
+    expect(corpRow(ctx, capped.id).unpaid_fees).toBeCloseTo(unpaid, 3);
+  });
+
+  it("pays a corporation only when it sells into the local exchange", async () => {
+    const ctx = await boot();
+    const miner = await register(ctx, "Mint Seller");
+    const bystander = await register(ctx, "Mint Watcher");
+    const stamp = ctx.sim.simTime;
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES ('fac_vesta_sell', 'vesta', ?, 'mine_metal', 'Sell Pit', 10, 1, NULL, 1, ?)",
+      )
+      .run(miner.id, stamp);
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES ('site_vesta_sell', 'vesta', ?, 'fac_vesta_sell', 'metal_ore', NULL, NULL, ?)",
+      )
+      .run(miner.id, stamp);
+    ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(miner.id);
+    ctx.sim.db.prepare("UPDATE meta SET value = ? WHERE key = 'exchange_quoted_at'").run(String(ctx.sim.simTime - 86400));
+    const step = 6 * 3600;
+    const days = step / 86400;
+    const workers = WORKERS.mine_metal ?? 0;
+    const mint = workers * EXCHANGE_MINT_PER_WORKER_DAY * days;
+    const burn = dailySiteFee("mine_metal") * days + payrollPerPersonDay(workers) * workers * days;
+    const neighborBefore = corpRow(ctx, bystander.id).credits;
+    ctx.sim.advance(step);
+    expect(purseOf(ctx, "vesta").credits).toBeCloseTo(mint, 4);
+    expect(corpRow(ctx, miner.id).credits).toBeCloseTo(-burn, 3);
+    expect(corpRow(ctx, miner.id).credits).toBeLessThan(0);
+    expect(corpRow(ctx, bystander.id).credits).toBeCloseTo(neighborBefore, 4);
+    const market = await ctx.app.inject({ method: "GET", url: "/api/markets/vesta" });
+    const metal = market.json().commodities.metal_ore;
+    const bid = metal.bids.find((level: { marketMaker: boolean }) => level.marketMaker);
+    expect(bid.marketMaker).toBe(true);
+    expect(bid.corpId).toBeNull();
+    expect(bid.price).toBeCloseTo(exchangeBidPrice(metal.midPrice), 4);
+    expect(bid.price).toBeCloseTo(metal.midPrice * 0.9, 4);
+    const qty = Math.min(1, bid.qty);
+    expect(qty).toBeGreaterThan(0);
+    stockAt(ctx, miner.id, "vesta", { metal_ore: qty });
+    const purseBefore = purseOf(ctx, "vesta").credits;
+    const creditsBefore = corpRow(ctx, miner.id).credits;
+    const sold = await ctx.app.inject({
+      method: "POST",
+      url: "/api/orders",
+      headers: auth(miner.token),
+      payload: { bodyId: "vesta", commodity: "metal_ore", side: "sell", quantity: qty, price: bid.price },
+    });
+    expect(sold.statusCode, sold.body).toBe(200);
+    expect(sold.json().filled).toBeCloseTo(qty, 4);
+    expect(sold.json().sellerReceived).toBeCloseTo(sold.json().notional, 4);
+    expect(corpRow(ctx, miner.id).credits).toBeCloseTo(creditsBefore + sold.json().sellerReceived, 3);
+    expect(corpRow(ctx, miner.id).credits).toBeGreaterThan(creditsBefore);
+    expect(purseOf(ctx, "vesta").credits).toBeCloseTo(purseBefore - sold.json().notional - sold.json().fee + Math.min(sold.json().notional, burn), 3);
+    expect(corpRow(ctx, bystander.id).credits).toBeCloseTo(neighborBefore, 4);
   });
 });
 
@@ -4129,13 +4373,14 @@ describe("shipyard prices and build costs", () => {
     expect(shed.json().error).toBe("yard_not_used");
 
     ctx.sim.db.prepare("UPDATE constructions SET completes_at = ? WHERE id = ?").run(ctx.sim.simTime, first.json().id);
+    const finishMint = forecastWorkerMint(ctx, 1);
     const beforeFinish = worldMoney(ctx).combined;
     ctx.sim.advance(1);
     const finished = ctx.sim.db.prepare("SELECT status FROM constructions WHERE id = ?").get(first.json().id) as { status: string };
     expect(finished.status).toBe("complete");
     const hull = ctx.sim.db.prepare("SELECT class, owner_corp_id FROM ships WHERE name = 'First Slip'").get() as { class: string; owner_corp_id: string };
     expect(hull).toEqual({ class: "hauler", owner_corp_id: buyer.id });
-    expect(worldMoney(ctx).combined).toBeCloseTo(beforeFinish, 3);
+    expect(worldMoney(ctx).combined).toBeCloseTo(beforeFinish + finishMint, 3);
     const afterFinish = await ctx.app.inject({
       method: "POST",
       url: "/api/construction",
@@ -4299,12 +4544,13 @@ describe("shipyard prices and build costs", () => {
       payload: { bodyId: "earth", recipe: "hauler", name: "Purse Hauler" },
     });
     expect(again.statusCode, again.body).toBe(200);
+    const finishMint = forecastWorkerMint(ctx, 1);
     const mid = worldMoney(ctx).combined;
     ctx.sim.db.prepare("UPDATE constructions SET completes_at = ? WHERE id = ?").run(ctx.sim.simTime, again.json().id);
     ctx.sim.advance(1);
     expect((ctx.sim.db.prepare("SELECT status FROM constructions WHERE id = ?").get(again.json().id) as { status: string }).status).toBe("complete");
     expect(ctx.sim.db.prepare("SELECT class FROM ships WHERE name = 'Purse Hauler'").get()).toEqual({ class: "hauler" });
-    expect(worldMoney(ctx).combined).toBeCloseTo(mid, 3);
+    expect(worldMoney(ctx).combined).toBeCloseTo(mid + finishMint, 3);
   });
 
   it("seeds Kourou and Mariner prices and no longer claims a Luna yard", async () => {
@@ -4802,6 +5048,9 @@ describe("residents, biotech upkeep, and payroll", () => {
     const terraId = (ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Terra Directorate'").get() as { id: string }).id;
     const lunaPay = payrollPerPersonDay(ctx.sim.population(lunaId)) * ctx.sim.population(lunaId);
     const terraEarthPay = payrollPerPersonDay(ctx.sim.population(terraId)) * ctx.sim.people(terraId, "earth");
+    settleMintConditions(ctx);
+    const moonMint = forecastWorkerMint(ctx, 86400, "moon");
+    const earthMint = forecastWorkerMint(ctx, 86400, "earth");
     const moonBefore = purseOf(ctx, "moon").credits;
     const ceresBefore = purseOf(ctx, "ceres").credits;
     const earthBefore = purseOf(ctx, "earth").credits;
@@ -4814,8 +5063,8 @@ describe("residents, biotech upkeep, and payroll", () => {
       payrollPerPersonDay(homePop) * homePop + payrollPerPersonDay(roverPop) * 5,
       3,
     );
-    expect(purseOf(ctx, "moon").credits - moonBefore).toBeCloseTo(450 + lunaPay, 3);
-    expect(purseOf(ctx, "earth").credits - earthBefore).toBeCloseTo(1090 + terraEarthPay + payrollPerPersonDay(roverPop) * 4, 3);
+    expect(purseOf(ctx, "moon").credits - moonBefore).toBeCloseTo(450 + lunaPay + moonMint, 3);
+    expect(purseOf(ctx, "earth").credits - earthBefore).toBeCloseTo(1090 + terraEarthPay + payrollPerPersonDay(roverPop) * 4 + earthMint, 3);
     const hold = (commodity: string) =>
       (
         ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM lots WHERE container_id = 'box_home' AND commodity = ?").get(commodity) as {
@@ -4834,6 +5083,8 @@ describe("residents, biotech upkeep, and payroll", () => {
     ctx.sim.db.prepare("INSERT INTO residents (corp_id, body_id, count) VALUES (?, 'vesta', 100)").run(startup.id);
     const creditsBefore = (ctx.sim.db.prepare("SELECT credits FROM corporations WHERE id = ?").get(startup.id) as { credits: number }).credits;
     const purseBefore = purseOf(ctx, "vesta").credits;
+    settleMintConditions(ctx);
+    const minted = forecastWorkerMint(ctx, 86400);
     const supplyBefore = worldMoney(ctx).combined;
     ctx.sim.advance(86400);
     const burn = payrollPerPersonDay(100) * 100;
@@ -4842,7 +5093,7 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(startupRow?.credits).toBeCloseTo(creditsBefore - burn, 3);
     expect(startupRow?.unpaid_fees).toBeCloseTo(0, 4);
     expect(purseOf(ctx, "vesta").credits - purseBefore).toBeCloseTo(burn, 3);
-    expect(worldMoney(ctx).combined).toBeCloseTo(supplyBefore, 3);
+    expect(worldMoney(ctx).combined).toBeCloseTo(supplyBefore + minted, 3);
 
     const poor = await register(ctx, "Two Debts");
     const stamp = ctx.sim.simTime;
@@ -4855,6 +5106,7 @@ describe("residents, biotech upkeep, and payroll", () => {
     ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(poor.id);
     const ceresPurse = purseOf(ctx, "ceres").credits;
     const deimosPurse = purseOf(ctx, "deimos").credits;
+    const mintedAgain = forecastWorkerMint(ctx, 86400);
     const owedBefore = worldMoney(ctx).combined;
     ctx.sim.advance(86400);
     const payroll = payrollPerPersonDay(10) * 10;
@@ -4870,7 +5122,7 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(owed.map((row) => row.body_id)).toEqual(["ceres", "deimos"]);
     expect(owed[0]?.amount).toBeCloseTo(25, 4);
     expect(owed[1]?.amount).toBeCloseTo(payroll, 4);
-    expect(worldMoney(ctx).combined).toBeCloseTo(owedBefore - 25 - payroll, 3);
+    expect(worldMoney(ctx).combined).toBeCloseTo(owedBefore - 25 - payroll + mintedAgain, 3);
 
     const offer = await ctx.app.inject({
       method: "POST",

@@ -34,6 +34,7 @@ import {
   ELEC_PER_PERSON_DAY,
   EXCHANGE_CLAMP_MAX,
   EXCHANGE_CLAMP_MIN,
+  exchangeMintCredits,
   FEE,
   GRACE_S,
   LIFE_PER_PERSON_DAY,
@@ -3476,11 +3477,38 @@ export class Simulation {
     this.postExchangeQuotes();
   }
 
+  /**
+   * Capped worker mint for this economy step. Active facilities only: WORKERS[kind] * condition,
+   * every corporation on the body. Residents and ship crews are not in that sum.
+   * A missing WORKERS entry contributes nothing. The 20-person fallback in population() is payroll headcount, not a mint base.
+   */
+  private mintExchangePurses(days: number): void {
+    if (days <= 0) return;
+    const workers = new Map<string, number>();
+    for (const row of all<{ body_id: string; kind: string; condition: number }>(
+      this.db,
+      "SELECT body_id, kind, condition FROM facilities WHERE active = 1",
+    )) {
+      const head = WORKERS[row.kind] ?? 0;
+      if (head <= 0) continue;
+      const condition = Number.isFinite(row.condition) ? row.condition : 0;
+      workers.set(row.body_id, (workers.get(row.body_id) ?? 0) + head * Math.max(0, condition));
+    }
+    for (const bodyId of exchangeBodyIds()) {
+      const mint = exchangeMintCredits(workers.get(bodyId) ?? 0, days, this.readPurse(bodyId).credits, siteCapsFor(bodyId).sites);
+      if (mint > 1e-12) this.addPurse(bodyId, mint);
+    }
+  }
+
   private economy(step: number): void {
     const days = step / 86400;
     if (days <= 0) return;
     const siteFeeCrossed = this.chargeSiteFees(days);
     this.chargePayroll(days, siteFeeCrossed);
+    // Condition is whatever the plants have at the start of this step. Fees and payroll
+    // have already entered the purse, so they can sit above the mint cap and they shrink
+    // the room the mint may still fill. Quotes refresh afterward and can bid the new credits.
+    this.mintExchangePurses(days);
     this.refreshExchange();
     const corps = all<Corp>(this.db, "SELECT * FROM corporations");
     for (const corp of corps) {

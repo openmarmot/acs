@@ -136,7 +136,7 @@ Owners list spare room with `POST /api/warehouses/WAREHOUSE_ID/list` and `{"tons
 
 ## Markets
 
-The resting order sets the price. The buyer pays the price plus 1%. The seller receives `tons * price`. The local exchange is one side of that book when its order is the one that rests or crosses. Its bid is 0.90 times the local mid and its ask is 1.10 times the mid. Those mids start at `referencePrices` and drift 15% of the way toward a scarcity target once per sim day, clamped between 0.25 and 4 times the reference price. It spends only the purse on that body and ships only stock on that body.
+The resting order sets the price. The buyer pays the price plus 1%. The seller receives `tons * price`. The local exchange is one side of that book when its order is the one that rests or crosses. Its bid is 0.90 times the local mid and its ask is 1.10 times the mid. Those mids start at `referencePrices` and drift 15% of the way toward a scarcity target once per sim day, clamped between 0.25 and 4 times the reference price. It spends only the purse on that body and ships only stock on that body. Each economy step also mints credits into that purse from active facilities on the body: `WORKERS[kind] * condition * localExchange.mintPerWorkerDay` per game-day, summed across every corporation, and not above `localExchange.mintPurseCapPerSite` times the site cap. Residents and ship crews do not mint. Site fees, payroll, and shipyard build credits still enter the purse above that cap.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/orders \
