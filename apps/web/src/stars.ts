@@ -2,11 +2,9 @@ import * as THREE from "three";
 
 /**
  * OrbitControls dolly limit, measured from the focus target.
- * A station focus can still sit far from the origin: magnification that
- * brings a few-kilometer habitat up to moon size parks Earth-Moon L5 about
- * 30,000 units out, past any origin-centered shell. The shell is recentered
- * on the camera instead, so this limit does not have to keep the lens inside
- * the sky. It still stops a zoom-out from running the system off the number line.
+ * The shell is recentered on the camera, so a flight toward a planet or a
+ * zoom-out to this limit still has a full sky. The limit stops a zoom-out
+ * from running the system off the number line.
  */
 export const CAMERA_MAX_DISTANCE = 6000;
 

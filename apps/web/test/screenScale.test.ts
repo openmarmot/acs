@@ -15,7 +15,6 @@ import {
 
 /** Viewport used for the numeric example. The ship/planet ratio does not depend on zoom. */
 const CSS_HEIGHT = 800;
-const FOCUS = { level: "system" } as const;
 /** Corner-to-corner size of the unit reticle in `shipField.ts`. */
 const RETICLE_SPAN_X = 1.44;
 const RETICLE_SPAN_Y = 0.68;
@@ -38,15 +37,15 @@ function threePixels(worldLength: number, distance: number, fovDeg: number, heig
  * stayed about 3.2px until that cap.
  */
 function legacyDwarfRadius(id: string, distance: number, height: number): number {
-  const real = viewBodyRadius(id, FOCUS);
-  const cap = viewBodyRadius("mercury", FOCUS) * 0.75;
+  const real = viewBodyRadius(id);
+  const cap = viewBodyRadius("mercury") * 0.75;
   const fov = (SYSTEM_VIEW_FOV_DEG * Math.PI) / 180;
   const diameter = (3.2 / Math.max(height, 1)) * Math.max(distance, 1) * 2 * Math.tan(fov / 2);
   return Math.max(real, Math.min(cap, diameter / 2));
 }
 
 test("a system hull is Earth's diameter and does not depend on camera distance", () => {
-  const earthDiameter = viewBodyRadius("earth", FOCUS) * 2;
+  const earthDiameter = viewBodyRadius("earth") * 2;
   const hull = systemHullWorldLength();
   assert.equal(hull, earthDiameter);
   assert.equal(systemHullWorldLength(), hull);
@@ -123,15 +122,15 @@ test("the reticle floor holds about 11px and does not change the hull", () => {
 });
 
 test("dwarf planets and asteroids keep a fixed cap instead of growing as the camera retreats", () => {
-  const cap = viewBodyRadius("mercury", FOCUS) * 0.75;
+  const cap = viewBodyRadius("mercury") * 0.75;
   for (const id of ["bennu", "eros", "hektor", "chariklo", "ceres", "vesta", "pallas", "psyche", "pluto", "eris"]) {
-    const shown = shownBodyRadius(getBody(id), FOCUS);
+    const shown = shownBodyRadius(getBody(id));
     assert.equal(shown, cap);
-    assert.ok(shown < viewBodyRadius("mercury", FOCUS));
-    assert.ok(shown > viewBodyRadius(id, FOCUS));
+    assert.ok(shown < viewBodyRadius("mercury"));
+    assert.ok(shown > viewBodyRadius(id));
   }
-  assert.equal(shownBodyRadius(getBody("earth"), FOCUS), viewBodyRadius("earth", FOCUS));
-  assert.equal(shownBodyRadius(getBody("ceres"), { level: "planet", id: "ceres" }), viewBodyRadius("ceres", { level: "planet", id: "ceres" }));
+  assert.equal(shownBodyRadius(getBody("earth")), viewBodyRadius("earth"));
+  assert.equal(shownBodyRadius(getBody("ceres")), cap);
 
   const close = 16;
   const mid = 32;
@@ -139,5 +138,5 @@ test("dwarf planets and asteroids keep a fixed cap instead of growing as the cam
   const further = legacyDwarfRadius("ceres", mid, CSS_HEIGHT);
   assert.ok(further > pulledBack, "the old radius grew when the camera moved from 16 to 32");
   assert.ok(further < cap);
-  assert.equal(shownBodyRadius(getBody("ceres"), FOCUS), cap);
+  assert.equal(shownBodyRadius(getBody("ceres")), cap);
 });

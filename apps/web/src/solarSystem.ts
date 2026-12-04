@@ -59,7 +59,10 @@ export type BodyGroupId = (typeof BODY_GROUPS)[number]["id"];
 
 export const BODY_KINDS = ["star", "planet", "moon", "station", "dwarf", "asteroid"] as const;
 
-/** Moons and stations frame in the parent's local view, magnified on that body. */
+/**
+ * Moons and stations use the moon breadcrumb (parent / body).
+ * The 3D scene does not switch maps for them; the camera flies to the body.
+ */
 export function framesLocally(kind: string): boolean {
   return kind === "moon" || kind === "station";
 }

@@ -67,7 +67,6 @@ export {
 } from "./routes.js";
 export {
   displayTangent,
-  parentRelativeDisplayDistance,
   viewBodyRadius,
   viewOffset,
   viewRingRadii,

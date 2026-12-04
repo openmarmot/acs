@@ -1,21 +1,35 @@
 import {
   BODIES,
-  childBodies,
   getBody,
   orbitalPeriodS,
   position,
-  viewBodyRadius,
   viewOffset,
   viewRingRadii,
-  type BodyDef,
   type Vec3,
   type ViewFocus,
 } from "@acs/astro";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { shownBodyRadius, SYSTEM_VIEW_CAMERA, SYSTEM_VIEW_FOV_DEG } from "./screenScale";
+import {
+  FOCUS_ANIMATION_MS,
+  MIN_MARKER_PX,
+  OVERVIEW_MIN_DISTANCE,
+  enclosedOrbitRadius,
+  focusFrameDistance,
+  focusMinDistance,
+  labelBesideParent,
+  markerRevealDistance,
+  markerWorldDiameter,
+  pickRadiusFor,
+  shipFrameDistance,
+  shipMinDistance,
+  smoothstep,
+  worldClipPlanes,
+  type Sphere,
+} from "./focusCamera";
+import { pixelsForWorldLength, shownBodyRadius, SYSTEM_VIEW_CAMERA, SYSTEM_VIEW_FOV_DEG, systemHullWorldLength } from "./screenScale";
 import { ShipField } from "./shipField";
-import { CAMERA_FAR, CAMERA_MAX_DISTANCE, CAMERA_NEAR, anchorStarfield, createStarfield, disposeStarfield } from "./stars";
+import { CAMERA_FAR, CAMERA_MAX_DISTANCE, CAMERA_NEAR, STAR_SHELL_RADIUS, anchorStarfield, createStarfield, disposeStarfield } from "./stars";
 import { createBodies, disposeBodies, setRingRadii, spinBody, type BodyNode } from "./surfaces";
 
 export type Focus = ViewFocus;
@@ -57,21 +71,59 @@ function toThree(v: Vec3): THREE.Vector3 {
   return new THREE.Vector3(v.x, v.z, v.y);
 }
 
-export function scenePosition(helio: Vec3, t: number, focus: Focus): THREE.Vector3 {
-  return toThree(viewOffset(helio, t, focus));
+/** Display position on the one solar map. `t` is already baked into `helio`. */
+export function scenePosition(helio: Vec3): THREE.Vector3 {
+  return toThree(viewOffset(helio));
 }
 
 function line(points: THREE.Vector3[], color: string, opacity: number): THREE.Line {
   const geometry = new THREE.BufferGeometry().setFromPoints(points);
-  const material = new THREE.LineBasicMaterial({ color, transparent: true, opacity });
+  const material = new THREE.LineBasicMaterial({
+    color,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+  });
   return new THREE.Line(geometry, material);
 }
 
-function visibleBody(body: BodyDef, focus: Focus): boolean {
-  if (focus.level === "system") return body.systemView;
-  if (focus.level === "planet") return body.id === focus.id || body.parentId === focus.id;
-  const parentId = getBody(focus.id).parentId;
-  return body.id === focus.id || body.id === parentId || body.parentId === parentId;
+function markerDot(): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("canvas 2d unavailable");
+  const grd = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grd.addColorStop(0, "rgba(255,255,255,1)");
+  grd.addColorStop(0.42, "rgba(255,255,255,0.92)");
+  grd.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = grd;
+  ctx.fillRect(0, 0, 64, 64);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function selectionRing(): THREE.Line {
+  const points: THREE.Vector3[] = [];
+  const segments = 72;
+  for (let i = 0; i <= segments; i++) {
+    const angle = (i / segments) * Math.PI * 2;
+    points.push(new THREE.Vector3(Math.cos(angle), Math.sin(angle), 0));
+  }
+  const material = new THREE.LineBasicMaterial({
+    color: 0xf0d7a4,
+    transparent: true,
+    opacity: 0.92,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const ring = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), material);
+  ring.frustumCulled = false;
+  ring.renderOrder = 6;
+  ring.raycast = () => undefined;
+  return ring;
 }
 
 export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, hooks: SceneHooks): () => void {
@@ -82,12 +134,14 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(SYSTEM_VIEW_FOV_DEG, 1, CAMERA_NEAR, CAMERA_FAR);
-  camera.position.set(SYSTEM_VIEW_CAMERA.x, SYSTEM_VIEW_CAMERA.y, SYSTEM_VIEW_CAMERA.z);
+  const overviewOffset = new THREE.Vector3(SYSTEM_VIEW_CAMERA.x, SYSTEM_VIEW_CAMERA.y, SYSTEM_VIEW_CAMERA.z);
+  const overviewDir = overviewOffset.clone().normalize();
+  camera.position.copy(overviewOffset);
 
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
   controls.target.set(0, 0, 0);
-  controls.minDistance = 0.35;
+  controls.minDistance = OVERVIEW_MIN_DISTANCE;
   controls.maxDistance = CAMERA_MAX_DISTANCE;
 
   scene.add(new THREE.AmbientLight(0xc5ced8, 0.11));
@@ -95,8 +149,8 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   const sunLight = new THREE.PointLight(0xfff4e0, 9, 0, 0);
   scene.add(sunLight);
 
-  // Sky is its own scene so it can be drawn behind every focus, including a
-  // Lagrange station whose camera sits outside an origin-centered shell.
+  // The sky is its own pass so the star shell can use a clip range that
+  // brackets the shell, while the solar system uses a tighter one.
   const starScene = new THREE.Scene();
   const stars = createStarfield();
   starScene.add(stars);
@@ -105,11 +159,37 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   const nodes = createBodies(renderer);
   const byId = new Map<string, BodyNode>();
   const pickables: THREE.Object3D[] = [];
+  const dot = markerDot();
+  const markers = new Map<string, THREE.Sprite>();
+  const world = new THREE.Vector3();
+  const parentWorld = new THREE.Vector3();
   for (const node of nodes) {
     scene.add(node.pivot);
     byId.set(node.id, node);
     pickables.push(node.mesh);
+    const body = getBody(node.id);
+    if (body.systemView) continue;
+    const material = new THREE.SpriteMaterial({
+      map: dot,
+      color: body.color,
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+      sizeAttenuation: true,
+      toneMapped: false,
+    });
+    const sprite = new THREE.Sprite(material);
+    sprite.visible = false;
+    sprite.frustumCulled = false;
+    sprite.renderOrder = 5;
+    sprite.raycast = () => undefined;
+    sprite.userData.bodyId = body.id;
+    node.pivot.add(sprite);
+    markers.set(body.id, sprite);
   }
+
+  const ring = selectionRing();
+  scene.add(ring);
 
   const dynamic = new THREE.Group();
   scene.add(dynamic);
@@ -133,6 +213,21 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       y: -((event.clientY - rect.top) / rect.height) * 2 + 1,
     };
   };
+  const markerAt = (ndc: { x: number; y: number }): { id: string; px: number } | null => {
+    const width = canvas.clientWidth || 1;
+    const height = canvas.clientHeight || 1;
+    const limit = MIN_MARKER_PX * 0.75 + 6;
+    let best: { id: string; px: number } | null = null;
+    for (const [id, sprite] of markers) {
+      if (!sprite.visible) continue;
+      sprite.getWorldPosition(world);
+      const projected = world.clone().project(camera);
+      if (projected.z > 1) continue;
+      const px = Math.hypot((projected.x - ndc.x) * width * 0.5, (projected.y - ndc.y) * height * 0.5);
+      if (px <= limit && (!best || px < best.px)) best = { id, px };
+    }
+    return best;
+  };
   const onUp = (event: PointerEvent) => {
     if (Math.hypot(event.clientX - downX, event.clientY - downY) > 5) return;
     const ndc = ndcFrom(event);
@@ -143,23 +238,25 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     const hit = raycaster.intersectObjects(pickables, false)[0];
     const bodyId = hit?.object.userData.bodyId as string | undefined;
     const shipId = shipField.pick(ndc);
-    if (shipId && bodyId && hit?.object) {
-      const shipPx = shipField.pointerDistance(shipId, ndc);
+    const marker = markerAt(ndc);
+    const width = canvas.clientWidth || 1;
+    const height = canvas.clientHeight || 1;
+    let bodyPx: number | null = null;
+    if (bodyId && hit?.object) {
       hit.object.getWorldPosition(world);
       const projected = world.clone().project(camera);
-      const width = canvas.clientWidth || 1;
-      const height = canvas.clientHeight || 1;
-      const bodyPx = Math.hypot((projected.x - ndc.x) * width * 0.5, (projected.y - ndc.y) * height * 0.5);
-      if (shipPx == null || bodyPx + 8 < shipPx) {
-        hooks.onPick(bodyId);
-        return;
-      }
+      bodyPx = Math.hypot((projected.x - ndc.x) * width * 0.5, (projected.y - ndc.y) * height * 0.5);
     }
-    if (shipId) {
-      hooks.onPickShip(shipId);
-      return;
-    }
-    if (bodyId) hooks.onPick(bodyId);
+    const shipPx = shipId ? shipField.pointerDistance(shipId, ndc) : null;
+    const choices: Array<{ id: string; px: number; ship: boolean }> = [];
+    if (shipId && shipPx != null) choices.push({ id: shipId, px: shipPx, ship: true });
+    if (marker) choices.push({ id: marker.id, px: marker.px, ship: false });
+    if (bodyId && bodyPx != null) choices.push({ id: bodyId, px: bodyPx, ship: false });
+    choices.sort((a, b) => a.px - b.px);
+    const best = choices[0];
+    if (!best) return;
+    if (best.ship) hooks.onPickShip(best.id);
+    else hooks.onPick(best.id);
   };
   const onMove = (event: PointerEvent) => {
     pointerNdc = ndcFrom(event);
@@ -174,21 +271,31 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
 
   let focusKey = "";
   let cameraFrame = "";
-  let follow = new THREE.Vector3(SYSTEM_VIEW_CAMERA.x, SYSTEM_VIEW_CAMERA.y, SYSTEM_VIEW_CAMERA.z);
+  let follow = overviewOffset.clone();
   let userDrag = false;
   let trackCoast = false;
   let coastReleased = false;
-  const radial = new THREE.Vector3();
-  const side = new THREE.Vector3();
-  const upAxis = new THREE.Vector3(0, 1, 0);
+  let pendingFrame = false;
+  let anim: { fromTarget: THREE.Vector3; fromFollow: THREE.Vector3; started: number } | null = null;
+  const goalTarget = new THREE.Vector3();
+  const goalFollow = new THREE.Vector3();
   controls.addEventListener("start", () => {
     userDrag = true;
     if (trackCoast) coastReleased = true;
     trackCoast = false;
+    anim = null;
   });
   controls.addEventListener("end", () => {
     userDrag = false;
     follow.copy(camera.position).sub(controls.target);
+    if (pendingFrame) {
+      pendingFrame = false;
+      anim = {
+        fromTarget: controls.target.clone(),
+        fromFollow: follow.clone(),
+        started: performance.now(),
+      };
+    }
   });
 
   const resize = () => {
@@ -215,50 +322,22 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     }
   };
 
-  const rebuildDynamics = (t: number, focus: Focus) => {
+  const rebuildOrbits = (t: number) => {
     clearDynamic();
-    if (focus.level === "system") {
-      for (const body of BODIES) {
-        if (!body.systemView || body.id === "sun") continue;
-        // Pluto's year is about 248 Julian years. Eris's is about 563. A shorter
-        // cap leaves the outer polyline open.
-        const period = Math.min(orbitalPeriodS(body.id), 650 * 86400 * 365);
-        const count = 160;
-        const points: THREE.Vector3[] = [];
-        for (let i = 0; i <= count; i++) points.push(scenePosition(position(body.id, t + (period * i) / count), t, focus));
-        dynamic.add(line(points, body.color, 0.35));
-      }
-    } else {
-      const centerId = focus.level === "planet" ? focus.id : getBody(focus.id).parentId ?? focus.id;
-      // The focus body's year-long heliocentric loop, drawn on the lunar
-      // distance scale, leaves this view as straight rays. Moon orbits stay.
-      for (const moon of childBodies(centerId)) {
-        const moonPeriod = orbitalPeriodS(moon.id);
-        const pts: THREE.Vector3[] = [];
-        const moonCount = 72;
-        const parentNow = position(centerId, t);
-        for (let i = 0; i <= moonCount; i++) {
-          const at = t + (moonPeriod * i) / moonCount;
-          const moonAt = position(moon.id, at);
-          const parentAt = position(centerId, at);
-          pts.push(
-            scenePosition(
-              {
-                x: parentNow.x + moonAt.x - parentAt.x,
-                y: parentNow.y + moonAt.y - parentAt.y,
-                z: parentNow.z + moonAt.z - parentAt.z,
-              },
-              t,
-              focus,
-            ),
-          );
-        }
-        dynamic.add(line(pts, moon.color, focus.level === "moon" && moon.id !== focus.id ? 0.25 : 0.7));
-      }
+    for (const body of BODIES) {
+      if (!body.systemView || body.id === "sun") continue;
+      // Pluto's year is about 248 Julian years. Eris's is about 563. A shorter
+      // cap leaves the outer polyline open.
+      const period = Math.min(orbitalPeriodS(body.id), 650 * 86400 * 365);
+      const count = 160;
+      const points: THREE.Vector3[] = [];
+      for (let i = 0; i <= count; i++) points.push(scenePosition(position(body.id, t + (period * i) / count)));
+      dynamic.add(line(points, body.color, 0.35));
     }
   };
 
-  const world = new THREE.Vector3();
+  const occluders: Sphere[] = [];
+
   const tick = () => {
     frame = requestAnimationFrame(tick);
     const t = hooks.getSimTime();
@@ -266,151 +345,172 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     const ships = hooks.getShips();
     const key = `${focus.level}:${"id" in focus ? focus.id : ""}`;
     const keyChanged = key !== focusKey;
-    if (keyChanged) focusKey = key;
-    if (keyChanged || focus.level !== "system") rebuildDynamics(t, focus);
+    if (keyChanged) {
+      focusKey = key;
+      rebuildOrbits(t);
+    }
 
     const height = canvas.clientHeight || 1;
+    const width = canvas.clientWidth || 1;
     for (const node of nodes) {
       const body = getBody(node.id);
-      const visible = visibleBody(body, focus);
-      node.pivot.visible = visible;
-      if (!visible) continue;
-      node.pivot.position.copy(scenePosition(position(body.id, t), t, focus));
-      const shown = shownBodyRadius(body, focus);
+      node.pivot.position.copy(scenePosition(position(body.id, t)));
+      const shown = shownBodyRadius(body);
       node.shown = shown;
       node.mesh.scale.setScalar(Math.max(shown, 1e-4));
-      node.pickRadius = focus.level === "system" ? 0.72 : focus.level === "planet" ? 0.42 : 0.5;
       spinBody(node, t);
     }
     const saturn = byId.get("saturn");
-    const rings = viewRingRadii(focus);
-    if (saturn && rings) setRingRadii(saturn, rings.inner, rings.outer);
-
-    const sunAt = scenePosition({ x: 0, y: 0, z: 0 }, t, focus);
-    if (sunAt.lengthSq() < 1e-8) sunLight.position.set(0, 0, 0);
-    else {
-      const reach = Math.min(Math.max(sunAt.length(), 80), 5000);
-      sunLight.position.copy(sunAt).multiplyScalar(reach / sunAt.length());
-    }
+    const rings = viewRingRadii();
+    if (saturn) setRingRadii(saturn, rings.inner, rings.outer);
+    sunLight.position.set(0, 0, 0);
 
     const highlight = hooks.getHighlight();
     shipField.update({
       ships,
-      focus,
       highlight,
       t,
-      viewWidth: (canvas.clientWidth || 1) * renderer.getPixelRatio(),
-      viewHeight: (canvas.clientHeight || 1) * renderer.getPixelRatio(),
-      cssHeight: canvas.clientHeight || 1,
+      viewWidth: width * renderer.getPixelRatio(),
+      viewHeight: height * renderer.getPixelRatio(),
+      cssHeight: height,
       camera,
       pointer: pointerNdc,
-      project: (helio, time) => scenePosition(helio, time, focus),
-      hostRadius: (id) => byId.get(id)?.shown ?? viewBodyRadius(id, focus),
+      project: (helio) => scenePosition(helio),
     });
     const coasting = shipField.framingCoast();
     const shipCenter = shipField.framedCenter();
-    const parkedCenter = !coasting && focus.level !== "system" ? shipCenter : null;
-    const aimAt = (look: THREE.Vector3, distance: number, profile: boolean) => {
-      controls.target.copy(look);
-      radial.copy(look);
-      if (radial.lengthSq() < 1e-8) radial.set(0.25, 0.15, 1);
-      else radial.normalize();
-      if (profile) {
-        // Sit beside the planet-to-ship line and a bit above it, so the planet
-        // lands on the left of the hull (the card covers the right).
-        radial.y = 0;
-        if (radial.lengthSq() < 1e-8) radial.set(0, 0, 1);
-        else radial.normalize();
-        side.crossVectors(radial, upAxis);
-        if (side.lengthSq() < 1e-8) side.set(1, 0, 0);
-        else side.normalize();
-        follow.copy(side).multiplyScalar(distance * 0.78);
-        follow.addScaledVector(upAxis, distance * 0.48);
-        follow.addScaledVector(radial, distance * 0.22);
-      } else {
-        follow.copy(radial).multiplyScalar(distance);
-        follow.y += distance * 0.22;
-      }
-      camera.position.copy(controls.target).add(follow);
-    };
-    const cameraKey = `${key}:${highlight ?? ""}:${hooks.getFrameRequest()}:${coasting ? "coast" : parkedCenter ? "hull" : "body"}`;
-    if (cameraKey !== cameraFrame && !userDrag) {
+    const focusId = "id" in focus ? focus.id : null;
+    const framingShip = Boolean(highlight && shipCenter);
+
+    occluders.length = 0;
+    const exceptId = framingShip ? null : focusId;
+    for (const node of nodes) {
+      if (node.id === exceptId) continue;
+      if (!(node.shown > 0.05)) continue;
+      occluders.push({ x: node.pivot.position.x, y: node.pivot.position.y, z: node.pivot.position.z, radius: node.shown });
+    }
+
+    let minDistance = OVERVIEW_MIN_DISTANCE;
+    if (framingShip && shipCenter) {
+      goalTarget.copy(shipCenter);
+      const enclosed = enclosedOrbitRadius(goalTarget, occluders);
+      const hull = systemHullWorldLength();
+      goalFollow.copy(overviewDir).multiplyScalar(shipFrameDistance(hull, enclosed));
+      minDistance = shipMinDistance(hull, enclosed);
+    } else if (focusId) {
+      goalTarget.copy(scenePosition(position(focusId, t)));
+      const shown = byId.get(focusId)?.shown ?? 0;
+      const enclosed = enclosedOrbitRadius(goalTarget, occluders);
+      goalFollow.copy(overviewDir).multiplyScalar(focusFrameDistance(shown, enclosed));
+      minDistance = focusMinDistance(shown, enclosed);
+    } else {
+      goalTarget.set(0, 0, 0);
+      goalFollow.copy(overviewOffset);
+    }
+    if (minDistance > goalFollow.length()) goalFollow.copy(overviewDir).multiplyScalar(minDistance * 1.05);
+
+    controls.minDistance = minDistance;
+    controls.maxDistance = CAMERA_MAX_DISTANCE;
+
+    const cameraKey = `${key}:${highlight ?? ""}:${hooks.getFrameRequest()}`;
+    if (cameraFrame === "" && !focusId && !framingShip) {
+      cameraFrame = cameraKey;
+    } else if (cameraKey !== cameraFrame) {
       cameraFrame = cameraKey;
       coastReleased = false;
-      if (coasting && shipCenter) {
-        trackCoast = true;
-        const span = Math.max(shipCenter.length(), 6);
-        // Far enough that the planet sits in the open view beside the hull, not under a dock.
-        const dist = focus.level === "system" ? 16 : Math.min(110, Math.max(36, span * 3.3));
-        aimAt(shipCenter, dist, focus.level !== "system");
-      } else if (parkedCenter) {
-        trackCoast = false;
-        const look = parkedCenter.clone();
-        const away = look.clone();
-        if (away.lengthSq() < 1e-6) away.set(0.35, 0.15, 1);
-        else away.normalize();
-        controls.target.copy(look);
-        follow.copy(away.multiplyScalar(6.4));
-        follow.y += 1.8;
-        camera.position.copy(controls.target).add(follow);
-      } else if (focus.level === "system") {
-        trackCoast = false;
-        controls.target.set(0, 0, 0);
-        follow.set(SYSTEM_VIEW_CAMERA.x, SYSTEM_VIEW_CAMERA.y, SYSTEM_VIEW_CAMERA.z);
-        camera.position.copy(controls.target).add(follow);
-      } else if (focus.level === "moon") {
-        trackCoast = false;
-        const look = scenePosition(position(focus.id, t), t, focus);
-        const parentId = getBody(focus.id).parentId ?? focus.id;
-        const parent = scenePosition(position(parentId, t), t, focus);
-        const away = look.clone().sub(parent);
-        if (away.lengthSq() < 1e-8) away.set(0, 0.2, 1);
-        else away.normalize();
-        controls.target.copy(look);
-        follow.copy(away.multiplyScalar(7.2));
-        follow.y += 1.6;
-        camera.position.copy(controls.target).add(follow);
-      } else {
-        trackCoast = false;
-        const look = scenePosition(position(focus.id, t), t, focus);
-        controls.target.copy(look);
-        follow.set(0, 24, 64);
-        camera.position.copy(controls.target).add(follow);
+      trackCoast = Boolean(framingShip && coasting);
+      if (userDrag) pendingFrame = true;
+      else {
+        anim = {
+          fromTarget: controls.target.clone(),
+          fromFollow: camera.position.clone().sub(controls.target),
+          started: performance.now(),
+        };
       }
     }
-    if (!userDrag && trackCoast && shipCenter) {
-      const look = shipCenter.clone();
-      const delta = look.sub(controls.target);
+
+    if (anim && !userDrag) {
+      const u = smoothstep((performance.now() - anim.started) / FOCUS_ANIMATION_MS);
+      controls.target.lerpVectors(anim.fromTarget, goalTarget, u);
+      follow.lerpVectors(anim.fromFollow, goalFollow, u);
+      camera.position.copy(controls.target).add(follow);
+      if (u >= 1) anim = null;
+    } else if (!userDrag && trackCoast && shipCenter) {
+      const delta = shipCenter.clone().sub(controls.target);
       controls.target.copy(shipCenter);
       camera.position.add(delta);
-    } else if (!userDrag && !coastReleased && focus.level !== "system") {
-      const look = parkedCenter ? parkedCenter.clone() : scenePosition(position(focus.id, t), t, focus);
+    } else if (!userDrag && !coastReleased && (focusId || framingShip)) {
+      const look = framingShip && shipCenter ? shipCenter : goalTarget;
       const delta = look.clone().sub(controls.target);
       controls.target.copy(look);
       camera.position.add(delta);
     }
+    controls.update();
+
+    // System display units stay within a few hundred of the origin, so the
+    // mesh positions do not need a floating origin. The clip planes below
+    // keep the depth ratio bounded when the camera is close to a surface.
+    let surfaceGap = Infinity;
+    for (const node of nodes) {
+      const gap = camera.position.distanceTo(node.pivot.position) - node.shown;
+      if (gap < surfaceGap) surfaceGap = gap;
+    }
+    for (const node of nodes) {
+      const body = getBody(node.id);
+      const distance = Math.max(camera.position.distanceTo(node.pivot.position), 0.05);
+      node.pickRadius = pickRadiusFor(node.shown, distance, height);
+      const marker = markers.get(node.id);
+      if (body.systemView) {
+        node.pivot.visible = true;
+        continue;
+      }
+      const parentShown = body.parentId ? (byId.get(body.parentId)?.shown ?? 0) : 0;
+      const visible = distance <= markerRevealDistance(parentShown);
+      node.pivot.visible = visible;
+      if (!marker) continue;
+      marker.visible = visible;
+      if (!visible) continue;
+      const diameter = markerWorldDiameter(distance, height, node.shown * 2);
+      marker.scale.set(diameter, diameter, 1);
+      node.pickRadius = Math.max(node.pickRadius, diameter * 0.55);
+    }
+
+    const ringId = highlight ? null : focusId;
+    const ringNode = ringId ? byId.get(ringId) : undefined;
+    if (!ringNode?.pivot.visible) {
+      ring.visible = false;
+    } else {
+      ringNode.pivot.getWorldPosition(world);
+      const marker = markers.get(ringNode.id);
+      const markerRadius = marker?.visible ? marker.scale.x * 0.62 : 0;
+      ring.position.copy(world);
+      ring.scale.setScalar(Math.max(ringNode.shown * 1.55, markerRadius, 0.02));
+      ring.lookAt(camera.position);
+      ring.visible = true;
+    }
+
     if (pointerNdc) {
       const hoverId = shipField.hovered();
       if (hoverId) {
+        const shipPx = shipField.pointerDistance(hoverId, pointerNdc);
+        const marker = markerAt(pointerNdc);
+        if (marker && (shipPx == null || marker.px + 8 < shipPx)) shipField.suppressHover();
         pointer.x = pointerNdc.x;
         pointer.y = pointerNdc.y;
         raycaster.setFromCamera(pointer, camera);
         const bodyHit = raycaster.intersectObjects(pickables, false)[0];
         const nearBody = bodyHit?.object.userData.bodyId as string | undefined;
-        if (nearBody && bodyHit?.object) {
-          const shipPx = shipField.pointerDistance(hoverId, pointerNdc);
+        if (nearBody && bodyHit?.object && shipField.hovered()) {
           bodyHit.object.getWorldPosition(world);
           const projected = world.clone().project(camera);
-          const width = canvas.clientWidth || 1;
-          const height = canvas.clientHeight || 1;
           const bodyPx = Math.hypot((projected.x - pointerNdc.x) * width * 0.5, (projected.y - pointerNdc.y) * height * 0.5);
-          if (shipPx == null || bodyPx + 8 < shipPx) shipField.suppressHover();
+          const hoverPx = shipField.pointerDistance(hoverId, pointerNdc);
+          if (hoverPx == null || bodyPx + 8 < hoverPx) shipField.suppressHover();
         }
       }
     }
     canvas.style.cursor = shipField.hovered() ? "pointer" : "";
-    controls.update();
-    const width = canvas.clientWidth || 1;
+
     const nextIds = new Set<string>();
     for (const node of nodes) {
       if (!node.pivot.visible) continue;
@@ -426,17 +526,40 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       }
       const labeled = getBody(node.id);
       span.dataset.kind = labeled.kind;
+      if (node.id === focusId && !highlight) span.dataset.selected = "true";
+      else delete span.dataset.selected;
       span.textContent = labeled.name;
-      span.style.left = `${(projected.x * 0.5 + 0.5) * width}px`;
-      span.style.top = `${(-projected.y * 0.5 + 0.5) * height}px`;
+      let left = (projected.x * 0.5 + 0.5) * width;
+      let top = (-projected.y * 0.5 + 0.5) * height;
+      if (!labeled.systemView && labeled.parentId) {
+        const parent = byId.get(labeled.parentId);
+        if (parent?.pivot.visible) {
+          parent.pivot.getWorldPosition(parentWorld);
+          const parentProjected = parentWorld.clone().project(camera);
+          if (parentProjected.z <= 1) {
+            const parentDistance = Math.max(camera.position.distanceTo(parentWorld), 0.05);
+            const nudged = labelBesideParent({
+              bodyX: left,
+              bodyY: top,
+              parentX: (parentProjected.x * 0.5 + 0.5) * width,
+              parentY: (-parentProjected.y * 0.5 + 0.5) * height,
+              parentRadiusPx: pixelsForWorldLength(parent.shown, parentDistance, camera.fov, height),
+              gapPx: 16,
+            });
+            left = nudged.x;
+            top = nudged.y;
+          }
+        }
+      }
+      span.style.left = `${left}px`;
+      span.style.top = `${top}px`;
     }
     for (const span of [...labelRoot.querySelectorAll<HTMLSpanElement>("span")]) {
       if (span.dataset.ship || span.dataset.asset) continue;
       if (!span.dataset.id || !nextIds.has(span.dataset.id)) span.remove();
     }
     const callout = hooks.getCallout();
-    const focusedId = focus.level === "system" ? null : focus.id;
-    const calloutNode = callout && focusedId === callout.bodyId ? byId.get(callout.bodyId) : undefined;
+    const calloutNode = callout && focusId === callout.bodyId ? byId.get(callout.bodyId) : undefined;
     let assetLabel = labelRoot.querySelector<HTMLSpanElement>('[data-asset="selected"]');
     if (!callout || !calloutNode?.pivot.visible) {
       assetLabel?.remove();
@@ -477,16 +600,28 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
         shipLabel.dataset.ship = role;
         labelRoot.appendChild(shipLabel);
       }
-      shipLabel.dataset.view = focus.level;
+      shipLabel.dataset.view = "system";
       shipLabel.textContent = ship.name;
       shipLabel.style.left = `${(projected.x * 0.5 + 0.5) * width}px`;
       shipLabel.style.top = `${(-projected.y * 0.5 + 0.5) * height}px`;
     };
     placeShipLabel("selected", highlighted, shipField.highlightedAnchor());
     placeShipLabel("hover", hovered, shipField.hoverAnchor());
+
+    const clip = worldClipPlanes(
+      camera.position.distanceTo(controls.target),
+      camera.position.length(),
+      Number.isFinite(surfaceGap) ? surfaceGap : 1,
+    );
     anchorStarfield(stars, camera.position);
     renderer.clear();
+    camera.near = STAR_SHELL_RADIUS * 0.5;
+    camera.far = STAR_SHELL_RADIUS * 1.5;
+    camera.updateProjectionMatrix();
     renderer.render(starScene, camera);
+    camera.near = clip.near;
+    camera.far = clip.far;
+    camera.updateProjectionMatrix();
     renderer.clearDepth();
     renderer.render(scene, camera);
   };
@@ -503,6 +638,10 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     clearDynamic();
     shipField.dispose();
     scene.remove(shipField.root);
+    for (const sprite of markers.values()) sprite.material.dispose();
+    dot.dispose();
+    ring.geometry.dispose();
+    (ring.material as THREE.Material).dispose();
     disposeBodies(nodes);
     disposeStarfield(stars);
     renderer.dispose();
