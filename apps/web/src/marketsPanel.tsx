@@ -11,8 +11,10 @@ import {
   buildMatrix,
   commodityChoices,
   commodityMids,
+  demandPhrase,
   formatFeePercent,
   formatPercent,
+  formatTaste,
   historyPoints,
   indexHistory,
   marketBodies,
@@ -26,6 +28,7 @@ import {
   tradeSeries,
   tradeTape,
   type ArbitrageView,
+  type DemandEventView,
   type HistoryPoint,
   type MarketsSnapshot,
   type MatrixCell,
@@ -390,6 +393,34 @@ function Comparison(props: {
   );
 }
 
+function Personality(props: {
+  bodyName: string | null;
+  event: DemandEventView | null;
+  tastes: Array<{ commodity: string; taste: number; event: "shortage" | "glut" | null }>;
+}) {
+  if (!props.event && props.tastes.length === 0) return null;
+  return (
+    <section className="markets-personality" data-personality>
+      <h3 className="kicker">{props.bodyName ? `${props.bodyName} tastes` : "Tastes"}</h3>
+      {props.event && (
+        <p className={props.event.kind === "shortage" ? "demand-banner shortage" : "demand-banner glut"} data-demand-event={props.event.kind} data-demand-commodity={props.event.commodity}>
+          {props.bodyName ?? "This body"} · {demandPhrase(props.event)}. Consumption {formatTaste(props.event.consumptionMultiplier)}, target stock {formatTaste(props.event.targetMultiplier)}.
+        </p>
+      )}
+      {props.tastes.length > 0 && (
+        <div className="taste-grid" data-tastes>
+          {props.tastes.map((row) => (
+            <span key={row.commodity} className={row.event ? `taste-chip on ${row.event}` : "taste-chip"} data-commodity={row.commodity} data-taste={row.taste}>
+              {commodityLabel(row.commodity)} {formatTaste(row.taste)}
+              {row.event ? ` · ${row.event}` : ""}
+            </span>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function Detail(props: {
   label: string;
   bodyId: string | null;
@@ -443,6 +474,9 @@ function Detail(props: {
           </span>
           <span>
             Stock <b>{formatCredits(props.cell.exchangeStock)} t</b>
+          </span>
+          <span>
+            Taste <b data-taste={props.cell.taste ?? ""}>{formatTaste(props.cell.taste)}</b>
           </span>
           <span>
             Purse <b>{formatCredits(props.cell.purse)}</b>
@@ -613,6 +647,20 @@ export function MarketsOverview(props: { esc: boolean; onClose: () => void; onFo
           </span>
         </div>
         {!markets.data && !markets.error && <p className="muted">Loading exchanges.</p>}
+        {markets.data && markets.data.markets.some((market) => market.demandEvent) && (
+          <ul className="demand-live" data-demand-live>
+            {markets.data.markets
+              .filter((market) => market.demandEvent)
+              .map((market) => (
+                <li key={market.bodyId}>
+                  <button type="button" className="textbtn" onClick={() => setSelectedBodyId(market.bodyId)}>
+                    {market.name}
+                  </button>{" "}
+                  {market.demandEvent ? demandPhrase(market.demandEvent) : ""}
+                </li>
+              ))}
+          </ul>
+        )}
         {markets.data && (
         <div className="markets-layout">
           <MatrixTable
@@ -628,6 +676,21 @@ export function MarketsOverview(props: { esc: boolean; onClose: () => void; onFo
             onFocus={props.onFocus}
           />
           <div className="markets-side">
+            <Personality
+              bodyName={selected?.name ?? (selectedBodyId ? names.get(selectedBodyId) ?? selectedBodyId : null)}
+              event={selected?.demandEvent ?? null}
+              tastes={
+                selected
+                  ? Object.entries(selected.tastes)
+                      .map(([commodity, taste]) => ({
+                        commodity,
+                        taste,
+                        event: selected.demandEvent?.commodity === commodity ? selected.demandEvent.kind : null,
+                      }))
+                      .sort((a, b) => a.commodity.localeCompare(b.commodity))
+                  : []
+              }
+            />
             <Comparison
               view={view}
               fee={markets.data.fee}

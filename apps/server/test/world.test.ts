@@ -12,7 +12,24 @@ import {
   BUILD,
   CITY_RESIDENT_CAPACITY,
   ELECTRONICS_PER_RESIDENT_DAY,
+  EXCHANGE_CLAMP_MAX,
+  EXCHANGE_CONSUME_FLOOR,
+  EXCHANGE_CONSUME_FRACTION,
+  EXCHANGE_DAILY_NOISE,
+  EXCHANGE_EVENT_DAILY_CHANCE,
+  EXCHANGE_EVENT_MAX_DAYS,
+  EXCHANGE_EVENT_MIN_DAYS,
+  EXCHANGE_GLUT_CONSUMPTION,
+  EXCHANGE_GLUT_TARGET,
   EXCHANGE_MINT_PER_RESIDENT_DAY,
+  EXCHANGE_SHORTAGE_CONSUMPTION,
+  EXCHANGE_SHORTAGE_TARGET,
+  EXCHANGE_TASTE_MAX,
+  EXCHANGE_TASTE_MIN,
+  clampExchangeMid,
+  demandEventMultipliers,
+  exchangeDailyConsumption,
+  exchangeNoiseFactor,
   LABOR_POOL_PAYROLL_RELIEF,
   COMMODITIES,
   CONDITION_DROP_PER_DAY,
@@ -80,9 +97,9 @@ import { createApp, type AppContext } from "../src/http.js";
 
 const open: AppContext[] = [];
 
-async function boot(now?: () => number): Promise<AppContext> {
+async function boot(now?: () => number, worldSeed?: number): Promise<AppContext> {
   const dir = mkdtempSync(path.join(tmpdir(), "acs-"));
-  const ctx = await createApp({ dbPath: path.join(dir, "acs.db"), tick: false, now });
+  const ctx = await createApp({ dbPath: path.join(dir, "acs.db"), tick: false, now, worldSeed });
   open.push(ctx);
   return ctx;
 }
@@ -4060,8 +4077,12 @@ describe("local exchange", () => {
     const moonWater = exchangeTons(ctx, "moon", "water_ice");
     const earthWater = exchangeTons(ctx, "earth", "water_ice");
     ctx.sim.advance(86400);
-    expect(exchangeTons(ctx, "earth", "water_ice")).toBeCloseTo(earthWater, 4);
-    expect(exchangeTons(ctx, "moon", "water_ice")).toBeCloseTo(moonWater, 4);
+    const earthDrop = earthWater - exchangeTons(ctx, "earth", "water_ice");
+    const moonDrop = moonWater - exchangeTons(ctx, "moon", "water_ice");
+    expect(earthDrop).toBeGreaterThanOrEqual(exchangeDailyConsumption(earthWater, EXCHANGE_TASTE_MIN, EXCHANGE_GLUT_CONSUMPTION) - 1e-4);
+    expect(earthDrop).toBeLessThanOrEqual(exchangeDailyConsumption(earthWater, EXCHANGE_TASTE_MAX, EXCHANGE_SHORTAGE_CONSUMPTION) + 1e-4);
+    expect(moonDrop).toBeGreaterThanOrEqual(exchangeDailyConsumption(moonWater, EXCHANGE_TASTE_MIN, EXCHANGE_GLUT_CONSUMPTION) - 1e-4);
+    expect(moonDrop).toBeLessThanOrEqual(exchangeDailyConsumption(moonWater, EXCHANGE_TASTE_MAX, EXCHANGE_SHORTAGE_CONSUMPTION) + 1e-4);
     const moon = await ctx.app.inject({ method: "GET", url: "/api/markets/moon" });
     const moonCommodity = COMMODITIES.find((commodity) =>
       moon.json().commodities[commodity].bids.some((level: { marketMaker: boolean }) => level.marketMaker),
@@ -4107,8 +4128,12 @@ describe("local exchange", () => {
     const market = await ctx.app.inject({ method: "GET", url: "/api/markets/ceres" });
     const water = market.json().commodities.water_ice;
     const metal = market.json().commodities.metal_ore;
-    expect(water.midPrice).toBeCloseTo(driftExchangeMid(REFERENCE_PRICES.water_ice, waterTarget), 4);
-    expect(metal.midPrice).toBeCloseTo(driftExchangeMid(REFERENCE_PRICES.metal_ore, metalTarget), 4);
+    const driftedWater = driftExchangeMid(REFERENCE_PRICES.water_ice, waterTarget);
+    const driftedMetal = driftExchangeMid(REFERENCE_PRICES.metal_ore, metalTarget);
+    expect(water.midPrice).toBeGreaterThanOrEqual(clampExchangeMid(REFERENCE_PRICES.water_ice, driftedWater * (1 - EXCHANGE_DAILY_NOISE)) - 1e-4);
+    expect(water.midPrice).toBeLessThanOrEqual(clampExchangeMid(REFERENCE_PRICES.water_ice, driftedWater * (1 + EXCHANGE_DAILY_NOISE)) + 1e-4);
+    expect(metal.midPrice).toBeGreaterThanOrEqual(clampExchangeMid(REFERENCE_PRICES.metal_ore, driftedMetal * (1 - EXCHANGE_DAILY_NOISE)) - 1e-4);
+    expect(metal.midPrice).toBeLessThanOrEqual(clampExchangeMid(REFERENCE_PRICES.metal_ore, driftedMetal * (1 + EXCHANGE_DAILY_NOISE)) + 1e-4);
     expect(water.midPrice).toBeLessThan(waterTarget);
     expect(metal.midPrice).toBeGreaterThan(metalTarget);
     ctx.sim.advance(20 * 86400);
@@ -6993,5 +7018,266 @@ describe("luxury goods", () => {
     expect(heldTons(ctx, "Atelier", "eros", "organics")).toBeCloseTo(10 - 1.5 * 0.4, 4);
     const workers = WORKERS.factory_luxury ?? 0;
     expect(heldTons(ctx, "Atelier", "eros", "electronics")).toBeCloseTo(10 - 1.5 * 0.1 - workers * ELEC_PER_PERSON_DAY, 4);
+  });
+});
+
+describe("exchange consumption, tastes, noise, and demand events", () => {
+  const SEED = 85_042;
+
+  function tastes(ctx: AppContext, bodyId: string): Record<string, number> {
+    return ctx.sim.db.prepare("SELECT commodity, taste FROM body_tastes WHERE body_id = ?").all(bodyId) as Array<{
+      commodity: string;
+      taste: number;
+    }>;
+  }
+
+  function tasteMap(ctx: AppContext, bodyId: string): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const row of tastes(ctx, bodyId)) out[row.commodity] = row.taste;
+    return out;
+  }
+
+  function demandFeed(ctx: AppContext): Array<{ sim_time: number; message: string; payload: { bodyId?: string; commodity?: string; kind?: string; days?: number; phase?: string } }> {
+    const rows = ctx.sim.db.prepare("SELECT sim_time, message, payload_json FROM events WHERE type = 'demand' AND public = 1 ORDER BY id").all() as Array<{
+      sim_time: number;
+      message: string;
+      payload_json: string;
+    }>;
+    return rows.map((row) => ({ sim_time: row.sim_time, message: row.message, payload: JSON.parse(row.payload_json) as { bodyId?: string; commodity?: string; kind?: string; days?: number; phase?: string } }));
+  }
+
+  it("rolls the same tastes from a seed, and different bodies differ", async () => {
+    const left = await boot(undefined, SEED);
+    const right = await boot(undefined, SEED);
+    const other = await boot(undefined, SEED + 1);
+    expect(tasteMap(left, "earth")).toEqual(tasteMap(right, "earth"));
+    expect(tasteMap(left, "titan")).toEqual(tasteMap(right, "titan"));
+    expect(tasteMap(left, "earth")).not.toEqual(tasteMap(other, "earth"));
+    expect(left.sim.db.prepare("SELECT value FROM meta WHERE key = 'world_seed'").get()).toEqual({ value: String(SEED) });
+    for (const bodyId of exchangeBodyIds()) {
+      const map = tasteMap(left, bodyId);
+      expect(Object.keys(map).sort()).toEqual([...COMMODITIES].sort());
+      for (const commodity of COMMODITIES) {
+        expect(map[commodity]).toBeGreaterThanOrEqual(EXCHANGE_TASTE_MIN);
+        expect(map[commodity]).toBeLessThan(EXCHANGE_TASTE_MAX);
+      }
+    }
+    expect(tasteMap(left, "earth")).not.toEqual(tasteMap(left, "titan"));
+    expect(tasteMap(left, "moon")).not.toEqual(tasteMap(left, "mars"));
+    const market = await left.app.inject({ method: "GET", url: "/api/markets/earth" });
+    expect(market.json().localExchange.tastes).toEqual(tasteMap(left, "earth"));
+    expect(market.json().localExchange.tastes.luxury_goods).toBeGreaterThan(0);
+    expect(market.json().localExchange.demandEvent).toBeNull();
+    expect(market.json().localExchange.worldSeed).toBe(SEED);
+    const overview = await left.app.inject({ method: "GET", url: "/api/markets" });
+    expect(overview.json().worldSeed).toBe(SEED);
+    const earth = overview.json().markets.find((row: { bodyId: string }) => row.bodyId === "earth");
+    const titan = overview.json().markets.find((row: { bodyId: string }) => row.bodyId === "titan");
+    expect(earth.commodities.find((row: { commodity: string }) => row.commodity === "water_ice").targetStock).not.toBe(
+      titan.commodities.find((row: { commodity: string }) => row.commodity === "water_ice").targetStock,
+    );
+    const rules = await left.app.inject({ method: "GET", url: "/api/world/recipes" });
+    expect(rules.json().localExchange).toMatchObject({
+      consumeFraction: EXCHANGE_CONSUME_FRACTION,
+      consumeFloorTons: EXCHANGE_CONSUME_FLOOR,
+      dailyNoise: EXCHANGE_DAILY_NOISE,
+      tasteMin: EXCHANGE_TASTE_MIN,
+      tasteMax: EXCHANGE_TASTE_MAX,
+      demandEventDailyChance: EXCHANGE_EVENT_DAILY_CHANCE,
+      demandEventMinDays: EXCHANGE_EVENT_MIN_DAYS,
+      demandEventMaxDays: EXCHANGE_EVENT_MAX_DAYS,
+      shortageConsumption: EXCHANGE_SHORTAGE_CONSUMPTION,
+      shortageTarget: EXCHANGE_SHORTAGE_TARGET,
+      glutConsumption: EXCHANGE_GLUT_CONSUMPTION,
+      glutTarget: EXCHANGE_GLUT_TARGET,
+    });
+    const schema = await left.app.inject({ method: "GET", url: "/api/schema" });
+    const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
+    expect(recipes.exampleResponse.localExchange.consumeFraction).toBe(EXCHANGE_CONSUME_FRACTION);
+    expect(recipes.exampleResponse.localExchange.dailyNoise).toBe(EXCHANGE_DAILY_NOISE);
+    const book = schema.json().routes.find((route: { method: string; path: string }) => route.method === "GET" && route.path === "/api/markets/:bodyId");
+    expect(book.exampleResponse.localExchange.tastes.luxury_goods).toBe(0.8);
+    expect(book.exampleResponse.commodities.water_ice.taste).toBe(1.1);
+    const jupiter = await left.app.inject({ method: "GET", url: "/api/markets/jupiter" });
+    expect(jupiter.json().localExchange.tastes).toEqual({});
+    expect(jupiter.json().localExchange.demandEvent).toBeNull();
+    expect(jupiter.json().commodities.luxury_goods.taste).toBeNull();
+  });
+
+  it("gives an existing world a seed and tastes on the next open", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acs-taste-"));
+    const dbPath = path.join(dir, "acs.db");
+    const first = await createApp({ dbPath, tick: false, worldSeed: SEED });
+    const original = (await first.app.inject({ method: "GET", url: "/api/markets/enceladus" })).json().localExchange.tastes;
+    first.sim.db.prepare("DELETE FROM body_tastes").run();
+    first.sim.db.prepare("DELETE FROM meta WHERE key IN ('world_seed', 'rng_state')").run();
+    await first.close();
+    const second = await createApp({ dbPath, tick: false, worldSeed: SEED });
+    open.push(second);
+    const restored = (await second.app.inject({ method: "GET", url: "/api/markets/enceladus" })).json().localExchange.tastes;
+    expect(restored).toEqual(original);
+    expect(restored.luxury_goods).toBeGreaterThanOrEqual(EXCHANGE_TASTE_MIN);
+    expect(second.sim.db.prepare("SELECT value FROM meta WHERE key = 'world_seed'").get()).toEqual({ value: String(SEED) });
+  });
+
+  it("destroys a daily fraction of exchange stock and leaves credits untouched", async () => {
+    const ctx = await boot(undefined, SEED);
+    const before = await ctx.app.inject({ method: "GET", url: "/api/markets/ceres" });
+    const map = before.json().localExchange.tastes as Record<string, number>;
+    for (const commodity of COMMODITIES) {
+      ctx.sim.db.prepare("INSERT INTO body_stock (body_id, commodity, tons, reserved_tons) VALUES ('ceres', ?, 80, 0)").run(commodity);
+    }
+    const purseBefore = purseOf(ctx, "ceres").credits;
+    ctx.sim.advance(86400);
+    const after = await ctx.app.inject({ method: "GET", url: "/api/markets/ceres" });
+    const event = after.json().localExchange.demandEvent as { commodity: string; consumptionMultiplier: number } | null;
+    expect(purseOf(ctx, "ceres").credits).toBeCloseTo(purseBefore, 6);
+    for (const commodity of COMMODITIES) {
+      const multiplier = event?.commodity === commodity ? event.consumptionMultiplier : 1;
+      const take = exchangeDailyConsumption(80, map[commodity] ?? 1, multiplier);
+      expect(exchangeTons(ctx, "ceres", commodity)).toBeCloseTo(80 - take, 4);
+      expect(take).toBeGreaterThanOrEqual(EXCHANGE_CONSUME_FLOOR);
+      expect(take).toBeLessThan(80);
+    }
+  });
+
+  it("keeps one day of noise inside the band and the reference clamp", async () => {
+    const ctx = await boot(undefined, SEED);
+    const cap = siteCapsFor("ceres").sites;
+    const before = await ctx.app.inject({ method: "GET", url: "/api/markets/ceres" });
+    const map = before.json().localExchange.tastes as Record<string, number>;
+    ctx.sim.db.prepare("INSERT INTO body_stock (body_id, commodity, tons, reserved_tons) VALUES ('ceres', 'water_ice', 40, 0)").run();
+    ctx.sim.db.prepare("UPDATE body_mids SET mid_price = ? WHERE body_id = 'ceres' AND commodity = 'water_ice'").run(REFERENCE_PRICES.water_ice * EXCHANGE_CLAMP_MAX);
+    ctx.sim.db.prepare("UPDATE body_mids SET mid_price = ? WHERE body_id = 'ceres' AND commodity = 'metal_ore'").run(REFERENCE_PRICES.metal_ore * 0.25);
+    ctx.sim.db.prepare("INSERT INTO body_stock (body_id, commodity, tons, reserved_tons) VALUES ('ceres', 'metal_ore', 100000, 0)").run();
+    ctx.sim.advance(86400);
+    const after = await ctx.app.inject({ method: "GET", url: "/api/markets/ceres" });
+    const event = after.json().localExchange.demandEvent as { commodity: string; consumptionMultiplier: number; targetMultiplier: number } | null;
+    for (const commodity of ["water_ice", "metal_ore"] as const) {
+      const reference = REFERENCE_PRICES[commodity];
+      const stock = exchangeTons(ctx, "ceres", commodity);
+      const consumption = event?.commodity === commodity ? event.consumptionMultiplier : 1;
+      const targetScale = event?.commodity === commodity ? event.targetMultiplier : 1;
+      const prior = commodity === "water_ice" ? 40 : 100_000;
+      expect(stock).toBeCloseTo(prior - exchangeDailyConsumption(prior, map[commodity] ?? 1, consumption), 4);
+      const drifted = driftExchangeMid(
+        commodity === "water_ice" ? reference * 4 : reference * 0.25,
+        exchangeTargetMid(reference, exchangeTargetStock(cap, commodity, map[commodity] ?? 1, targetScale), stock),
+      );
+      const mid = after.json().commodities[commodity].midPrice as number;
+      expect(mid).toBeGreaterThanOrEqual(clampExchangeMid(reference, drifted * (1 - EXCHANGE_DAILY_NOISE)) - 1e-4);
+      expect(mid).toBeLessThanOrEqual(clampExchangeMid(reference, drifted * (1 + EXCHANGE_DAILY_NOISE)) + 1e-4);
+      expect(mid).toBeGreaterThanOrEqual(reference * 0.25 - 1e-6);
+      expect(mid).toBeLessThanOrEqual(reference * 4 + 1e-6);
+    }
+    expect(after.json().commodities.water_ice.midPrice).toBeLessThanOrEqual(REFERENCE_PRICES.water_ice * 4 + 1e-6);
+    expect(after.json().commodities.metal_ore.midPrice).toBeGreaterThanOrEqual(REFERENCE_PRICES.metal_ore * 0.25 - 1e-6);
+    expect(exchangeNoiseFactor(0)).toBeCloseTo(1 - EXCHANGE_DAILY_NOISE, 6);
+    expect(exchangeNoiseFactor(0.999999)).toBeLessThan(1 + EXCHANGE_DAILY_NOISE);
+    expect(demandEventMultipliers("shortage")).toEqual({ consumption: EXCHANGE_SHORTAGE_CONSUMPTION, target: EXCHANGE_SHORTAGE_TARGET });
+    expect(demandEventMultipliers("glut")).toEqual({ consumption: EXCHANGE_GLUT_CONSUMPTION, target: EXCHANGE_GLUT_TARGET });
+  });
+
+  it("lifts the price after a dump as the exchange consumes the surplus", async () => {
+    const ctx = await boot(undefined, SEED);
+    const cap = siteCapsFor("ceres").sites;
+    const before = await ctx.app.inject({ method: "GET", url: "/api/markets/ceres" });
+    const map = before.json().localExchange.tastes as Record<string, number>;
+    const starts: Record<string, number> = {};
+    for (const commodity of COMMODITIES) {
+      const start = exchangeTargetStock(cap, commodity, map[commodity] ?? 1, 1) * 3;
+      starts[commodity] = start;
+      ctx.sim.db.prepare("INSERT INTO body_stock (body_id, commodity, tons, reserved_tons) VALUES ('ceres', ?, ?, 0)").run(commodity, start);
+    }
+    const purseBefore = purseOf(ctx, "ceres").credits;
+    ctx.sim.advance(8 * 86400);
+    const early = await ctx.app.inject({ method: "GET", url: "/api/markets/ceres" });
+    ctx.sim.advance(52 * 86400);
+    const later = await ctx.app.inject({ method: "GET", url: "/api/markets/ceres" });
+    expect(purseOf(ctx, "ceres").credits).toBeCloseTo(purseBefore, 4);
+    const glut = new Set(
+      demandFeed(ctx)
+        .filter((row) => row.payload.phase === "start" && row.payload.kind === "glut" && row.payload.bodyId === "ceres")
+        .map((row) => row.payload.commodity),
+    );
+    const subject = [...COMMODITIES].filter((commodity) => !glut.has(commodity)).sort((a, b) => (map[b] ?? 0) - (map[a] ?? 0))[0];
+    expect(subject).toBeTruthy();
+    const earlyMid = early.json().commodities[subject!].midPrice as number;
+    const laterMid = later.json().commodities[subject!].midPrice as number;
+    const left = exchangeTons(ctx, "ceres", subject!);
+    expect(left).toBeLessThan(starts[subject!] * 0.6);
+    expect(laterMid).toBeGreaterThan(earlyMid);
+    expect(laterMid).toBeLessThanOrEqual(REFERENCE_PRICES[subject!] * 4 + 1e-4);
+    expect(laterMid).toBeGreaterThanOrEqual(REFERENCE_PRICES[subject!] * 0.25 - 1e-4);
+  });
+
+  it("fires month-long demand events, changes consumption, and posts the feed", async () => {
+    const ctx = await boot(undefined, SEED);
+    const days = 100;
+    ctx.sim.advance(days * 86400);
+    const feed = demandFeed(ctx);
+    const starts = feed.filter((row) => row.payload.phase === "start");
+    const ends = feed.filter((row) => row.payload.phase === "end");
+    expect(starts.length).toBeGreaterThan(8);
+    expect(starts.length).toBeLessThan(90);
+    expect(ends.length).toBeGreaterThan(0);
+    expect(ends.length).toBeLessThanOrEqual(starts.length);
+    for (const row of starts) {
+      expect(row.payload.days).toBeGreaterThanOrEqual(EXCHANGE_EVENT_MIN_DAYS);
+      expect(row.payload.days).toBeLessThanOrEqual(EXCHANGE_EVENT_MAX_DAYS);
+      expect(row.message).toMatch(/shortage|glut/);
+      expect(row.message).not.toMatch(/ended/);
+      const name = row.payload.bodyId === "earth" ? "Earth" : row.payload.bodyId === "titan" ? "Titan" : null;
+      if (name && row.payload.commodity) expect(row.message.startsWith(`${name} ${row.payload.commodity.replaceAll("_", " ")}`)).toBe(true);
+    }
+    for (const row of ends) expect(row.message).toMatch(/ended/);
+    const openByBody = new Map<string, number>();
+    for (const row of feed) {
+      const bodyId = row.payload.bodyId ?? "";
+      const until = openByBody.get(bodyId) ?? 0;
+      if (row.payload.phase === "start") {
+        expect(row.sim_time).toBeGreaterThanOrEqual(until - 1);
+        openByBody.set(bodyId, row.sim_time + (row.payload.days ?? 0) * 86400);
+      }
+    }
+    const active = ctx.sim.db.prepare("SELECT body_id, commodity, kind, days, ends_at FROM demand_events").all() as Array<{
+      body_id: string;
+      commodity: string;
+      kind: string;
+      days: number;
+      ends_at: number;
+    }>;
+    expect(new Set(active.map((row) => row.body_id)).size).toBe(active.length);
+    const sample = active.find((row) => row.ends_at >= ctx.sim.simTime + 2 * 86400);
+    expect(sample).toBeTruthy();
+    const bodyId = sample!.body_id;
+    const commodity = sample!.commodity as (typeof COMMODITIES)[number];
+    const kind = sample!.kind === "glut" ? "glut" : "shortage";
+    const taste = tasteMap(ctx, bodyId)[commodity] ?? 1;
+    quietBooks(ctx);
+    ctx.sim.db.prepare("DELETE FROM body_stock WHERE body_id = ? AND commodity = ?").run(bodyId, commodity);
+    ctx.sim.db.prepare("INSERT INTO body_stock (body_id, commodity, tons, reserved_tons) VALUES (?, ?, 100, 0)").run(bodyId, commodity);
+    const purseBefore = purseOf(ctx, bodyId).credits;
+    const plants = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = ?").get(bodyId) as { n: number };
+    const sites = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM sites WHERE body_id = ?").get(bodyId) as { n: number };
+    ctx.sim.advance(86400);
+    const factors = demandEventMultipliers(kind);
+    const still = ctx.sim.db.prepare("SELECT kind FROM demand_events WHERE body_id = ? AND commodity = ?").get(bodyId, commodity) as { kind: string } | undefined;
+    expect(still?.kind).toBe(kind);
+    expect(exchangeTons(ctx, bodyId, commodity)).toBeCloseTo(100 - exchangeDailyConsumption(100, taste, factors.consumption), 4);
+    if (plants.n === 0 && sites.n === 0) expect(purseOf(ctx, bodyId).credits).toBeCloseTo(purseBefore, 4);
+    const shown = await ctx.app.inject({ method: "GET", url: `/api/markets/${bodyId}` });
+    expect(shown.json().localExchange.demandEvent).toMatchObject({
+      commodity,
+      kind,
+      consumptionMultiplier: factors.consumption,
+      targetMultiplier: factors.target,
+    });
+    expect(shown.json().commodities[commodity].targetStock).toBeCloseTo(exchangeTargetStock(siteCapsFor(bodyId).sites, commodity, taste, factors.target), 4);
+    const replay = await boot(undefined, SEED);
+    replay.sim.advance(20 * 86400);
+    const again = await boot(undefined, SEED);
+    again.sim.advance(20 * 86400);
+    expect(demandFeed(replay).slice(0, 12)).toEqual(demandFeed(again).slice(0, 12));
   });
 });

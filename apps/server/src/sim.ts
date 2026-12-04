@@ -14,6 +14,7 @@ import {
   tryBody,
   type RouteOption,
 } from "@acs/astro";
+import { randomInt } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   BUILD,
@@ -35,9 +36,17 @@ import {
   ELEC_PER_PERSON_DAY,
   ELECTRONICS_PER_RESIDENT_DAY,
   LUXURY_PER_RESIDENT_DAY,
-  EXCHANGE_CLAMP_MAX,
-  EXCHANGE_CLAMP_MIN,
+  EXCHANGE_EVENT_DAILY_CHANCE,
+  EXCHANGE_EVENT_MAX_DAYS,
+  EXCHANGE_EVENT_MIN_DAYS,
+  SeededRng,
+  clampExchangeMid,
+  demandEventMultipliers,
+  exchangeDailyConsumption,
   exchangeMintCredits,
+  exchangeNoiseFactor,
+  rollCommodityTaste,
+  type DemandKind,
   FEE,
   GRACE_S,
   LIFE_PER_PERSON_DAY,
@@ -347,8 +356,10 @@ export class Simulation {
   private pendingFills: TradeFill[] = [];
   /** First history check of this process. Later ticks only compare the sim day. */
   private historySeen = false;
+  /** Used only when a world has no stored seed yet. A stored seed is never replaced. */
+  private readonly worldSeedHint: number | undefined;
 
-  constructor(dbPath: string, nowMs: () => number = Date.now) {
+  constructor(dbPath: string, nowMs: () => number = Date.now, worldSeed?: number) {
     this.db = openDatabase(dbPath);
     this.nowMs = nowMs;
     const clock = get<{ sim_time: number; speed: number; paused: number }>(this.db, "SELECT * FROM clock WHERE id = 1");
@@ -363,9 +374,17 @@ export class Simulation {
       this.paused = clock.paused === 1;
     }
     this.lastWall = this.nowMs();
+    this.worldSeedHint = worldSeed != null && Number.isInteger(worldSeed) && worldSeed > 0 ? worldSeed : undefined;
     const seeded = get<{ value: string }>(this.db, "SELECT value FROM meta WHERE key = 'seeded'");
     if (!seeded) this.tx(() => this.seed());
-    this.tx(() => this.retireCityDemandOrders());
+    this.tx(() => {
+      this.retireCityDemandOrders();
+      const rolled = this.ensureExchangePersonality();
+      if (rolled && this.metaValue("exchange_quoted_at")) {
+        this.retireExchangeQuotes();
+        this.postExchangeQuotes();
+      }
+    });
     this.backfillTokens();
     this.backfillColors();
     this.backfillLegacyBackstories();
@@ -3381,16 +3400,189 @@ export class Simulation {
     return tons(Math.max(0, corp?.n ?? 0) + this.readStock(bodyId, commodity).tons);
   }
 
-  private driftMids(): void {
+  private metaValue(key: string): string | null {
+    const row = get<{ value: string }>(this.db, "SELECT value FROM meta WHERE key = ?", key);
+    return row ? row.value : null;
+  }
+
+  private setMeta(key: string, value: string): void {
+    const existing = get<{ key: string }>(this.db, "SELECT key FROM meta WHERE key = ?", key);
+    if (existing) run(this.db, "UPDATE meta SET value = ? WHERE key = ?", value, key);
+    else run(this.db, "INSERT INTO meta (key, value) VALUES (?, ?)", key, value);
+  }
+
+  private worldSeed(): number {
+    const raw = this.metaValue("world_seed");
+    const n = raw == null ? Number.NaN : Number(raw);
+    return Number.isInteger(n) && n > 0 ? n : 0;
+  }
+
+  /**
+   * A world stores one seed and one taste per exchange commodity.
+   * A database from before tastes existed rolls them on first open and keeps that seed.
+   * The RNG state is saved after the rolls, so later noise and events continue the same stream.
+   */
+  /** Returns true when tastes were rolled or the RNG state was created, so a book quoted before tastes existed can be rebuilt. */
+  private ensureExchangePersonality(): boolean {
+    let seed = this.worldSeed();
+    if (!(seed > 0)) {
+      seed = this.worldSeedHint ?? randomInt(1, 0x1_0000_0000);
+      this.setMeta("world_seed", String(seed));
+    }
+    const stored = this.metaValue("rng_state");
+    const replaying = stored == null || !Number.isFinite(Number(stored));
+    const rng = replaying ? new SeededRng(seed) : SeededRng.fromState(Number(stored));
+    let changed = replaying;
     for (const bodyId of exchangeBodyIds()) {
-      const cap = siteCapsFor(bodyId).sites;
+      for (const commodity of COMMODITIES) {
+        const row = get<{ taste: number }>(this.db, "SELECT taste FROM body_tastes WHERE body_id = ? AND commodity = ?", bodyId, commodity);
+        if (row && row.taste > 0) {
+          // A missing RNG state is rebuilt by walking the same taste draws, without replacing stored tastes.
+          if (replaying) rng.next();
+          continue;
+        }
+        run(this.db, "INSERT INTO body_tastes (body_id, commodity, taste) VALUES (?, ?, ?)", bodyId, commodity, rollCommodityTaste(rng.next()));
+        changed = true;
+      }
+    }
+    if (changed) this.setMeta("rng_state", String(rng.state >>> 0));
+    return changed;
+  }
+
+  private tasteOf(bodyId: string, commodity: string): number {
+    const row = get<{ taste: number }>(this.db, "SELECT taste FROM body_tastes WHERE body_id = ? AND commodity = ?", bodyId, commodity);
+    return row && row.taste > 0 ? row.taste : 1;
+  }
+
+  private tasteMap(bodyId: string): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const row of all<{ commodity: string; taste: number }>(this.db, "SELECT commodity, taste FROM body_tastes WHERE body_id = ?", bodyId)) {
+      if (row.taste > 0) out[row.commodity] = row.taste;
+    }
+    return out;
+  }
+
+  private demandRow(bodyId: string): { commodity: string; kind: string; started_at: number; ends_at: number; days: number } | undefined {
+    return get<{ commodity: string; kind: string; started_at: number; ends_at: number; days: number }>(
+      this.db,
+      "SELECT commodity, kind, started_at, ends_at, days FROM demand_events WHERE body_id = ?",
+      bodyId,
+    );
+  }
+
+  private eventFactors(bodyId: string, commodity: string): { consumption: number; target: number } {
+    const row = this.demandRow(bodyId);
+    if (!row || row.commodity !== commodity) return demandEventMultipliers(null);
+    if (row.kind !== "shortage" && row.kind !== "glut") return demandEventMultipliers(null);
+    return demandEventMultipliers(row.kind);
+  }
+
+  private demandEventView(bodyId: string): {
+    commodity: string;
+    kind: string;
+    days: number;
+    daysRemaining: number;
+    consumptionMultiplier: number;
+    targetMultiplier: number;
+    startedAt: number;
+    endsAt: number;
+  } | null {
+    const row = this.demandRow(bodyId);
+    if (!row) return null;
+    const kind = row.kind === "glut" ? "glut" : "shortage";
+    const factors = demandEventMultipliers(kind);
+    return {
+      commodity: row.commodity,
+      kind,
+      days: row.days,
+      daysRemaining: Math.max(0, Math.round((row.ends_at - this.simTime) / 86400)),
+      consumptionMultiplier: factors.consumption,
+      targetMultiplier: factors.target,
+      startedAt: row.started_at,
+      endsAt: row.ends_at,
+    };
+  }
+
+  private stockTarget(bodyId: string, commodity: Commodity): number {
+    const factors = this.eventFactors(bodyId, commodity);
+    return exchangeTargetStock(siteCapsFor(bodyId).sites, commodity, this.tasteOf(bodyId, commodity), factors.target);
+  }
+
+  private consumeBodyStock(bodyId: string, commodity: string, amount: number): void {
+    const row = this.readStock(bodyId, commodity);
+    const take = Math.min(row.tons, tons(amount));
+    if (take <= 1e-12) return;
+    const nextTons = Math.max(0, tons(row.tons - take));
+    const nextReserved = Math.min(row.reserved_tons, nextTons);
+    if (nextTons <= 1e-9) {
+      run(this.db, "DELETE FROM body_stock WHERE body_id = ? AND commodity = ?", bodyId, commodity);
+      return;
+    }
+    run(this.db, "UPDATE body_stock SET tons = ?, reserved_tons = ? WHERE body_id = ? AND commodity = ?", nextTons, tons(nextReserved), bodyId, commodity);
+  }
+
+  /** Destroy a fraction of each commodity the exchange holds. The purse is not touched. */
+  private consumeExchange(bodyId: string): void {
+    for (const commodity of COMMODITIES) {
+      const stock = this.readStock(bodyId, commodity).tons;
+      if (stock <= 1e-12) continue;
+      const factors = this.eventFactors(bodyId, commodity);
+      const take = exchangeDailyConsumption(stock, this.tasteOf(bodyId, commodity), factors.consumption);
+      this.consumeBodyStock(bodyId, commodity, take);
+    }
+  }
+
+  private postDemand(bodyId: string, commodity: string, kind: DemandKind, days: number, phase: "start" | "end"): void {
+    const name = tryBody(bodyId)?.name ?? bodyId;
+    const goods = commodity.replaceAll("_", " ");
+    const message =
+      phase === "end"
+        ? `${name} ${goods} ${kind} ended.`
+        : kind === "shortage"
+          ? `${name} ${goods} shortage. Local consumption doubles for ${days} days.`
+          : `${name} ${goods} glut. Local consumption falls for ${days} days.`;
+    this.log("demand", message, { public: true, payload: { bodyId, commodity, kind, days, phase } });
+  }
+
+  /**
+   * One sim day for every exchange.
+   * RNG order, per body: end check (no draw), then a start draw if idle, then one noise draw per commodity.
+   * Consumption uses the event that is active after that check, and the drift sees the stock that remains.
+   */
+  private runExchangeDay(dayTime: number, rng: SeededRng): void {
+    for (const bodyId of exchangeBodyIds()) {
+      const current = this.demandRow(bodyId);
+      if (current && current.ends_at <= dayTime + 1e-6) {
+        const kind: DemandKind = current.kind === "glut" ? "glut" : "shortage";
+        run(this.db, "DELETE FROM demand_events WHERE body_id = ?", bodyId);
+        this.postDemand(bodyId, current.commodity, kind, current.days, "end");
+      }
+      if (!this.demandRow(bodyId) && rng.next() < EXCHANGE_EVENT_DAILY_CHANCE) {
+        const commodity = COMMODITIES[Math.floor(rng.next() * COMMODITIES.length)] ?? COMMODITIES[0];
+        const kind: DemandKind = rng.next() < 0.5 ? "shortage" : "glut";
+        const span = EXCHANGE_EVENT_MAX_DAYS - EXCHANGE_EVENT_MIN_DAYS + 1;
+        const days = EXCHANGE_EVENT_MIN_DAYS + Math.floor(rng.next() * span);
+        const endsAt = dayTime + days * 86400;
+        run(
+          this.db,
+          "INSERT INTO demand_events (body_id, commodity, kind, started_at, ends_at, days) VALUES (?, ?, ?, ?, ?, ?)",
+          bodyId,
+          commodity,
+          kind,
+          dayTime,
+          endsAt,
+          days,
+        );
+        this.postDemand(bodyId, commodity, kind, days, "start");
+      }
+      this.consumeExchange(bodyId);
       for (const commodity of COMMODITIES) {
         const reference = REFERENCE_PRICES[commodity];
         const mid = this.midPrice(bodyId, commodity);
-        const target = exchangeTargetMid(reference, exchangeTargetStock(cap, commodity), this.localUnreserved(bodyId, commodity));
-        const next = driftExchangeMid(mid, target);
-        const clamped = Math.min(reference * EXCHANGE_CLAMP_MAX, Math.max(reference * EXCHANGE_CLAMP_MIN, next));
-        this.setMid(bodyId, commodity, tons(clamped));
+        const target = exchangeTargetMid(reference, this.stockTarget(bodyId, commodity), this.localUnreserved(bodyId, commodity));
+        const drifted = driftExchangeMid(mid, target);
+        const noisy = drifted * exchangeNoiseFactor(rng.next());
+        this.setMid(bodyId, commodity, tons(clampExchangeMid(reference, noisy)));
       }
     }
   }
@@ -3423,11 +3615,10 @@ export class Simulation {
 
   private postExchangeQuotes(): void {
     for (const bodyId of exchangeBodyIds()) {
-      const cap = siteCapsFor(bodyId).sites;
       const purse = this.readPurse(bodyId);
       const available = Math.max(0, tons(purse.credits - purse.reserved_credits));
       const weights = COMMODITIES.map((commodity) => {
-        const scarcity = Math.max(0, exchangeTargetStock(cap, commodity) - this.localUnreserved(bodyId, commodity));
+        const scarcity = Math.max(0, this.stockTarget(bodyId, commodity) - this.localUnreserved(bodyId, commodity));
         return { commodity, weight: scarcity };
       });
       let weightSum = weights.reduce((sum, row) => sum + row.weight, 0);
@@ -3471,10 +3662,18 @@ export class Simulation {
     const elapsed = this.simTime - last;
     if (elapsed + 1e-6 < 86400) return;
     const days = Math.max(1, Math.floor((elapsed + 1e-6) / 86400));
-    for (let i = 0; i < days; i++) this.driftMids();
+    const rng = this.exchangeRng();
+    for (let i = 0; i < days; i++) this.runExchangeDay(last + (i + 1) * 86400, rng);
     this.retireExchangeQuotes();
     this.postExchangeQuotes();
     this.setExchangeQuotedAt(last + days * 86400);
+    this.setMeta("rng_state", String(rng.state >>> 0));
+  }
+
+  private exchangeRng(): SeededRng {
+    const stored = this.metaValue("rng_state");
+    if (stored != null && Number.isFinite(Number(stored))) return SeededRng.fromState(Number(stored));
+    return new SeededRng(this.worldSeed() || 1);
   }
 
   private seedExchange(): void {
@@ -4278,14 +4477,23 @@ export class Simulation {
   marketsOverview(): {
     simTime: number;
     fee: number;
+    worldSeed: number;
     markets: Array<{
       bodyId: string;
       name: string;
-      localExchange: { name: string; active: boolean; purse: number };
+      localExchange: {
+        name: string;
+        active: boolean;
+        purse: number;
+        tastes: Record<string, number>;
+        demandEvent: ReturnType<Simulation["demandEventView"]>;
+      };
       commodities: Array<{
         commodity: string;
         referencePrice: number;
         midPrice: number | null;
+        taste: number | null;
+        targetStock: number | null;
         exchangeStock: number;
         bestBid: number | null;
         bestAsk: number | null;
@@ -4332,6 +4540,8 @@ export class Simulation {
     }
     const markets = exchangeBodyIds().map((bodyId) => {
       const caps = siteCapsFor(bodyId);
+      const tastes = this.tasteMap(bodyId);
+      const demandEvent = this.demandEventView(bodyId);
       return {
         bodyId,
         name: tryBody(bodyId)?.name ?? bodyId,
@@ -4339,6 +4549,8 @@ export class Simulation {
           name: LOCAL_EXCHANGE_NAME,
           active: caps.sites > 0,
           purse: purses.get(bodyId) ?? 0,
+          tastes,
+          demandEvent,
         },
         commodities: COMMODITIES.map((commodity) => {
           const key = `${bodyId}\0${commodity}`;
@@ -4346,10 +4558,13 @@ export class Simulation {
           const bestBid = book && book.bidTons > 1e-8 && book.bid != null ? book.bid : null;
           const bestAsk = book && book.askTons > 1e-8 && book.ask != null ? book.ask : null;
           const midHit = mids.get(key);
+          const taste = tastes[commodity] ?? null;
           return {
             commodity,
             referencePrice: REFERENCE_PRICES[commodity],
             midPrice: caps.sites > 0 ? (midHit ?? REFERENCE_PRICES[commodity]) : null,
+            taste,
+            targetStock: caps.sites > 0 ? tons(this.stockTarget(bodyId, commodity)) : null,
             exchangeStock: stock.get(key) ?? 0,
             bestBid,
             bestAsk,
@@ -4360,7 +4575,7 @@ export class Simulation {
         }),
       };
     });
-    return { simTime: this.simTime, fee: FEE, markets };
+    return { simTime: this.simTime, fee: FEE, worldSeed: this.worldSeed(), markets };
   }
 
   publicTrades(filter: { bodyId: string | null; commodity: string | null; corpId: string | null; since: number | null; limit: number }): { trades: unknown[] } {
@@ -4547,6 +4762,8 @@ export class Simulation {
       commodities[commodity] = {
         referencePrice: REFERENCE_PRICES[commodity],
         midPrice: caps.sites > 0 ? this.midPrice(bodyId, commodity) : null,
+        taste: caps.sites > 0 ? this.tasteOf(bodyId, commodity) : null,
+        targetStock: caps.sites > 0 ? tons(this.stockTarget(bodyId, commodity)) : null,
         exchangeStock: this.readStock(bodyId, commodity).tons,
         bids: bids.map((order) => this.bookLevel(order)),
         asks: asks.map((order) => this.bookLevel(order)),
@@ -4576,6 +4793,9 @@ export class Simulation {
         active: caps.sites > 0,
         purse: purse.credits,
         reservedCredits: purse.reserved_credits,
+        worldSeed: this.worldSeed(),
+        tastes: caps.sites > 0 ? this.tasteMap(bodyId) : {},
+        demandEvent: caps.sites > 0 ? this.demandEventView(bodyId) : null,
       },
       commodities,
       space: {

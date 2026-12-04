@@ -17,6 +17,11 @@ export interface AppOptions {
   now?: () => number;
   /** Built observer directory. Null skips the SPA. Omit to use apps/web/dist. */
   observerRoot?: string | null;
+  /**
+   * Positive integer used when the database has no world seed yet.
+   * A seed already stored in the database is kept. Omit to draw one and store it.
+   */
+  worldSeed?: number;
 }
 
 export interface AppContext {
@@ -167,7 +172,7 @@ function querySince(value: unknown): number | null {
 }
 
 export async function createApp(opts: AppOptions): Promise<AppContext> {
-  const sim = new Simulation(opts.dbPath, opts.now);
+  const sim = new Simulation(opts.dbPath, opts.now, opts.worldSeed);
   const app = Fastify({ logger: false });
   // Clients often POST a cancel with Content-Type: application/json and no body. The default parser rejects that.
   app.removeContentTypeParser("application/json");

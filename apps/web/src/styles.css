@@ -457,6 +457,17 @@ th { color: var(--dim); font-weight: 500; }
 .flag-bid { color: var(--bad); border-color: rgba(229, 139, 122, 0.55); }
 .statline { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 8px 0 0; font-size: 12px; }
 .statline b { font-family: var(--mono); font-weight: 600; }
+.markets-personality { margin: 0 0 14px; }
+.markets-personality .kicker { margin-top: 0; }
+.demand-live { list-style: none; display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0 0 12px; padding: 0; font-size: 12px; }
+.demand-live li { margin: 0; }
+.demand-banner { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.demand-banner.shortage { color: var(--bad); border-color: rgba(229, 139, 122, 0.55); }
+.demand-banner.glut { color: var(--good); border-color: rgba(143, 208, 166, 0.55); }
+.taste-grid { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+.taste-chip { font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); }
+.taste-chip.on.shortage { color: var(--bad); border-color: rgba(229, 139, 122, 0.7); }
+.taste-chip.on.glut { color: var(--good); border-color: rgba(143, 208, 166, 0.7); }
 .tape { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .tape li { display: grid; gap: 2px; font-size: 12px; line-height: 1.35; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
 .tape time { color: var(--dim); font-family: var(--mono); font-size: 10px; }

@@ -133,6 +133,20 @@ CREATE TABLE IF NOT EXISTS body_mids (
   mid_price REAL NOT NULL,
   PRIMARY KEY (body_id, commodity)
 );
+CREATE TABLE IF NOT EXISTS body_tastes (
+  body_id TEXT NOT NULL,
+  commodity TEXT NOT NULL,
+  taste REAL NOT NULL,
+  PRIMARY KEY (body_id, commodity)
+);
+CREATE TABLE IF NOT EXISTS demand_events (
+  body_id TEXT PRIMARY KEY,
+  commodity TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  started_at REAL NOT NULL,
+  ends_at REAL NOT NULL,
+  days INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS unpaid_by_body (
   corp_id TEXT NOT NULL,
   body_id TEXT NOT NULL,
