@@ -216,7 +216,6 @@ export interface StandingOrderView {
   targetTons: number;
   limitPrice: number;
   batchTons: number;
-  cityDemand?: boolean;
   openOrderId: string | null;
   fillableNow: boolean;
   reason: string;
@@ -515,7 +514,6 @@ function parseStanding(raw: unknown): StandingOrderView | null {
     targetTons: asNumber(row.targetTons) ?? 0,
     limitPrice: asNumber(row.limitPrice) ?? 0,
     batchTons: asNumber(row.batchTons) ?? 0,
-    cityDemand: row.cityDemand === true,
     openOrderId: asString(row.openOrderId),
     fillableNow: row.fillableNow === true,
     reason: typeof row.reason === "string" ? row.reason : "",

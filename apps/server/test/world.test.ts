@@ -580,6 +580,36 @@ describe("acs world", () => {
     db.close();
   });
 
+  it("cancels leftover city standing buys and releases their reserved credits", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acs-"));
+    const dbPath = path.join(dir, "acs.db");
+    const first = await createApp({ dbPath, tick: false });
+    open.push(first);
+    const terra = first.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Terra Directorate'").get() as { id: string };
+    first.sim.db.exec("ALTER TABLE standing_orders ADD COLUMN city_demand INTEGER NOT NULL DEFAULT 0");
+    first.sim.db
+      .prepare("INSERT INTO standing_orders (id, corp_id, body_id, commodity, side, target_tons, limit_price, batch_tons, active, city_demand) VALUES ('std_city', ?, 'earth', 'biotech', 'buy', 1, 100, 1, 1, 1)")
+      .run(terra.id);
+    first.sim.db
+      .prepare(
+        "INSERT INTO orders (id, body_id, corp_id, commodity, side, qty_remaining, price, status, standing_id, created_sim_time, exchange) VALUES ('ord_city', 'earth', ?, 'biotech', 'buy', 1, 100, 'open', 'std_city', ?, 0)",
+      )
+      .run(terra.id, first.sim.simTime);
+    first.sim.db.prepare("UPDATE corporations SET reserved_credits = 101 WHERE id = ?").run(terra.id);
+    await first.close();
+    open.pop();
+    const second = await createApp({ dbPath, tick: false });
+    open.push(second);
+    const reserved = second.sim.db.prepare("SELECT reserved_credits FROM corporations WHERE id = ?").get(terra.id) as { reserved_credits: number };
+    const standing = second.sim.db.prepare("SELECT COUNT(*) AS n FROM standing_orders").get() as { n: number };
+    const order = second.sim.db.prepare("SELECT status FROM orders WHERE id = 'ord_city'").get() as { status: string };
+    const columns = second.sim.db.prepare("PRAGMA table_info(standing_orders)").all() as { name: string }[];
+    expect(reserved.reserved_credits).toBe(0);
+    expect(standing.n).toBe(0);
+    expect(order.status).toBe("cancelled");
+    expect(columns.some((column) => column.name === "city_demand")).toBe(false);
+  });
+
   it("refuses a database that still has the residents table", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "acs-"));
     const dbPath = path.join(dir, "acs.db");
@@ -851,12 +881,7 @@ describe("acs world", () => {
     expect(briefing.statusCode).toBe(200);
     const body = briefing.json();
     expect(badKeys(body)).toEqual([]);
-    const cityOrders = (body.standingOrders as Array<{ cityDemand?: boolean; commodity: string; side: string; bodyId: string; openOrderId: string | null }>).filter(
-      (row) => row.cityDemand,
-    );
-    expect(cityOrders.map((row) => row.commodity).sort()).toEqual(["biotech", "electronics", "life_support"]);
-    expect(cityOrders.every((row) => row.side === "buy" && row.bodyId === "earth" && row.openOrderId == null)).toBe(true);
-    expect(body.standingOrders.filter((row: { cityDemand?: boolean }) => !row.cityDemand)).toEqual([]);
+    expect(body.standingOrders).toEqual([]);
     const posted = await ctx.app.inject({
       method: "POST",
       url: "/api/standing-orders",
@@ -3918,10 +3943,8 @@ describe("local exchange", () => {
     expect(offer.statusCode).toBe(404);
     const openCorp = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM orders WHERE status = 'open' AND exchange = 0").get() as { n: number };
     expect(openCorp.n).toBe(0);
-    const standing = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM standing_orders WHERE active = 1 AND city_demand = 1").get() as { n: number };
-    expect(standing.n).toBe(9);
-    const playerStanding = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM standing_orders WHERE active = 1 AND city_demand = 0").get() as { n: number };
-    expect(playerStanding.n).toBe(0);
+    const standing = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM standing_orders WHERE active = 1").get() as { n: number };
+    expect(standing.n).toBe(0);
     const books = ctx.sim.db
       .prepare(
         `SELECT body_id, commodity,
@@ -5245,25 +5268,22 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(events.every((row) => row.type === "payroll")).toBe(true);
   });
 
-  it("buys the life_support gap for a city and drops city condition when biotech is short", async () => {
+  it("draws city upkeep from stock and does not post standing buys", async () => {
     const ctx = await boot();
     const hungry = await register(ctx, "Hungry City");
     insertCity(ctx, "fac_hungry", hungry.id, "vesta", CITY_RESIDENT_CAPACITY, 1);
-    stockAt(ctx, hungry.id, "vesta", { life_support: 0.5, electronics: 1, biotech: 1, machinery_parts: 5 });
-    ctx.sim.advance(6 * 3600);
-    const life = ctx.sim.db
-      .prepare("SELECT qty_remaining FROM orders WHERE corp_id = ? AND commodity = 'life_support' AND status = 'open'")
-      .get(hungry.id) as { qty_remaining: number };
-    expect(life.qty_remaining).toBeCloseTo(CITY_RESIDENT_CAPACITY * LIFE_PER_PERSON_DAY, 4);
-    const electronics = ctx.sim.db
-      .prepare("SELECT COUNT(*) AS n FROM orders WHERE corp_id = ? AND commodity = 'electronics' AND status = 'open'")
-      .get(hungry.id) as { n: number };
-    expect(electronics.n).toBe(0);
-    ctx.sim.advance(6 * 3600);
-    const still = ctx.sim.db
-      .prepare("SELECT COUNT(*) AS n FROM orders WHERE corp_id = ? AND commodity = 'life_support' AND status = 'open'")
-      .get(hungry.id) as { n: number };
-    expect(still.n).toBe(1);
+    stockAt(ctx, hungry.id, "vesta", { life_support: 5, electronics: 1, biotech: 1, machinery_parts: 5 });
+    const reservedBefore = (ctx.sim.db.prepare("SELECT reserved_credits FROM corporations WHERE id = ?").get(hungry.id) as { reserved_credits: number }).reserved_credits;
+    ctx.sim.advance(86400);
+    const standing = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM standing_orders WHERE corp_id = ?").get(hungry.id) as { n: number };
+    const orders = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM orders WHERE corp_id = ?").get(hungry.id) as { n: number };
+    const reserved = (ctx.sim.db.prepare("SELECT reserved_credits FROM corporations WHERE id = ?").get(hungry.id) as { reserved_credits: number }).reserved_credits;
+    expect(standing.n).toBe(0);
+    expect(orders.n).toBe(0);
+    expect(reserved).toBeCloseTo(reservedBefore, 6);
+    expect(heldTons(ctx, "Hungry City", "vesta", "life_support")).toBeLessThan(5);
+    expect(heldTons(ctx, "Hungry City", "vesta", "biotech")).toBeLessThan(1);
+    expect(heldTons(ctx, "Hungry City", "vesta", "electronics")).toBeLessThan(1);
 
     const worn = await register(ctx, "Worn City");
     insertCity(ctx, "fac_worn", worn.id, "psyche", CITY_RESIDENT_CAPACITY, 1);

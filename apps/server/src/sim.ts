@@ -31,8 +31,6 @@ import {
   DEFAULT_SPEED,
   DEPOSITS,
   BIOTECH_PER_PERSON_DAY,
-  CITY_CONSUMER_DAYS,
-  CITY_CONSUMER_GOODS,
   CITY_RESIDENT_CAPACITY,
   ELEC_PER_PERSON_DAY,
   ELECTRONICS_PER_RESIDENT_DAY,
@@ -71,7 +69,6 @@ import {
   clampShipCondition,
   effectiveAccel,
   effectiveIsp,
-  cityConsumerRate,
   cityResidentCount,
   laborPoolCoveredWorkers,
   outputEfficiency,
@@ -87,7 +84,6 @@ import {
   mineCapFor,
   mineDepositForKind,
   siteCapsFor,
-  type CityConsumerGood,
   type Commodity,
   type MineDeposit,
 } from "./content.js";
@@ -363,6 +359,7 @@ export class Simulation {
     this.lastWall = this.nowMs();
     const seeded = get<{ value: string }>(this.db, "SELECT value FROM meta WHERE key = 'seeded'");
     if (!seeded) this.tx(() => this.seed());
+    this.tx(() => this.retireCityDemandOrders());
     this.backfillTokens();
     this.backfillColors();
     this.backfillLegacyBackstories();
@@ -1737,7 +1734,6 @@ export class Simulation {
     let price = 0;
     let label = assetId;
     let conveyed: ShipConveyance | null = null;
-    let soldCity = false;
     if (assetType === "ship") {
       const ship = this.ship(assetId);
       if (ship.ask_price == null) throw new ApiError(400, "not_for_sale", `Ship ${ship.name} is not listed. Read assets on GET /api/markets/${ship.body_id}.`);
@@ -1748,7 +1744,6 @@ export class Simulation {
       conveyed = this.shipConveyance(ship);
     } else if (assetType === "facility") {
       const fac = this.facility(assetId);
-      soldCity = fac.kind === "city";
       if (fac.ask_price == null) throw new ApiError(400, "not_for_sale", `Facility ${fac.name} is not listed.`);
       if (fac.kind === "shipyard") {
         const building = this.yardJob(fac.id);
@@ -1806,7 +1801,6 @@ export class Simulation {
         assetId,
       );
       run(this.db, "UPDATE sites SET owner_corp_id = ?, ask_price = NULL WHERE facility_id = ?", corpId, assetId);
-      if (soldCity) this.refreshCityDemand();
     } else if (assetType === "site") {
       run(this.db, "UPDATE sites SET owner_corp_id = ?, ask_price = NULL WHERE id = ?", corpId, assetId);
     } else {
@@ -3491,81 +3485,23 @@ export class Simulation {
     this.postExchangeQuotes();
   }
 
-  private cancelStandingChildren(standingId: string, message: string): void {
-    const open = all<Order>(this.db, "SELECT * FROM orders WHERE standing_id = ? AND status = 'open'", standingId);
-    for (const order of open) this.forceCancel(order, message);
-  }
-
   /**
-   * One standing buy per corporation, body, and consumer good, sized to one day of effective residents.
-   * Replaces a cancelled row on the next economy step. Does not post the child order; syncStanding does that.
+   * Worlds seeded while cities posted standing buys still have those rows.
+   * Cancel the open children so reserved credits come back, then drop the rows and the column.
    */
-  private refreshCityDemand(): void {
-    const groups = new Map<string, { corpId: string; bodyId: string; commodity: CityConsumerGood; residents: number }>();
-    for (const city of all<Facility>(this.db, "SELECT * FROM facilities WHERE kind = 'city' AND active = 1")) {
-      const residents = cityResidentCount(city.capacity, city.condition);
-      for (const commodity of CITY_CONSUMER_GOODS) {
-        const key = `${city.owner_corp_id}\u0000${city.body_id}\u0000${commodity}`;
-        const group = groups.get(key) ?? { corpId: city.owner_corp_id, bodyId: city.body_id, commodity, residents: 0 };
-        group.residents += residents;
-        groups.set(key, group);
-      }
+  private retireCityDemandOrders(): void {
+    const columns = this.db.prepare("PRAGMA table_info(standing_orders)").all() as { name: string }[];
+    if (!columns.some((column) => column.name === "city_demand")) return;
+    const rows = all<{ id: string }>(this.db, "SELECT id FROM standing_orders WHERE city_demand = 1");
+    for (const row of rows) {
+      const open = all<Order>(this.db, "SELECT * FROM orders WHERE standing_id = ? AND status = 'open'", row.id);
+      for (const order of open) this.forceCancel(order, "Cancelled because cities no longer post standing buys.");
+      run(this.db, "DELETE FROM standing_orders WHERE id = ?", row.id);
     }
-    const existing = all<StandingRow>(this.db, "SELECT * FROM standing_orders WHERE city_demand = 1");
-    const byKey = new Map<string, StandingRow>();
-    for (const row of existing) {
-      const key = `${row.corp_id}\u0000${row.body_id}\u0000${row.commodity}`;
-      const prior = byKey.get(key);
-      if (!prior || (prior.active !== 1 && row.active === 1)) byKey.set(key, row);
-    }
-    const wanted = new Set(groups.keys());
-    for (const row of existing) {
-      const key = `${row.corp_id}\u0000${row.body_id}\u0000${row.commodity}`;
-      const keeper = byKey.get(key);
-      if (row.active !== 1) continue;
-      if (!wanted.has(key) || (keeper && keeper.id !== row.id)) {
-        run(this.db, "UPDATE standing_orders SET active = 0 WHERE id = ?", row.id);
-        this.cancelStandingChildren(row.id, "Cancelled because that city no longer buys this good.");
-      }
-    }
-    for (const [key, group] of groups) {
-      const target = tons(group.residents * cityConsumerRate(group.commodity) * CITY_CONSUMER_DAYS);
-      const row = byKey.get(key);
-      if (!(target > 1e-9)) {
-        if (row && row.active === 1) {
-          run(this.db, "UPDATE standing_orders SET active = 0 WHERE id = ?", row.id);
-          this.cancelStandingChildren(row.id, "Cancelled because the city has no residents.");
-        }
-        continue;
-      }
-      const limit = tons(exchangeAskPrice(this.midPrice(group.bodyId, group.commodity)));
-      if (!row) {
-        run(
-          this.db,
-          "INSERT INTO standing_orders (id, corp_id, body_id, commodity, side, target_tons, limit_price, batch_tons, active, city_demand) VALUES (?, ?, ?, ?, 'buy', ?, ?, ?, 1, 1)",
-          nid("std"),
-          group.corpId,
-          group.bodyId,
-          group.commodity,
-          target,
-          limit,
-          target,
-        );
-        continue;
-      }
-      run(
-        this.db,
-        "UPDATE standing_orders SET corp_id = ?, target_tons = ?, limit_price = ?, batch_tons = ?, active = 1, side = 'buy' WHERE id = ?",
-        group.corpId,
-        target,
-        limit,
-        target,
-        row.id,
-      );
-      const open = get<Order>(this.db, "SELECT * FROM orders WHERE standing_id = ? AND status = 'open'", row.id);
-      if (open && (Math.abs(open.price - limit) > 1e-6 || open.qty_remaining > target + 1e-6)) {
-        this.forceCancel(open, "Cancelled because the city demand order changed.");
-      }
+    this.db.exec("DROP INDEX IF EXISTS idx_standing_city");
+    this.db.exec("ALTER TABLE standing_orders DROP COLUMN city_demand");
+    if (columns.some((column) => column.name === "source_facility_id")) {
+      this.db.exec("ALTER TABLE standing_orders DROP COLUMN source_facility_id");
     }
   }
 
@@ -3686,7 +3622,6 @@ export class Simulation {
       this.produce(corp.id, days, efficiency);
       for (const message of this.reservationAlerts(corp.id)) this.noteAlert(corp.id, message);
     }
-    this.refreshCityDemand();
     this.accrueRent(days);
   }
 
@@ -5308,7 +5243,6 @@ export class Simulation {
       targetTons: row.target_tons,
       limitPrice: row.limit_price,
       batchTons: row.batch_tons,
-      cityDemand: row.city_demand === 1,
       openOrderId: open?.id ?? null,
       fillableNow,
       reason,
@@ -6037,7 +5971,6 @@ export class Simulation {
     }
     if (fac.ask_price != null) this.noteDelist(corpId, "facility", fac.id, fac.name, fac.ask_price, null);
     run(this.db, "DELETE FROM facilities WHERE id = ?", fac.id);
-    if (fac.kind === "city") this.refreshCityDemand();
     run(this.db, "UPDATE sites SET facility_id = NULL, ask_price = NULL WHERE id = ?", site.id);
     const corp = this.requireCorp(corpId);
     this.log(
@@ -6244,7 +6177,6 @@ export class Simulation {
     }
 
     this.seedExchange();
-    this.refreshCityDemand();
 
     this.log("world", "Legacy agencies Terra Directorate, Luna Compact, and Mars Authority are on the books. The local exchange quotes from its own stock.", { public: true });
     run(this.db, "INSERT INTO meta (key, value) VALUES ('seeded', '1')");
@@ -6261,7 +6193,6 @@ interface StandingRow {
   limit_price: number;
   batch_tons: number;
   active: number;
-  city_demand: number;
 }
 
 interface OfferRow {

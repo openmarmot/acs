@@ -221,11 +221,6 @@ export const BIOTECH_PER_PERSON_DAY = 0.00004;
 /** Residents a city houses at condition 1. Effective residents are round(capacity * condition). */
 export const CITY_RESIDENT_CAPACITY = 1000;
 /**
- * Standing buy target, in days of effective-resident consumption, for life_support, electronics, and biotech.
- * One day. The order buys the gap up to that stock and does not stack a fresh bid while inventory already covers it.
- */
-export const CITY_CONSUMER_DAYS = 1;
-/**
  * Fraction of payroll waived for facility workers covered by same-corp city residents on the same body.
  * Covered workers are min(local facility workers, effective residents). Crews and residents pay full rate.
  * Half pay: a covered worker is billed at 1 - this fraction.
@@ -250,16 +245,6 @@ export function laborPoolCoveredWorkers(facilityWorkers: number, residents: numb
 export function payrollBillPeople(people: number, facilityWorkers: number, residents: number): number {
   const waived = laborPoolCoveredWorkers(facilityWorkers, residents) * LABOR_POOL_PAYROLL_RELIEF;
   return Math.max(0, people - waived);
-}
-
-export const CITY_CONSUMER_GOODS = ["life_support", "electronics", "biotech"] as const;
-export type CityConsumerGood = (typeof CITY_CONSUMER_GOODS)[number];
-
-/** Tonnes per effective resident per game-day of one city consumer good. */
-export function cityConsumerRate(commodity: CityConsumerGood): number {
-  if (commodity === "life_support") return LIFE_PER_PERSON_DAY;
-  if (commodity === "biotech") return BIOTECH_PER_PERSON_DAY;
-  return ELECTRONICS_PER_RESIDENT_DAY;
 }
 
 /**
@@ -783,15 +768,13 @@ export function worldRules(): Record<string, unknown> {
         facilityKind: "city",
         residentCapacity: CITY_RESIDENT_CAPACITY,
         effectiveResidents: "round(capacity * condition)",
-        consumerDays: CITY_CONSUMER_DAYS,
-        consumerGoods: [...CITY_CONSUMER_GOODS],
         laborPoolPayrollRelief: LABOR_POOL_PAYROLL_RELIEF,
         seeded: SEEDED_CITIES.map((row) => ({
           ...row,
           condition: LEGACY_FACILITY_CONDITION[row.corp] ?? 1,
           residents: cityResidentCount(CITY_RESIDENT_CAPACITY, LEGACY_FACILITY_CONDITION[row.corp] ?? 1),
         })),
-        note: "A city is a facility. It takes a site bay and is built, owned, bought, sold, and repaired like any other plant. Effective residents are round(capacity * condition) on active cities. A new corporation starts with no cities. Unmet demand does not delete residents. Seeded cities use the same legacy condition as that corporation's other plants. workersByFacility.city is 0: residents are not workers. Each economy step keeps one standing buy per corporation, body, and consumer good. targetTons is consumerDays times the sum of effective residents times that good's per-person rate (electronics uses electronicsTonnesPerResidentPerDay). The limit is the local exchange ask. The buy is paid from the owning corporation's credits through the normal book, and only for the gap below targetTons. Cancelling it lasts until the next economy step, which puts it back. On each body, min(local facility workers, effective residents) of those workers are billed at (1 - laborPoolPayrollRelief) pay. Crews and residents pay the full rate. The census still counts every person.",
+        note: "A city is a facility. It takes a site bay and is built, owned, bought, sold, and repaired like any other plant. Effective residents are round(capacity * condition) on active cities. A new corporation starts with no cities. Unmet demand does not delete residents. Seeded cities use the same legacy condition as that corporation's other plants. workersByFacility.city is 0: residents are not workers. Residents draw life_support and biotech at the per-person rates, and electronics at electronicsTonnesPerResidentPerDay, from the owner's stock on that body. A city does not post orders. On each body, min(local facility workers, effective residents) of those workers are billed at (1 - laborPoolPayrollRelief) pay. Crews and residents pay the full rate. The census still counts every person.",
       },
       efficiency: {
         electronicsPenaltyAtZeroFulfillment: ELEC_OUTPUT_PENALTY,
