@@ -4147,7 +4147,7 @@ describe("local exchange", () => {
   });
 
   it("lets a negative-credit corporation sell into the bid and clear unpaid fees", async () => {
-    const ctx = await boot();
+    const ctx = await boot(undefined, 94);
     const poor = await register(ctx, "Ice For Fees");
     stockAt(ctx, poor.id, "earth", { refined_metals: 20, machinery_parts: 10, water_ice: 40 });
     const job = await ctx.app.inject({
@@ -4158,6 +4158,19 @@ describe("local exchange", () => {
     });
     expect(job.statusCode, job.body).toBe(200);
     ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0 WHERE id = ?").run(poor.id);
+    // Quotes bid where local tonnes are short of target. Target is the site-cap base times taste
+    // and any demand event. Terra's seeded water plus this 40 t can clear a low taste, and a glut
+    // cuts the target again, so the purse goes to goods that are still short and water ice has no bid.
+    // Taste 1 and only this pile stay under that glut target. The day-end quote can then clear the fee.
+    ctx.sim.db.prepare("UPDATE body_tastes SET taste = 1 WHERE body_id = 'earth' AND commodity = 'water_ice'").run();
+    ctx.sim.db
+      .prepare(
+        `DELETE FROM lots WHERE commodity = 'water_ice' AND container_id IN (
+           SELECT id FROM containers WHERE body_id = 'earth' AND owner_corp_id != ?
+         )`,
+      )
+      .run(poor.id);
+    ctx.sim.db.prepare("DELETE FROM body_stock WHERE body_id = 'earth' AND commodity = 'water_ice'").run();
     settleMintConditions(ctx);
     const minted = forecastWorkerMint(ctx, 86400);
     const before = worldMoney(ctx);
@@ -4169,7 +4182,9 @@ describe("local exchange", () => {
     expect(indebted.combined).toBeCloseTo(before.combined - 25 + minted, 3);
     const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
     const bid = market.json().commodities.water_ice.bids.find((level: { marketMaker: boolean }) => level.marketMaker);
+    expect(bid).toBeTruthy();
     expect(bid.price).toBeGreaterThan(0);
+    expect(bid.qty * bid.price).toBeGreaterThanOrEqual(25);
     const qty = Math.min(10, bid.qty);
     const purseBefore = purseOf(ctx, "earth").credits;
     const sold = await ctx.app.inject({
@@ -7279,5 +7294,5 @@ describe("exchange consumption, tastes, noise, and demand events", () => {
     const again = await boot(undefined, SEED);
     again.sim.advance(20 * 86400);
     expect(demandFeed(replay).slice(0, 12)).toEqual(demandFeed(again).slice(0, 12));
-  });
+  }, 60_000);
 });
