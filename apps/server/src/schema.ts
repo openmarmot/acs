@@ -91,11 +91,11 @@ const routes: ApiRoute[] = [
           deposits: { metal_ore: 0.2, water_ice: 0.15, organics: 0.9 },
           depositsDeplete: false,
           facilitySites: {
-            cap: 16,
-            occupied: 7,
-            unclaimed: 9,
+            cap: 18,
+            occupied: 17,
+            unclaimed: 1,
             mineCaps: { water_ice: 2, metal_ore: 4, rare_minerals: null, organics: 3, helium_3: null },
-            mineCounts: { water_ice: 0, metal_ore: 1, rare_minerals: 0, organics: 1, helium_3: 0 },
+            mineCounts: { water_ice: 1, metal_ore: 1, rare_minerals: 0, organics: 1, helium_3: 0 },
           },
         },
       ],
@@ -245,7 +245,7 @@ const routes: ApiRoute[] = [
       space: { asks: [], bids: [] },
       assets: [],
       shipyards: [{ id: "fac_yard", name: "Kourou Yard", bodyId: "earth", ownerId: "corp_terra", ownerName: "Terra Directorate", active: true, busy: false, activeJobId: null, prices: { ...SEEDED_YARD_PRICES } }],
-      facilitySites: { cap: 16, occupied: 7, unclaimed: 9 },
+      facilitySites: { cap: 18, occupied: 17, unclaimed: 1 },
     },
   },
   {
@@ -470,9 +470,9 @@ const routes: ApiRoute[] = [
       facilitySites: [
         {
           bodyId: "earth",
-          cap: 16,
-          occupied: 7,
-          unclaimed: 9,
+          cap: 18,
+          occupied: 17,
+          unclaimed: 1,
           sites: [{ id: "site_x", empty: false, facilityId: "fac_x", mineRight: "metal_ore", dailyFee: 75, askPrice: null }],
         },
       ],

@@ -6107,6 +6107,10 @@ export class Simulation {
     this.seedFacility(terra, "earth", "factory_parts", "Quito Machine Works", 4, null, earthCondition);
     this.seedFacility(terra, "earth", "factory_electronics", "Guayaquil Electronics", 1.2, null, earthCondition);
     this.seedFacility(terra, "earth", "factory_life_support", "Amazon Closed Loop", 5, null, earthCondition);
+    this.seedFacility(terra, "earth", "factory_biotech", "Cayenne Biotech", 1.2, null, earthCondition);
+    this.seedFacility(terra, "earth", "refinery_propellant", "Kourou Electrolysis", 6, null, earthCondition);
+    this.seedFacility(terra, "earth", "mine_water", "Patagonia Ice", 10, null, earthCondition);
+    this.seedFacility(terra, "earth", "factory_life_support", "Kourou Greenhouse", 5, null, earthCondition);
     this.postYardPrices(this.seedFacility(terra, "earth", "shipyard", "Kourou Yard", 1, null, earthCondition), SEEDED_YARD_PRICES);
     this.seedFacility(terra, "earth_l5", "shipyard", "Lagrange Slipway 1", 1, 45000, CONDITION_FLOOR);
 
@@ -6115,12 +6119,19 @@ export class Simulation {
     this.seedFacility(luna, "moon", "mine_rare", "Aitken Prospect", 3, null, moonCondition);
     this.seedFacility(luna, "moon", "refinery_propellant", "Peak Electrolysis", 6, null, moonCondition);
     this.seedFacility(luna, "moon", "refinery_metals", "Luna Metals", 4, null, moonCondition);
+    this.seedFacility(luna, "moon", "factory_life_support", "Shackleton Greenhouse", 4, null, moonCondition);
+    this.seedFacility(luna, "moon", "factory_electronics", "Aitken Electronics", 1.2, null, moonCondition);
+    this.seedFacility(luna, "moon", "factory_biotech", "Peak Biotech", 1.2, null, moonCondition);
     this.seedFacility(luna, "moon", "mine_rare", "Retired Prospector", 2, 28000, moonCondition);
 
     this.seedFacility(mars, "mars", "mine_water", "Korolev Ice", 12, null, marsCondition);
     this.seedFacility(mars, "mars", "mine_metal", "Tharsis Cut", 10, null, marsCondition);
     this.seedFacility(mars, "mars", "refinery_propellant", "Hellas LOX/LH2", 8, null, marsCondition);
     this.seedFacility(mars, "mars", "factory_life_support", "Valles Greenhouse", 4, null, marsCondition);
+    this.seedFacility(mars, "mars", "factory_electronics", "Hellas Electronics", 1.2, null, marsCondition);
+    this.seedFacility(mars, "mars", "factory_biotech", "Hellas Cultures", 1.2, null, marsCondition);
+    this.seedFacility(mars, "mars", "factory_parts", "Tharsis Machine Works", 4, null, marsCondition);
+    this.seedFacility(mars, "mars", "refinery_metals", "Tharsis Metals", 8, null, marsCondition);
     this.postYardPrices(this.seedFacility(mars, "mars", "shipyard", "Mariner Yard", 1, null, marsCondition), SEEDED_YARD_PRICES);
 
     this.stock(terra, "earth", "metal_ore", 400);

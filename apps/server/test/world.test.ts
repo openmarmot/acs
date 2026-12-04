@@ -664,7 +664,7 @@ describe("acs world", () => {
     expect(terraBody.credits).toBe(5_000_000);
     expect(terraBody.population).toBeGreaterThan(0);
     expect(terraBody.shipCount).toBe(2);
-    expect(terraBody.facilityCount).toBe(12);
+    expect(terraBody.facilityCount).toBe(18);
     const earth = terraBody.locations.find((location: { bodyId: string | null }) => location.bodyId === "earth");
     expect(earth.name).toBe("Earth");
     expect(earth.warehouses[0].name).toBe("Quito Depot");
@@ -839,7 +839,7 @@ describe("acs world", () => {
     expect(sheet.condition.dropPerDayAtZeroMaintenance).toBe(CONDITION_DROP_PER_DAY);
     expect(sheet.condition.dropPerDayAtZeroMaintenance).toBe(0.1);
     expect(sheet.condition.recoveryPerDay).toBe(CONDITION_RECOVER_PER_DAY);
-    expect(sheet.condition.recoveryPerDay).toBe(0.05);
+    expect(sheet.condition.recoveryPerDay).toBe(0.02);
     expect(sheet.condition.repairPartsTonnesPerFacilityPerDay).toBe(FACILITY_REPAIR_PARTS_PER_DAY);
     expect(sheet.condition.repairPartsTonnesPerFacilityPerDay).toBe(0.2);
     expect(sheet.condition.legacySeed).toEqual([
@@ -2818,6 +2818,18 @@ function stockAt(ctx: AppContext, corpId: string, bodyId: string, goods: Record<
   }
 }
 
+/** Drop seeded plants so a later claim can land on a body the legacy seed fills. */
+function vacateSeededPlants(ctx: AppContext, bodyId: string, kinds: string[]): void {
+  for (const kind of kinds) {
+    const fac = ctx.sim.db.prepare("SELECT id FROM facilities WHERE body_id = ? AND kind = ? ORDER BY name LIMIT 1").get(bodyId, kind) as
+      | { id: string }
+      | undefined;
+    if (!fac) throw new Error(`No ${kind} on ${bodyId} to vacate.`);
+    ctx.sim.db.prepare("DELETE FROM sites WHERE facility_id = ?").run(fac.id);
+    ctx.sim.db.prepare("DELETE FROM facilities WHERE id = ?").run(fac.id);
+  }
+}
+
 function siteCount(ctx: AppContext, bodyId?: string): number {
   if (bodyId) {
     return (ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM sites WHERE body_id = ?").get(bodyId) as { n: number }).n;
@@ -2861,19 +2873,87 @@ describe("facility sites and upkeep", () => {
     expect(moon.organicsMines).toBeNull();
     const bodies = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
     const earth = bodies.json().find((row: { id: string }) => row.id === "earth");
-    expect(earth.facilitySites.cap).toBe(16);
-    expect(earth.facilitySites.occupied).toBe(11);
-    expect(earth.facilitySites.unclaimed).toBe(5);
+    expect(earth.facilitySites.cap).toBe(18);
+    expect(earth.facilitySites.occupied).toBe(17);
+    expect(earth.facilitySites.unclaimed).toBe(1);
     const seededMoonRare = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'moon' AND kind = 'mine_rare'").get() as { n: number };
     expect(seededMoonRare.n).toBe(2);
-    expect(siteCount(ctx, "earth")).toBe(11);
-    expect(siteCount(ctx, "moon")).toBe(7);
-    expect(siteCount(ctx, "mars")).toBe(7);
-    expect(siteCount(ctx, "earth")).toBeLessThanOrEqual(16);
+    expect(siteCount(ctx, "earth")).toBe(17);
+    expect(siteCount(ctx, "moon")).toBe(10);
+    expect(siteCount(ctx, "mars")).toBe(11);
+    expect(siteCount(ctx, "earth")).toBeLessThanOrEqual(18);
     expect(siteCount(ctx, "moon")).toBeLessThanOrEqual(10);
     expect(siteCount(ctx, "mars")).toBeLessThanOrEqual(12);
     const collector = ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'collector' OR id = 'collector'").get();
     expect(collector).toBeUndefined();
+  });
+
+  it("packs legacy home bodies with degraded plants that are not for sale", async () => {
+    const ctx = await boot();
+    expect(CONDITION_RECOVER_PER_DAY).toBe(0.02);
+    expect(FACILITY_REPAIR_PARTS_PER_DAY).toBe(0.2);
+    expect(SITE_CAPS.earth).toEqual({ sites: 18, water: 2, metal: 4, rare: null, organics: 3, helium: null });
+
+    const added = [
+      { bodyId: "earth", kind: "factory_biotech", name: "Cayenne Biotech", capacity: 1.2, condition: 0.45 },
+      { bodyId: "earth", kind: "refinery_propellant", name: "Kourou Electrolysis", capacity: 6, condition: 0.45 },
+      { bodyId: "earth", kind: "mine_water", name: "Patagonia Ice", capacity: 10, condition: 0.45 },
+      { bodyId: "earth", kind: "factory_life_support", name: "Kourou Greenhouse", capacity: 5, condition: 0.45 },
+      { bodyId: "mars", kind: "factory_electronics", name: "Hellas Electronics", capacity: 1.2, condition: 0.5 },
+      { bodyId: "mars", kind: "factory_biotech", name: "Hellas Cultures", capacity: 1.2, condition: 0.5 },
+      { bodyId: "mars", kind: "factory_parts", name: "Tharsis Machine Works", capacity: 4, condition: 0.5 },
+      { bodyId: "mars", kind: "refinery_metals", name: "Tharsis Metals", capacity: 8, condition: 0.5 },
+      { bodyId: "moon", kind: "factory_life_support", name: "Shackleton Greenhouse", capacity: 4, condition: 0.5 },
+      { bodyId: "moon", kind: "factory_electronics", name: "Aitken Electronics", capacity: 1.2, condition: 0.5 },
+      { bodyId: "moon", kind: "factory_biotech", name: "Peak Biotech", capacity: 1.2, condition: 0.5 },
+    ];
+    for (const row of added) {
+      const fac = ctx.sim.db
+        .prepare("SELECT kind, capacity, condition, ask_price, body_id AS bodyId FROM facilities WHERE name = ?")
+        .get(row.name) as { kind: string; capacity: number; condition: number; ask_price: number | null; bodyId: string };
+      expect(fac.kind).toBe(row.kind);
+      expect(fac.bodyId).toBe(row.bodyId);
+      expect(fac.ask_price).toBeNull();
+      expect(fac.capacity).toBeCloseTo(row.capacity, 6);
+      expect(fac.condition).toBeCloseTo(row.condition, 6);
+    }
+
+    const bodies = (await ctx.app.inject({ method: "GET", url: "/api/world/bodies" })).json() as Array<{
+      id: string;
+      facilitySites: { cap: number; occupied: number; unclaimed: number; mineCounts: Record<string, number> };
+    }>;
+    const sitesOf = (id: string) => {
+      const row = bodies.find((body) => body.id === id);
+      if (!row) throw new Error(id);
+      return row.facilitySites;
+    };
+    expect(sitesOf("earth")).toMatchObject({ cap: 18, occupied: 17, unclaimed: 1 });
+    expect(sitesOf("earth").mineCounts.water_ice).toBe(1);
+    expect(sitesOf("mars")).toMatchObject({ cap: 12, occupied: 11, unclaimed: 1 });
+    expect(sitesOf("moon")).toMatchObject({ cap: 10, occupied: 10, unclaimed: 0 });
+    expect(sitesOf("earth_l5")).toMatchObject({ cap: 6, occupied: 1, unclaimed: 5 });
+    const slipway = ctx.sim.db.prepare("SELECT condition, ask_price FROM facilities WHERE name = 'Lagrange Slipway 1'").get() as {
+      condition: number;
+      ask_price: number;
+    };
+    expect(slipway.condition).toBeCloseTo(CONDITION_FLOOR, 6);
+    expect(slipway.ask_price).toBe(45000);
+
+    const board = (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json() as Array<{
+      name: string;
+      credits: number;
+      payrollPerDay: number;
+    }>;
+    for (const name of ["Terra Directorate", "Luna Compact", "Mars Authority"]) {
+      const corp = board.find((row) => row.name === name);
+      if (!corp) throw new Error(name);
+      const fees = (ctx.sim.db.prepare("SELECT f.kind AS kind FROM facilities f JOIN corporations c ON c.id = f.owner_corp_id WHERE c.name = ?").all(name) as Array<{ kind: string }>).reduce(
+        (sum, row) => sum + dailySiteFee(row.kind),
+        0,
+      );
+      const runwayDays = corp.credits / (corp.payrollPerDay + fees);
+      expect(runwayDays).toBeGreaterThan(90);
+    }
   });
 
   it("keeps site fees from increasing corp credits plus collector holdings", async () => {
@@ -3643,7 +3723,7 @@ describe("local exchange", () => {
     expect(recipes.exampleResponse.condition).toMatchObject({
       floor: 0.25,
       dropPerDayAtZeroMaintenance: 0.1,
-      recoveryPerDay: 0.05,
+      recoveryPerDay: 0.02,
       repairPartsTonnesPerFacilityPerDay: 0.2,
       legacySeed: [
         { owner: "Terra Directorate", bodyId: "earth", condition: 0.45 },
@@ -3683,9 +3763,9 @@ describe("local exchange", () => {
     const ctx = await boot();
     const l5Fee = dailySiteFee("shipyard");
     const cityFee = dailySiteFee("city");
-    const earthFee = 1090 + 4 * cityFee;
-    const moonFee = 450 + cityFee;
-    const marsFee = 785 + 2 * cityFee;
+    const earthFee = 1530 + 6 * cityFee;
+    const moonFee = 875 + cityFee;
+    const marsFee = 1315 + 2 * cityFee;
     settleMintConditions(ctx);
     const board = (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json() as Array<{
       name: string;
@@ -4745,7 +4825,7 @@ describe("organics, helium-3, and biotech", () => {
     const moon = bodies.find((body) => body.id === "moon");
     expect(earth?.deposits.metal_ore).toBe(0.2);
     expect(earth?.deposits.organics).toBe(0.9);
-    expect(earth?.facilitySites.occupied).toBe(11);
+    expect(earth?.facilitySites.occupied).toBe(17);
     expect(earth?.facilitySites.occupied).toBeLessThanOrEqual(earth?.facilitySites.cap ?? 0);
     expect(moon?.deposits.rare_minerals).toBe(0.3);
     expect(moon?.facilitySites.mineCaps.rare_minerals).toBe(2);
@@ -4760,7 +4840,7 @@ describe("organics, helium-3, and biotech", () => {
       }
     }
     const earthFacilities = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'earth'").get() as { n: number };
-    expect(earthFacilities.n).toBe(11);
+    expect(earthFacilities.n).toBe(17);
     const extractor = ctx.sim.db.prepare("SELECT id FROM facilities WHERE body_id = 'earth' AND kind = 'extractor_organics'").get() as { id: string };
     const detail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${extractor.id}` });
     expect(detail.json()).toMatchObject({ kind: "extractor_organics", output: "organics", capacity: 10 });
@@ -4817,6 +4897,7 @@ describe("organics, helium-3, and biotech", () => {
     expect(bareRock.statusCode).toBe(400);
     expect(bareRock.json().error).toBe("no_deposit");
 
+    vacateSeededPlants(ctx, "mars", ["factory_electronics"]);
     const marsMine = await build("mars", "extractor_organics");
     expect(marsMine.statusCode, marsMine.body).toBe(200);
     const marsSite = marsMine.json().siteId as string;
@@ -4847,6 +4928,7 @@ describe("organics, helium-3, and biotech", () => {
     expect(third.statusCode).toBe(400);
     expect(third.json().error).toBe("mine_cap");
 
+    vacateSeededPlants(ctx, "moon", ["factory_life_support", "factory_electronics"]);
     const helium = await build("moon", "harvester_helium_3");
     expect(helium.statusCode, helium.body).toBe(200);
     const moonSite = helium.json().siteId as string;
@@ -4995,7 +5077,7 @@ describe("residents, biotech upkeep, and payroll", () => {
       expect(location.residents).toBe(count);
       expect(location.people).toBe(ctx.sim.people(row.id, bodyId));
     };
-    await expectSeed("Terra Directorate", "earth", 1800, 4);
+    await expectSeed("Terra Directorate", "earth", 2700, 6);
     await expectSeed("Mars Authority", "mars", 1000, 2);
     await expectSeed("Luna Compact", "moon", 500, 1);
 
@@ -5169,8 +5251,8 @@ describe("residents, biotech upkeep, and payroll", () => {
       payrollPerPersonDay(homePop) * homePop + payrollPerPersonDay(roverPop) * 5 + ceresMint,
       3,
     );
-    expect(purseOf(ctx, "moon").credits - moonBefore).toBeCloseTo(450 + dailySiteFee("city") + lunaPay + moonMint, 3);
-    expect(purseOf(ctx, "earth").credits - earthBefore).toBeCloseTo(1090 + 4 * dailySiteFee("city") + terraEarthPay + payrollPerPersonDay(roverPop) * 4 + earthMint, 3);
+    expect(purseOf(ctx, "moon").credits - moonBefore).toBeCloseTo(875 + dailySiteFee("city") + lunaPay + moonMint, 3);
+    expect(purseOf(ctx, "earth").credits - earthBefore).toBeCloseTo(1530 + 6 * dailySiteFee("city") + terraEarthPay + payrollPerPersonDay(roverPop) * 4 + earthMint, 3);
     const hold = (commodity: string) =>
       (
         ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM lots WHERE container_id = 'box_home' AND commodity = ?").get(commodity) as {
@@ -5386,7 +5468,7 @@ describe("facility maintenance and legacy condition", () => {
       machinery_parts: PARTS_PER_FACILITY_DAY + FACILITY_REPAIR_PARTS_PER_DAY,
     });
     ctx.sim.advance(86400);
-    expect(conditionOf(ctx, "fac_full_repair")).toBeCloseTo(0.45, 6);
+    expect(conditionOf(ctx, "fac_full_repair")).toBeCloseTo(0.4 + CONDITION_RECOVER_PER_DAY, 6);
     expect(heldTons(ctx, "Full Repair", "psyche", "machinery_parts")).toBeCloseTo(0, 6);
 
     const topped = await register(ctx, "Topped Yard");
@@ -5394,7 +5476,13 @@ describe("facility maintenance and legacy condition", () => {
     stockAt(ctx, topped.id, "deimos", { life_support: 10, electronics: 1, biotech: 1, machinery_parts: 2 });
     ctx.sim.advance(2 * 86400);
     expect(conditionOf(ctx, "fac_top")).toBeCloseTo(1, 6);
-    expect(heldTons(ctx, "Topped Yard", "deimos", "machinery_parts")).toBeCloseTo(2 - 0.18, 4);
+    const stepDays = 0.25;
+    const steps = 2 / stepDays;
+    const repairingSteps = Math.ceil((1 - 0.98) / (CONDITION_RECOVER_PER_DAY * stepDays) - 1e-9);
+    const repairDraw =
+      repairingSteps * (FACILITY_REPAIR_PARTS_PER_DAY + PARTS_PER_FACILITY_DAY) * stepDays +
+      (steps - repairingSteps) * PARTS_PER_FACILITY_DAY * stepDays;
+    expect(heldTons(ctx, "Topped Yard", "deimos", "machinery_parts")).toBeCloseTo(2 - repairDraw, 4);
     const before = heldTons(ctx, "Topped Yard", "deimos", "machinery_parts");
     ctx.sim.advance(86400);
     expect(conditionOf(ctx, "fac_top")).toBeCloseTo(1, 6);
@@ -6365,9 +6453,9 @@ describe("Earth-Moon L5 station", () => {
   it("seeds the legacy personas and stores an optional backstory on a new corporation", async () => {
     const approved = {
       "Terra Directorate":
-        "Terra Directorate is the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. It still sits on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`), but its metal pits are picked over, its plants are aging, and about 1,800 residents in four worn cities burn through payroll, `life_support`, and `biotech` every single day. It plays like an imperious but quietly desperate old-money titan: it protects its cash runway, sells off dead-weight assets (like mothballed orbital drydocks) before upkeep bleeds it dry, imports cheap off-world ore and water, and leverages its high-tech factories (`machinery_parts`, `electronics`, `biotech`) and Earth's market gravity to keep upstarts paying tribute.",
+        "Terra Directorate is the corporate receiver of Old Earth—the bloated, prestigious conglomerate that absorbed the last sovereign ministries after the nation-states went insolvent. It still sits on deep cash reserves, Kourou Yard, and Earth's biosphere (`organics`), but its metal pits are picked over, its plants are aging, and about 2,700 residents in six worn cities burn through payroll, `life_support`, and `biotech` every single day. It plays like an imperious but quietly desperate old-money titan: it protects its cash runway, sells off dead-weight assets (like mothballed orbital drydocks) before upkeep bleeds it dry, imports cheap off-world ore and water, and leverages its high-tech factories (`machinery_parts`, `electronics`, `biotech`) and Earth's market gravity to keep upstarts paying tribute.",
       "Luna Compact":
-        "Luna Compact is a tight-lipped cis-lunar cartel of vault-keepers, fuel brokers, and regolith barons who privatized the Moon while Earth was arguing over treaties. It has no `life_support` plants of its own and no interest in grand ideology—only spreads, storage rents at Shackleton Vault, propellant monopolies, and the Moon's scarce `rare_minerals` and `helium_3`. It plays like a ruthless Swiss bank in vacuum: it stays lean, never overextends on speculative deep-space vanity runs, corners cis-lunar fuel and warehousing, buys `life_support` cheaply from whoever is desperate for cash, and treats every newcomer as either a paying tenant or a distressed asset waiting to be bought at a discount.",
+        "Luna Compact is a tight-lipped cis-lunar cartel of vault-keepers, fuel brokers, and regolith barons who privatized the Moon while Earth was arguing over treaties. Its home body is packed with worn plants: a greenhouse, a small electronics line, and a biotech lab that imports `organics`, plus the propellant works and the Moon's scarce `rare_minerals` and `helium_3`. It has no interest in grand ideology—only spreads and storage rents at Shackleton Vault. It plays like a ruthless Swiss bank in vacuum: it stays lean on cash, never overextends on speculative deep-space vanity runs, corners cis-lunar fuel and warehousing, buys `life_support` when the greenhouse falls short, and treats every newcomer as either a paying tenant or a distressed asset waiting to be bought at a discount.",
       "Mars Authority":
         "Mars Authority is the syndicalist-corporate frontier machine that turned the red planet's domes, ice mines, and Mariner Yard into the gateway to the Belt. Its infrastructure is dusty and worn and the 1,000 residents in its two cities keep its greenhouses running near capacity, but it has cheap `water_ice`, `propellant`, and a fierce chip on its shoulder about Earth's old-world decay. It plays like an ambitious industrial pioneer: it repairs and expands its Martian base fast, undercuts Terra on `life_support` and cis-Martian shipping, pushes early claims into the Near-Earth Asteroids and Main Belt (`Ceres`, `Vesta`, `Psyche`) before the inner-system bankers lock them up, and backs bold long-haul expansion whenever its fuel margins allow.",
     };
