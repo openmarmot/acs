@@ -417,6 +417,24 @@ export const SEEDED_CITIES: ReadonlyArray<{ corp: string; bodyId: string; name: 
   { corp: "Mars Authority", bodyId: "mars", name: "Valles Wards" },
 ];
 
+/**
+ * Home-body plants that close a production gap without a wipe.
+ * Earth stays at 18 sites and is filled. Mars (13) and the Moon (12) each keep one open bay.
+ * Condition is that corporation's legacy facility condition.
+ * Earth still has no rare-mineral mine, and the Moon still has no organics extractor.
+ */
+export const SEEDED_HOME_PLANTS: ReadonlyArray<{
+  corp: string;
+  bodyId: string;
+  kind: string;
+  name: string;
+  capacity: number;
+}> = [
+  { corp: "Mars Authority", bodyId: "mars", kind: "extractor_organics", name: "Valles Biomass", capacity: 8 },
+  { corp: "Luna Compact", bodyId: "moon", kind: "factory_parts", name: "Shackleton Machine Works", capacity: 4 },
+  { corp: "Terra Directorate", bodyId: "earth", kind: "factory_luxury", name: "Quito Atelier", capacity: 1.2 },
+];
+
 /** Stored persona length after trimming. Empty is allowed and means no persona. */
 export const BACKSTORY_MAX = 2000;
 
@@ -815,8 +833,8 @@ export interface BodySiteCaps {
  */
 export const SITE_CAPS: Record<string, BodySiteCaps> = {
   earth: { sites: 18, water: 2, metal: 4, rare: null, organics: 3, helium: null },
-  mars: { sites: 12, water: 3, metal: 3, rare: null, organics: 1, helium: null },
-  moon: { sites: 10, water: 2, metal: 2, rare: 2, organics: null, helium: 1 },
+  mars: { sites: 13, water: 3, metal: 3, rare: null, organics: 1, helium: null },
+  moon: { sites: 12, water: 2, metal: 2, rare: 2, organics: null, helium: 1 },
   earth_l5: { sites: 6, water: null, metal: null, rare: null, organics: null, helium: null },
   mercury: { sites: 8, water: null, metal: 3, rare: 2, organics: null, helium: null },
   venus: { sites: 6, water: null, metal: 2, rare: null, organics: 3, helium: null },
