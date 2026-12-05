@@ -22,6 +22,7 @@ import {
   CONDITION_DROP_PER_DAY,
   CONDITION_FLOOR,
   CONDITION_RECOVER_PER_DAY,
+  CONDITION_REPAIR_THRESHOLD,
   FACILITY_REPAIR_PARTS_PER_DAY,
   BACKSTORY_MAX,
   LEGACY_BACKSTORIES,
@@ -86,6 +87,7 @@ import {
   cityResidentCount,
   cityRecoveryPerDay,
   luxuryFulfillment,
+  maintenanceRepairPace,
   residentMintScale,
   laborPoolCoveredWorkers,
   outputEfficiency,
@@ -4039,15 +4041,16 @@ export class Simulation {
         const bioFulfill = quantumFraction(bioNeed, bioGot);
         efficiency.set(bodyId, outputEfficiency(elecFulfill, bioFulfill));
         const cityMaint = Math.min(maintFulfill, bioFulfill, elecFulfill);
-        const repairing = maintFulfill >= 0.999;
         for (const fac of facilities) {
           const gate = fac.kind === "city" ? cityMaint : maintFulfill;
-          const facilityRepairing = gate >= 0.999;
+          const pace = maintenanceRepairPace(gate);
           let condition = fac.condition;
-          if (!facilityRepairing) {
-            condition = Math.max(CONDITION_FLOOR, fac.condition - CONDITION_DROP_PER_DAY * days * (1 - gate));
+          if (pace <= 0) {
+            if (gate < CONDITION_REPAIR_THRESHOLD) {
+              condition = Math.max(CONDITION_FLOOR, fac.condition - CONDITION_DROP_PER_DAY * days * (1 - gate));
+            }
           } else if (fac.condition < 1) {
-            const repairNeed = FACILITY_REPAIR_PARTS_PER_DAY * days;
+            const repairNeed = FACILITY_REPAIR_PARTS_PER_DAY * days * pace;
             const repairGot = this.drawMetered(
               `repair:fac:${fac.id}`,
               repairNeed,
@@ -4056,13 +4059,13 @@ export class Simulation {
             );
             const fraction = quantumFraction(repairNeed, repairGot);
             const recoverPerDay = fac.kind === "city" ? cityRecoveryPerDay(luxuryFill) : CONDITION_RECOVER_PER_DAY;
-            condition = Math.min(1, fac.condition + recoverPerDay * days * fraction);
+            condition = Math.min(1, fac.condition + recoverPerDay * days * pace * fraction);
           }
           if (Math.abs(condition - fac.condition) > CONDITION_EPSILON) {
             run(this.db, "UPDATE facilities SET condition = ? WHERE id = ?", condition, fac.id);
           }
         }
-        this.applyOrbitingShipCondition(corp.id, bodyId, ships, days, repairing, maintFulfill);
+        this.applyOrbitingShipCondition(corp.id, bodyId, ships, days, maintFulfill);
         if (lifeNeed > 0.01 && lifeGot < lifeNeed * 0.5) {
           this.noteShortage(corp.id, bodyId, `${corp.name} is short on life_support at ${bodyId}. Population demand is unmet, so facility output is falling. Stock life_support in local storage.`);
         }
@@ -6080,16 +6083,16 @@ export class Simulation {
   }
 
   /**
-   * Orbiting hulls wear when life support or routine parts are short, and recover
-   * when both are met and spare machinery_parts can be drawn. Any active shipyard
-   * on the body, whoever owns it, doubles the repair rate and the parts draw.
+   * Orbiting hulls decay when the maintenance gate is below CONDITION_REPAIR_THRESHOLD
+   * and recover above it. The pace is maintenanceRepairPace, and the spare
+   * machinery_parts draw scales with that pace. Any active shipyard on the body,
+   * whoever owns it, doubles the repair rate and the parts draw.
    */
   private applyOrbitingShipCondition(
     corpId: string,
     bodyId: string,
     ships: Ship[],
     days: number,
-    repairing: boolean,
     maintFulfill: number,
   ): void {
     if (ships.length === 0 || days <= 0) return;
@@ -6099,13 +6102,16 @@ export class Simulation {
       bodyId,
     );
     const factor = yard ? SHIPYARD_REPAIR_FACTOR : 1;
+    const pace = maintenanceRepairPace(maintFulfill);
     const ordered = [...ships].sort((a, b) => a.id.localeCompare(b.id));
     for (const ship of ordered) {
       let condition = clampShipCondition(ship.condition ?? 1);
-      if (!repairing) {
-        condition = Math.max(SHIP_CONDITION_FLOOR, condition - SHIP_CONDITION_DROP_PER_DAY * days * (1 - maintFulfill));
+      if (pace <= 0) {
+        if (maintFulfill < CONDITION_REPAIR_THRESHOLD) {
+          condition = Math.max(SHIP_CONDITION_FLOOR, condition - SHIP_CONDITION_DROP_PER_DAY * days * (1 - maintFulfill));
+        }
       } else if (condition < 1 - 1e-9) {
-        const repairNeed = SHIP_REPAIR_PARTS_PER_CONDITION * SHIP_RECOVER_PER_DAY * factor * days;
+        const repairNeed = SHIP_REPAIR_PARTS_PER_CONDITION * SHIP_RECOVER_PER_DAY * factor * days * pace;
         const repairGot = this.drawMetered(
           `repair:ship:${ship.id}`,
           repairNeed,
@@ -6113,7 +6119,7 @@ export class Simulation {
           (qty) => this.draw(corpId, bodyId, "machinery_parts", qty),
         );
         const fraction = quantumFraction(repairNeed, repairGot);
-        condition = Math.min(1, condition + SHIP_RECOVER_PER_DAY * factor * days * fraction);
+        condition = Math.min(1, condition + SHIP_RECOVER_PER_DAY * factor * days * pace * fraction);
       }
       if (Math.abs(condition - ship.condition) > CONDITION_EPSILON) {
         run(this.db, "UPDATE ships SET condition = ? WHERE id = ?", condition, ship.id);

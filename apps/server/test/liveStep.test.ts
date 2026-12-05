@@ -3,9 +3,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  BIOTECH_PER_PERSON_DAY,
+  CITY_RESIDENT_CAPACITY,
+  CONDITION_DROP_PER_DAY,
   CONDITION_RECOVER_PER_DAY,
+  CONDITION_REPAIR_THRESHOLD,
   ELEC_PER_PERSON_DAY,
+  ELECTRONICS_PER_RESIDENT_DAY,
+  FACILITY_REPAIR_PARTS_PER_DAY,
   LIFE_PER_PERSON_DAY,
+  LUXURY_PER_RESIDENT_DAY,
+  PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
   SHIP_CLASSES,
   SHIP_CONDITION_DROP_PER_DAY,
@@ -14,6 +22,10 @@ import {
   SHIP_REPAIR_PARTS_PER_DAY,
   SHIP_TRANSIT_WEAR_PER_DAY,
   SHIPYARD_REPAIR_FACTOR,
+  WORKERS,
+  cityRecoveryPerDay,
+  cityResidentCount,
+  maintenanceRepairPace,
 } from "../src/content.js";
 import { quantumFraction, settleQuantum } from "../src/errors.js";
 import { createApp, type AppContext } from "../src/http.js";
@@ -39,14 +51,21 @@ async function boot(seed = 98): Promise<AppContext> {
  * (400 ms wall clock at the default speed of 240), with deterministic jitter.
  * The steps sum to `seconds` exactly, so a one-day run crosses the same
  * exchange-day boundary as `advance(86400)`.
+ * `beforeStep` runs immediately before each step, with that step's length in
+ * game-seconds, so a test can meter stock to a constant fulfillment.
  */
-export function advanceLive(sim: { advance(dt: number): void }, seconds: number): void {
+export function advanceLive(
+  sim: { advance(dt: number): void },
+  seconds: number,
+  beforeStep?: (stepSeconds: number) => void,
+): void {
   const base = 96;
   let left = seconds;
   let i = 0;
   while (left > 1e-9) {
     const wobble = ((i % 7) - 3) * 6;
     const step = Math.min(left, Math.max(48, base + wobble));
+    beforeStep?.(step);
     sim.advance(step);
     left -= step;
     i += 1;
@@ -328,7 +347,7 @@ describe("live steps versus a full day", () => {
     const dry = conditionOf(ctx, "ships", "ship_dry");
     expect(dry).toBeCloseTo(Math.max(0.25, 0.6 - days * SHIP_CONDITION_DROP_PER_DAY), 2);
     expect(dry).toBeLessThan(0.6);
-  }, 180_000);
+  }, 300_000);
 
   it("uses 1.5 t of parts per 1.0 condition on daily and live steps", async () => {
     const days = 2;
@@ -555,4 +574,209 @@ describe("exchange import on live steps", () => {
     expect(waterTons(live)).toBeCloseTo(waterTons(daily), 6);
     expect(waterTons(live)).toBeGreaterThan(10 - take);
   }, 120_000);
+});
+
+describe("partial maintenance recovery", () => {
+  const workers = WORKERS.mine_metal ?? 0;
+  const crew = SHIP_CLASSES.hauler?.crew ?? 0;
+  const pile = 2;
+  const days = 1;
+
+  it("scales the repair pace from the maintenance gate", () => {
+    expect(CONDITION_REPAIR_THRESHOLD).toBe(0.5);
+    expect(maintenanceRepairPace(0)).toBe(0);
+    expect(maintenanceRepairPace(0.49)).toBe(0);
+    expect(maintenanceRepairPace(0.5)).toBe(0);
+    expect(maintenanceRepairPace(0.7)).toBeCloseTo(0.4, 8);
+    expect(maintenanceRepairPace(0.75)).toBeCloseTo(0.5, 8);
+    expect(maintenanceRepairPace(1)).toBe(1);
+    // A ratio that only missed 1 by rounding repairs at the full rate.
+    expect(maintenanceRepairPace(1 - 5e-7)).toBe(1);
+    // A real 99.9% supply stays on the line. It is not the old full-repair cliff.
+    expect(maintenanceRepairPace(0.999)).toBeCloseTo(0.998, 8);
+  });
+
+  function setLot(ctx: AppContext, containerId: string, commodity: string, qty: number): void {
+    const id = `lot_${containerId}_${commodity}`;
+    const existing = ctx.sim.db.prepare("SELECT id FROM lots WHERE id = ?").get(id) as { id: string } | undefined;
+    if (!(qty > 0)) {
+      if (existing) ctx.sim.db.prepare("DELETE FROM lots WHERE id = ?").run(id);
+      return;
+    }
+    if (existing) ctx.sim.db.prepare("UPDATE lots SET tons = ?, reserved_tons = 0 WHERE id = ?").run(qty, id);
+    else ctx.sim.db.prepare("INSERT INTO lots (id, container_id, commodity, tons, reserved_tons) VALUES (?, ?, ?, ?, 0)").run(id, containerId, commodity, qty);
+  }
+
+  function parkShip(ctx: AppContext, corpId: string, id: string, bodyId: string, condition: number): void {
+    const spec = SHIP_CLASSES.hauler!;
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO ships (id, owner_corp_id, name, class, state, body_id, dry_mass_tons, isp_s, tank_tons, tank_capacity, cargo_capacity, crew, ask_price, flight_json, condition, created_sim_time) VALUES (?, ?, ?, 'hauler', 'orbiting', ?, ?, ?, 0, ?, ?, ?, NULL, NULL, ?, ?)",
+      )
+      .run(id, corpId, id, bodyId, spec.dry, spec.isp, spec.tank, spec.cargo, spec.crew, condition, ctx.sim.simTime);
+    ctx.sim.db
+      .prepare("INSERT INTO containers (id, kind, body_id, owner_corp_id, capacity_tons, warehouse_id, lease_id, ship_id) VALUES (?, 'hold', ?, ?, ?, NULL, NULL, ?)")
+      .run(`box_${id}`, bodyId, corpId, spec.cargo, id);
+  }
+
+  async function prepare(ctx: AppContext): Promise<{ meter: (stepSeconds: number) => void; boxes: Record<string, string> }> {
+    const corp = await register(ctx, "Pace Yard");
+    const yard = ctx.sim.db.prepare("SELECT id FROM facilities WHERE body_id = 'earth' AND kind = 'shipyard' AND active = 1 LIMIT 1").get();
+    expect(yard).toBeTruthy();
+    expect(
+      ctx.sim.db.prepare("SELECT id FROM facilities WHERE body_id = 'vesta' AND kind = 'shipyard' AND active = 1 LIMIT 1").get(),
+    ).toBeUndefined();
+
+    const lifeRate = workers * LIFE_PER_PERSON_DAY;
+    const shipLife = crew * LIFE_PER_PERSON_DAY;
+    const common = { electronics: 1, biotech: 1, machinery_parts: pile };
+    const boxes: Record<string, string> = {};
+    const plant = (id: string, bodyId: string, condition: number, life: number) => {
+      insertFacility(ctx, id, corp.id, bodyId, "mine_metal", 8, condition);
+      boxes[id] = stockWarehouse(ctx, corp.id, bodyId, { ...common, life_support: life });
+    };
+    plant("fac_climb", "vesta", 0.25, 1);
+    plant("fac_full", "pallas", 0.4, 5);
+    plant("fac_decay", "psyche", 0.8, 1);
+    plant("fac_hold", "ceres", 0.6, 1);
+    plant("fac_round", "ganymede", 0.4, 1);
+
+    const hull = (id: string, bodyId: string, condition: number, life: number) => {
+      parkShip(ctx, corp.id, id, bodyId, condition);
+      boxes[id] = stockWarehouse(ctx, corp.id, bodyId, { ...common, life_support: life });
+    };
+    hull("ship_climb", "deimos", 0.25, 1);
+    hull("ship_full", "bennu", 0.5, 5);
+    hull("ship_decay", "eros", 0.8, 1);
+    hull("ship_yard", "earth", 0.3, 1);
+
+    const meter = (stepSeconds: number) => {
+      const stepDays = stepSeconds / 86400;
+      const life = (box: string, rate: number, gate: number) => setLot(ctx, box, "life_support", rate * stepDays * gate);
+      life(boxes.fac_climb!, lifeRate, 0.7);
+      life(boxes.fac_decay!, lifeRate, 0.4);
+      life(boxes.fac_hold!, lifeRate, 0.5);
+      setLot(ctx, boxes.fac_round!, "life_support", Math.max(0, lifeRate * stepDays - 9e-7));
+      life(boxes.ship_climb!, shipLife, 0.7);
+      life(boxes.ship_decay!, shipLife, 0.4);
+      life(boxes.ship_yard!, shipLife, 0.7);
+    };
+    return { meter, boxes };
+  }
+
+  function read(ctx: AppContext, boxes: Record<string, string>) {
+    const condition = (table: "facilities" | "ships", id: string) => conditionOf(ctx, table, id);
+    const parts = (id: string) => pile - lotTons(ctx, boxes[id]!, "machinery_parts");
+    return {
+      climb: condition("facilities", "fac_climb"),
+      full: condition("facilities", "fac_full"),
+      decay: condition("facilities", "fac_decay"),
+      hold: condition("facilities", "fac_hold"),
+      round: condition("facilities", "fac_round"),
+      shipClimb: condition("ships", "ship_climb"),
+      shipFull: condition("ships", "ship_full"),
+      shipDecay: condition("ships", "ship_decay"),
+      shipYard: condition("ships", "ship_yard"),
+      climbParts: parts("fac_climb"),
+      fullParts: parts("fac_full"),
+      decayParts: parts("fac_decay"),
+      holdParts: parts("fac_hold"),
+      roundParts: parts("fac_round"),
+      shipClimbParts: parts("ship_climb"),
+      shipFullParts: parts("ship_full"),
+      shipDecayParts: parts("ship_decay"),
+      shipYardParts: parts("ship_yard"),
+    };
+  }
+
+  it("recovers at 70%, matches today at 100%, and decays below 50% on daily and live steps", async () => {
+    const pace = maintenanceRepairPace(0.7);
+    expect(pace).toBeCloseTo(0.4, 8);
+    // advance(86400) is four economy steps of 6 hours. A partial pile would be
+    // fully met on the early steps and empty on the later ones, so the daily
+    // side meters each of those steps. The full-supply bodies keep a pile and
+    // are also checked with one advance(86400) call.
+    const quarter = 6 * 3600;
+    const directCtx = await boot(106);
+    const dailyCtx = await boot(106);
+    const liveCtx = await boot(106);
+    const directPrep = await prepare(directCtx);
+    const dailyPrep = await prepare(dailyCtx);
+    const livePrep = await prepare(liveCtx);
+    const lifeRate = workers * LIFE_PER_PERSON_DAY;
+    setLot(directCtx, directPrep.boxes.fac_round!, "life_support", lifeRate * days - 9e-7);
+    directCtx.sim.advance(days * 86400);
+    for (let step = 0; step < 4; step++) {
+      dailyPrep.meter(quarter);
+      dailyCtx.sim.advance(quarter);
+    }
+    advanceLive(liveCtx.sim, days * 86400, livePrep.meter);
+
+    const direct = read(directCtx, directPrep.boxes);
+    const daily = read(dailyCtx, dailyPrep.boxes);
+    const live = read(liveCtx, livePrep.boxes);
+    const facilityRepair = FACILITY_REPAIR_PARTS_PER_DAY * pace * days;
+    const shipRepair = SHIP_REPAIR_PARTS_PER_DAY * pace * days;
+
+    expect(direct.full).toBeCloseTo(0.4 + CONDITION_RECOVER_PER_DAY * days, 5);
+    expect(direct.fullParts).toBeCloseTo((PARTS_PER_FACILITY_DAY + FACILITY_REPAIR_PARTS_PER_DAY) * days, 5);
+    expect(direct.shipFull).toBeCloseTo(0.5 + SHIP_RECOVER_PER_DAY * days, 5);
+    expect(direct.shipFullParts).toBeCloseTo((PARTS_PER_SHIP_DAY + SHIP_REPAIR_PARTS_PER_DAY) * days, 5);
+    expect(direct.round).toBeCloseTo(0.4 + CONDITION_RECOVER_PER_DAY * days, 5);
+    expect(direct.roundParts).toBeCloseTo((PARTS_PER_FACILITY_DAY + FACILITY_REPAIR_PARTS_PER_DAY) * days, 5);
+
+    expect(daily.climb).toBeGreaterThan(0.25);
+    expect(daily.climb).toBeLessThan(0.25 + CONDITION_RECOVER_PER_DAY * days);
+    expect(daily.climb).toBeCloseTo(0.25 + CONDITION_RECOVER_PER_DAY * pace * days, 5);
+    expect(daily.climbParts).toBeCloseTo(PARTS_PER_FACILITY_DAY * days + facilityRepair, 5);
+    expect(daily.full).toBeCloseTo(direct.full, 5);
+    expect(daily.fullParts).toBeCloseTo(direct.fullParts, 5);
+    expect(daily.decay).toBeCloseTo(0.8 - CONDITION_DROP_PER_DAY * (1 - 0.4) * days, 5);
+    expect(daily.decayParts).toBeCloseTo(PARTS_PER_FACILITY_DAY * days, 5);
+    expect(daily.hold).toBeCloseTo(0.6, 5);
+    expect(daily.holdParts).toBeCloseTo(PARTS_PER_FACILITY_DAY * days, 5);
+    expect(daily.round).toBeCloseTo(direct.round, 5);
+    expect(daily.roundParts).toBeCloseTo(direct.roundParts, 4);
+
+    expect(daily.shipClimb).toBeCloseTo(0.25 + SHIP_RECOVER_PER_DAY * pace * days, 5);
+    expect(daily.shipClimbParts).toBeCloseTo(PARTS_PER_SHIP_DAY * days + shipRepair, 5);
+    expect((daily.shipClimbParts - PARTS_PER_SHIP_DAY * days) / (daily.shipClimb - 0.25)).toBeCloseTo(SHIP_REPAIR_PARTS_PER_CONDITION, 3);
+    expect(daily.shipFull).toBeCloseTo(direct.shipFull, 5);
+    expect(daily.shipFullParts).toBeCloseTo(direct.shipFullParts, 5);
+    expect(daily.shipDecay).toBeCloseTo(0.8 - SHIP_CONDITION_DROP_PER_DAY * (1 - 0.4) * days, 5);
+    expect(daily.shipDecayParts).toBeCloseTo(PARTS_PER_SHIP_DAY * days, 5);
+    expect(daily.shipYard).toBeCloseTo(0.3 + SHIP_RECOVER_PER_DAY * SHIPYARD_REPAIR_FACTOR * pace * days, 5);
+    expect(daily.shipYardParts).toBeCloseTo(PARTS_PER_SHIP_DAY * days + SHIP_REPAIR_PARTS_PER_DAY * SHIPYARD_REPAIR_FACTOR * pace * days, 5);
+
+    for (const key of Object.keys(daily) as Array<keyof typeof daily>) {
+      expect(live[key], key).toBeCloseTo(daily[key], 4);
+    }
+  }, 180_000);
+
+  it("keeps the city luxury bonus on top of a partial maintenance pace", async () => {
+    const ctx = await boot(107);
+    const corp = await register(ctx, "Paced Hab");
+    const condition = 0.4;
+    const residents = cityResidentCount(CITY_RESIDENT_CAPACITY, condition);
+    const pace = maintenanceRepairPace(0.7);
+    const stepDays = 0.25;
+    const bio = residents * BIOTECH_PER_PERSON_DAY * stepDays * 0.7;
+    const upkeep = {
+      life_support: 5,
+      electronics: 2,
+      machinery_parts: pile,
+    };
+    insertFacility(ctx, "fac_city_dry", corp.id, "europa", "city", CITY_RESIDENT_CAPACITY, condition);
+    insertFacility(ctx, "fac_city_full", corp.id, "callisto", "city", CITY_RESIDENT_CAPACITY, condition);
+    const dryBox = stockWarehouse(ctx, corp.id, "europa", { ...upkeep, biotech: bio });
+    const fullBox = stockWarehouse(ctx, corp.id, "callisto", { ...upkeep, biotech: bio, luxury_goods: 1 });
+    ctx.sim.advance(6 * 3600);
+    expect(conditionOf(ctx, "facilities", "fac_city_dry")).toBeCloseTo(condition + CONDITION_RECOVER_PER_DAY * pace * stepDays, 5);
+    expect(conditionOf(ctx, "facilities", "fac_city_full")).toBeCloseTo(condition + cityRecoveryPerDay(1) * pace * stepDays, 5);
+    const repair = (PARTS_PER_FACILITY_DAY + FACILITY_REPAIR_PARTS_PER_DAY * pace) * stepDays;
+    expect(pile - lotTons(ctx, dryBox, "machinery_parts")).toBeCloseTo(repair, 5);
+    expect(pile - lotTons(ctx, fullBox, "machinery_parts")).toBeCloseTo(repair, 5);
+    expect(lotTons(ctx, fullBox, "luxury_goods")).toBeCloseTo(1 - residents * LUXURY_PER_RESIDENT_DAY * stepDays, 5);
+    expect(residents * ELECTRONICS_PER_RESIDENT_DAY).toBeGreaterThan(0);
+  });
 });

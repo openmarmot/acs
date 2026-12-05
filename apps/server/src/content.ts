@@ -265,19 +265,28 @@ export const OFFER_EXPIRING_SOON_S = 86400;
 /** Facility condition never falls below this. Output scales with condition. */
 export const CONDITION_FLOOR = 0.25;
 /**
+ * Maintenance gate at which decay stops and recovery starts.
+ * Below this, condition decays by CONDITION_DROP_PER_DAY * (1 - gate) and does not recover.
+ * At this value condition holds. At 1, recovery is the full daily rate.
+ * Cities use their own gate (life, parts, biotech, and electronics) against this same threshold.
+ */
+export const CONDITION_REPAIR_THRESHOLD = 0.5;
+/**
  * Condition lost per game-day when maintenance fulfillment is 0.
  * Maintenance fulfillment is the minimum of life_support and routine machinery_parts fulfillment.
- * The loss is scaled by (1 - fulfillment).
+ * Below CONDITION_REPAIR_THRESHOLD the loss is scaled by (1 - fulfillment). At or above it there is no decay.
  */
 export const CONDITION_DROP_PER_DAY = 0.1;
 /**
- * Condition recovered per game-day when the extra repair draw of machinery_parts is fully met.
- * The gain is scaled by the fraction of that draw that landed.
+ * Condition recovered per game-day when maintenance fulfillment is 1 and the extra repair draw is fully met.
+ * Between CONDITION_REPAIR_THRESHOLD and 1 the rate is this times (fulfillment - threshold) / (1 - threshold),
+ * then times the fraction of the repair draw that landed. The city luxury bonus multiplies this rate.
  */
 export const CONDITION_RECOVER_PER_DAY = 0.02;
 /**
  * Extra machinery_parts one active facility draws per game-day while it is below condition 1
- * and both routine life_support and machinery_parts draws are met. A facility already at 1 draws none.
+ * and maintenance fulfillment is 1. The draw scales by maintenanceRepairPace.
+ * A facility already at 1 draws none. At the repair threshold the draw is 0.
  */
 export const FACILITY_REPAIR_PARTS_PER_DAY = 0.2;
 /**
@@ -317,6 +326,22 @@ export const LUXURY_MINT_BONUS = 0.25;
 function clampUnit(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
   return Math.min(1, value);
+}
+
+/**
+ * Fraction of the full repair rate at this maintenance gate, in [0, 1].
+ * 0 below CONDITION_REPAIR_THRESHOLD and at the threshold. 1 at full maintenance.
+ * Linear in between: (gate - threshold) / (1 - threshold).
+ * A gate within 1e-6 of 1 counts as full, so a fulfillment ratio that only
+ * missed full because of tons() rounding repairs at today's full rate.
+ * The same fraction scales the repair-parts draw.
+ */
+export function maintenanceRepairPace(gate: number): number {
+  if (!Number.isFinite(gate)) return 0;
+  const clamped = Math.min(1, Math.max(0, gate));
+  if (clamped >= 1 - 1e-6) return 1;
+  if (clamped < CONDITION_REPAIR_THRESHOLD) return 0;
+  return (clamped - CONDITION_REPAIR_THRESHOLD) / (1 - CONDITION_REPAIR_THRESHOLD);
 }
 
 /** Luxury drawn divided by luxury need, in [0, 1]. A need of 0 is fulfillment 0, so the bonuses stay off. */
@@ -444,14 +469,15 @@ export const SHIP_CONDITION_FLOOR = 0.25;
 /**
  * Condition lost per game-day when ship upkeep fulfillment is 0.
  * Upkeep fulfillment is the minimum of life_support and routine machinery_parts fulfillment.
- * The loss is scaled by (1 - fulfillment).
+ * Below CONDITION_REPAIR_THRESHOLD the loss is scaled by (1 - fulfillment). At or above it there is no decay.
  */
 export const SHIP_CONDITION_DROP_PER_DAY = 0.05;
 /** Natural mechanical wear per game-day while a ship is in transit, before spare parts offset it. */
 export const SHIP_TRANSIT_WEAR_PER_DAY = 0.001;
 /**
- * Condition recovered per game-day at a port when the repair draw of machinery_parts is fully met.
- * An active shipyard on that body, any owner, doubles this rate.
+ * Condition recovered per game-day at a port when upkeep fulfillment is 1 and the repair draw is fully met.
+ * Between CONDITION_REPAIR_THRESHOLD and 1 the rate is this times maintenanceRepairPace.
+ * An active shipyard on that body, any owner, doubles this rate. The pace scales the doubled rate too.
  */
 export const SHIP_RECOVER_PER_DAY = 0.05;
 /**
@@ -462,7 +488,8 @@ export const SHIP_RECOVER_PER_DAY = 0.05;
 export const SHIP_REPAIR_PARTS_PER_CONDITION = 1.5;
 /**
  * Extra machinery_parts one orbiting ship draws per game-day while it is below condition 1
- * and both routine life_support and machinery_parts draws are met. A ship already at 1 draws none.
+ * and upkeep fulfillment is 1. The draw scales by maintenanceRepairPace.
+ * A ship already at 1 draws none. At the repair threshold the draw is 0.
  * An active shipyard on that body doubles the draw, matching the doubled recovery rate.
  * SHIP_REPAIR_PARTS_PER_CONDITION * SHIP_RECOVER_PER_DAY, so 1.5 t restores 1.0 condition.
  */
@@ -1023,7 +1050,7 @@ export function worldRules(): Record<string, unknown> {
           condition: LEGACY_FACILITY_CONDITION[row.corp] ?? 1,
           residents: cityResidentCount(CITY_RESIDENT_CAPACITY, LEGACY_FACILITY_CONDITION[row.corp] ?? 1),
         })),
-        note: "A city is a facility. It takes a site bay and is built, owned, bought, sold, and repaired like any other plant. It cannot be scrapped: scrappable.city is false. Sell it or let it decay to the condition floor. Effective residents are round(capacity * condition) on active cities. A new corporation starts with no cities. Unmet demand does not delete residents. Seeded cities use the same legacy condition as that corporation's other plants. workersByFacility.city is 0: residents are not workers. Residents draw life_support and biotech at the per-person rates, and electronics at electronicsTonnesPerResidentPerDay, from the owner's stock on that body. A city does not post orders. On each body, min(local facility workers, effective residents) of those workers are billed at (1 - laborPoolPayrollRelief) pay. Crews and residents pay the full rate. The census still counts every person. Residents also draw luxury_goods at luxuryTonnesPerResidentPerDay from the owner's stock on that body. Cities do not post orders for it. Luxury fulfillment is luxury drawn divided by that need, from 0 to 1, and 0 when the need is 0. Every active city that owner has on the body shares one draw, so each city's fulfillment is that shared ratio. A luxury shortage does not lower condition. While a city is repairing, its recovery is recoveryPerDay times (1 + luxuryRecoveryBonus * fulfillment), still scaled by the fraction of the repair draw that landed. Its resident mint is mintPerResidentDay times (1 + luxuryMintBonus * fulfillment), and that bonus shares the purse cap.",
+        note: "A city is a facility. It takes a site bay and is built, owned, bought, sold, and repaired like any other plant. It cannot be scrapped: scrappable.city is false. Sell it or let it decay to the condition floor. Effective residents are round(capacity * condition) on active cities. A new corporation starts with no cities. Unmet demand does not delete residents. Seeded cities use the same legacy condition as that corporation's other plants. workersByFacility.city is 0: residents are not workers. Residents draw life_support and biotech at the per-person rates, and electronics at electronicsTonnesPerResidentPerDay, from the owner's stock on that body. A city does not post orders. On each body, min(local facility workers, effective residents) of those workers are billed at (1 - laborPoolPayrollRelief) pay. Crews and residents pay the full rate. The census still counts every person. Residents also draw luxury_goods at luxuryTonnesPerResidentPerDay from the owner's stock on that body. Cities do not post orders for it. Luxury fulfillment is luxury drawn divided by that need, from 0 to 1, and 0 when the need is 0. Every active city that owner has on the body shares one draw, so each city's fulfillment is that shared ratio. A luxury shortage does not lower condition. While maintenance is at or above repairThreshold, a city's recovery is recoveryPerDay times (1 + luxuryRecoveryBonus * fulfillment) times (maintenance - repairThreshold) / (1 - repairThreshold), still scaled by the fraction of the repair draw that landed. The luxury bonus stays on top of that pace. At maintenance 1 the pace is 1, so fulfillment 0 uses recoveryPerDay and fulfillment 1 uses recoveryPerDay times (1 + luxuryRecoveryBonus). Its resident mint is mintPerResidentDay times (1 + luxuryMintBonus * fulfillment), and that bonus shares the purse cap.",
       },
       efficiency: {
         electronicsPenaltyAtZeroFulfillment: ELEC_OUTPUT_PENALTY,
@@ -1046,10 +1073,11 @@ export function worldRules(): Record<string, unknown> {
     upkeep: {
       machineryPartsTonnesPerFacilityPerDay: PARTS_PER_FACILITY_DAY,
       machineryPartsTonnesPerShipPerDay: PARTS_PER_SHIP_DAY,
-      note: "Routine draw from containers at the body's storage. Ships in transit draw life_support, electronics, and machinery_parts from the hold and do not change facility condition. Unmet facility machinery_parts lowers maintenance fulfillment. See condition. Ship wear, in-transit spare parts, and port repair are shipCondition. Repair parts are a further draw: a facility or an orbiting ship below condition 1 draws them only after both routine life_support and machinery_parts draws are met, and a ship in transit draws spare machinery_parts from its hold to offset that tick's transit wear.",
+      note: "Routine draw from containers at the body's storage. Ships in transit draw life_support, electronics, and machinery_parts from the hold and do not change facility condition. Unmet facility machinery_parts lowers maintenance fulfillment. See condition. Ship wear, in-transit spare parts, and port repair are shipCondition. Repair parts are a further draw: a facility or an orbiting ship below condition 1 draws them only while maintenance is above repairThreshold, scaled by (maintenance - repairThreshold) / (1 - repairThreshold), after both routine life_support and machinery_parts draws are met. A ship in transit draws spare machinery_parts from its hold to offset that tick's transit wear, and that draw does not use repairThreshold.",
     },
     condition: {
       floor: CONDITION_FLOOR,
+      repairThreshold: CONDITION_REPAIR_THRESHOLD,
       dropPerDayAtZeroMaintenance: CONDITION_DROP_PER_DAY,
       recoveryPerDay: CONDITION_RECOVER_PER_DAY,
       cityLuxuryRecoveryBonus: LUXURY_RECOVERY_BONUS,
@@ -1059,7 +1087,7 @@ export function worldRules(): Record<string, unknown> {
         { owner: "Luna Compact", bodyId: "moon", condition: LEGACY_FACILITY_CONDITION["Luna Compact"] },
         { owner: "Mars Authority", bodyId: "mars", condition: LEGACY_FACILITY_CONDITION["Mars Authority"] },
       ],
-      note: "Facility output scales with condition and with population.efficiency. Maintenance fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. A city's maintenance is that minimum, and also biotech fulfillment and electronics fulfillment, because a city consumes those per resident. When maintenance is below 1, every active facility there loses condition by dropPerDayAtZeroMaintenance * days * (1 - maintenance fulfillment), and not below floor. Recovery runs only when the fulfillments that facility uses are met. Each active facility below 1 then draws up to repairPartsTonnesPerFacilityPerDay extra machinery_parts, and condition rises by recoveryPerDay * days * (repair drawn / repair needed), up to 1. If that extra draw is 0, condition holds. A facility already at 1 does not draw repair parts. Electronics and biotech shortages do not move condition of a plant that is not a city. A newly built facility starts at 1. legacySeed is the condition of plants placed at the start of a world, including seeded cities. A repairing city multiplies recoveryPerDay by (1 + cityLuxuryRecoveryBonus * luxury fulfillment). Fulfillment 0 uses recoveryPerDay unchanged. Luxury goods are not part of maintenance, and a shortage of them never lowers condition.",
+      note: "Facility output scales with condition and with population.efficiency. Maintenance fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. A city's maintenance is that minimum, and also biotech fulfillment and electronics fulfillment, because a city consumes those per resident. When maintenance is below repairThreshold, every active facility there loses condition by dropPerDayAtZeroMaintenance * days * (1 - maintenance fulfillment), and not below floor, and it does not recover. At or above repairThreshold there is no decay. A facility below 1 draws extra machinery_parts up to repairPartsTonnesPerFacilityPerDay * days * (maintenance - repairThreshold) / (1 - repairThreshold), and condition rises by recoveryPerDay * days * that same factor * (repair drawn / repair needed), up to 1. At repairThreshold the factor is 0, so condition holds and no repair parts are drawn. At maintenance 1 the factor is 1, which is the full recovery rate. If that extra draw is 0, condition holds. A facility already at 1 does not draw repair parts. A maintenance fulfillment within 1e-6 of 1, including a shortfall that is only tons() rounding, uses factor 1. Electronics and biotech shortages do not move condition of a plant that is not a city. A newly built facility starts at 1. legacySeed is the condition of plants placed at the start of a world, including seeded cities. A city at or above repairThreshold multiplies recoveryPerDay by (1 + cityLuxuryRecoveryBonus * luxury fulfillment) and then by the maintenance factor. Fulfillment 0 uses recoveryPerDay unchanged before that factor. Luxury goods are not part of maintenance, and a shortage of them never lowers condition.",
     },
     shipCondition: {
       floor: SHIP_CONDITION_FLOOR,
@@ -1080,7 +1108,7 @@ export function worldRules(): Record<string, unknown> {
         { owner: "Luna Compact", condition: LEGACY_SHIP_CONDITION["Luna Compact"] },
         { owner: "Mars Authority", condition: LEGACY_SHIP_CONDITION["Mars Authority"] },
       ],
-      note: "Ship condition stays in [floor, 1]. A ship built later starts at 1. legacySeed is the condition of hulls placed at the start of a world. While orbiting, upkeep fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. When it is below 1, the ship loses condition by dropPerDayAtZeroUpkeep * days * (1 - upkeep fulfillment), and not below floor. While in transit, each tick wears the hull by transitWearPerDay * days. After that tick's routine life_support and machinery_parts hold draws are met, the ship draws spare machinery_parts from its own hold to cancel the wear, at repairPartsTonnesPerCondition tonnes per 1.0 condition. Machinery_parts still required for routine upkeep through the rest of the filed coast are not spare and are not spent on this draw. If the spare runs short, the uncovered fraction of that tick's wear applies. The draw does not raise condition above the condition at departure. The same upkeep drop applies when a routine life_support or machinery_parts hold draw is short. Electronics shortages do not move ship condition, and ships in transit do not draw biotech. A hull already at floor does not draw transit repair parts. Recovery that raises condition runs only while orbiting, condition is below 1, and both routine draws are met. The ship then draws up to repairPartsTonnesPerDay extra machinery_parts from local storage (shipyardRepairPartsTonnesPerDay when any active shipyard stands on that body, any owner). Both daily rates are repairPartsTonnesPerCondition times the matching recovery rate, and the shipyard factor doubles recovery and the parts draw together. Condition rises by recoveryPerDay * days * (repair drawn / repair needed), or shipyardRecoveryPerDay when that yard is present, up to 1. If that extra draw is 0, condition holds. A ship already at 1 does not draw port repair parts. Low condition never blocks departure. effectiveIsp and effectiveAccel scale the nameplate ratings. Quote and launch both burn with effectiveIsp and stretch the Lambert coast by 1 / accelFactor, so a worn hull burns more propellant and takes longer than a fresh hull of the same class on the same leg. Each quoted leg and the launch response also report arrivalConditionWithParts and arrivalConditionWithoutParts for that coast. The first spends the hold's current spare machinery_parts on transit wear. The second does not. At condition 1 both thrust factors are 1.",
+      note: "Ship condition stays in [floor, 1]. A ship built later starts at 1. legacySeed is the condition of hulls placed at the start of a world. While orbiting, upkeep fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. Below condition.repairThreshold, the ship loses condition by dropPerDayAtZeroUpkeep * days * (1 - upkeep fulfillment), and not below floor, with no recovery. At or above repairThreshold there is no decay. The pace is (upkeep - repairThreshold) / (1 - repairThreshold): 0 at the threshold, 1 at full upkeep. A fulfillment within 1e-6 of 1 counts as full. While in transit, each tick wears the hull by transitWearPerDay * days. After that tick's routine life_support and machinery_parts hold draws are met, the ship draws spare machinery_parts from its own hold to cancel the wear, at repairPartsTonnesPerCondition tonnes per 1.0 condition. Machinery_parts still required for routine upkeep through the rest of the filed coast are not spare and are not spent on this draw. If the spare runs short, the uncovered fraction of that tick's wear applies. The draw does not raise condition above the condition at departure. The same upkeep drop applies when a routine life_support or machinery_parts hold draw is short. In-transit wear does not use repairThreshold. Electronics shortages do not move ship condition, and ships in transit do not draw biotech. A hull already at floor does not draw transit repair parts. Recovery that raises condition runs only while orbiting, condition is below 1, and upkeep is above repairThreshold. The ship then draws up to repairPartsTonnesPerDay * pace extra machinery_parts from local storage (shipyardRepairPartsTonnesPerDay * pace when any active shipyard stands on that body, any owner). Both daily rates are repairPartsTonnesPerCondition times the matching recovery rate, and the shipyard factor doubles recovery and the parts draw together. The pace scales both. Condition rises by recoveryPerDay * pace * days * (repair drawn / repair needed), or shipyardRecoveryPerDay * pace when that yard is present, up to 1. If that extra draw is 0, condition holds. A ship already at 1 does not draw port repair parts. Low condition never blocks departure. effectiveIsp and effectiveAccel scale the nameplate ratings. Quote and launch both burn with effectiveIsp and stretch the Lambert coast by 1 / accelFactor, so a worn hull burns more propellant and takes longer than a fresh hull of the same class on the same leg. Each quoted leg and the launch response also report arrivalConditionWithParts and arrivalConditionWithoutParts for that coast. The first spends the hold's current spare machinery_parts on transit wear. The second does not. At condition 1 both thrust factors are 1.",
     },
     depositsNote:
       "Deposits do not deplete. Mine output in tonnes per day is capacity * richness * condition * population.efficiency. Richness 0, or a missing deposit, means that mine cannot be built on that body. GET /api/world/bodies lists richness and depositsDeplete: false.",

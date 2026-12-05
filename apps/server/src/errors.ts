@@ -47,7 +47,7 @@ export interface QuantumMove {
  * A live tick is about 96 game-seconds. Upkeep for a small crew is a few millionths
  * of a tonne, and `tons()` either shrinks that or rounds it to zero. Summing the
  * rounded draws then misses a real fraction of the daily rate, and a fulfillment
- * ratio built from the rounded draw falls short of a 0.999 gate. The remainder
+ * ratio built from the rounded draw falls short of full maintenance. The remainder
  * keeps the long-run total within half a micro-unit of the unrounded sum.
  *
  * `available` limits what can actually be removed. Pass `Infinity` for credits and

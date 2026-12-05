@@ -38,6 +38,7 @@ import {
   CONDITION_DROP_PER_DAY,
   CONDITION_FLOOR,
   CONDITION_RECOVER_PER_DAY,
+  CONDITION_REPAIR_THRESHOLD,
   DEFAULT_SPEED,
   DEPOSITS,
   ELEC_PER_PERSON_DAY,
@@ -868,6 +869,9 @@ describe("acs world", () => {
     expect(sheet.population.electronicsTonnesPerPersonPerDay).toBe(0.00008);
     expect(sheet.upkeep.machineryPartsTonnesPerFacilityPerDay).toBe(0.04);
     expect(sheet.condition.floor).toBe(CONDITION_FLOOR);
+    expect(sheet.condition.repairThreshold).toBe(CONDITION_REPAIR_THRESHOLD);
+    expect(sheet.condition.repairThreshold).toBe(0.5);
+    expect(sheet.condition.note).toMatch(/repairThreshold/);
     expect(sheet.condition.dropPerDayAtZeroMaintenance).toBe(CONDITION_DROP_PER_DAY);
     expect(sheet.condition.dropPerDayAtZeroMaintenance).toBe(0.1);
     expect(sheet.condition.recoveryPerDay).toBe(CONDITION_RECOVER_PER_DAY);
@@ -3929,6 +3933,7 @@ describe("local exchange", () => {
     expect(recipes.exampleResponse.localExchange.mintPurseCapPerSite).toBe(10_000);
     expect(recipes.exampleResponse.condition).toMatchObject({
       floor: 0.25,
+      repairThreshold: 0.5,
       dropPerDayAtZeroMaintenance: 0.1,
       recoveryPerDay: 0.02,
       repairPartsTonnesPerFacilityPerDay: 0.2,
@@ -5863,6 +5868,8 @@ describe("ship condition, transit wear, and port repair", () => {
         { owner: "Mars Authority", condition: 0.55 },
       ],
     });
+    expect(rules.json().shipCondition.note).toMatch(/repairThreshold/);
+    expect(rules.json().condition.repairThreshold).toBe(0.5);
     expect(rules.json().shipCondition.effectiveIsp).toMatch(/0\.6 \+ 0\.4 \* condition/);
     expect(rules.json().shipCondition.effectiveAccel).toMatch(/0\.5 \+ 0\.5 \* condition/);
     expect(rules.json().shipClasses.hauler.accel).toBe(SHIP_CLASSES.hauler?.accel);
