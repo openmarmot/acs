@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { bodyLabel, formatTons } from "./format";
+import { OwnerChip } from "./ownerChip";
 import {
   alertsForOrder,
   bookLevels,
@@ -78,7 +79,13 @@ export function tradeBodies(siteIds: readonly string[], extraId: string | null):
   return ids.map((id) => ({ id, label: bodyLabel(id) }));
 }
 
-function BookSide(props: { levels: MarketLevel[]; best: number | null | undefined; total: number | undefined }) {
+function BookSide(props: {
+  levels: MarketLevel[];
+  best: number | null | undefined;
+  total: number | undefined;
+  colors: Record<string, string | undefined>;
+  onOpenCorp?: (corpId: string) => void;
+}) {
   if (props.levels.length === 0) {
     return <>{props.best != null ? `${formatAmount(props.best)} · ${formatTons(props.total ?? 0)} t` : "—"}</>;
   }
@@ -86,7 +93,14 @@ function BookSide(props: { levels: MarketLevel[]; best: number | null | undefine
     <>
       {props.levels.map((level) => (
         <div key={level.id ?? `${level.price}:${level.qty}`} data-market-maker={level.marketMaker ? "true" : "false"}>
-          {formatAmount(level.price)} · {formatTons(level.qty)} t · {bookOwnerLabel(level)}
+          {formatAmount(level.price)} · {formatTons(level.qty)} t ·{" "}
+          <OwnerChip
+            name={bookOwnerLabel(level)}
+            corpId={level.corpId}
+            marketMaker={level.marketMaker}
+            color={level.corpId ? props.colors[level.corpId] : null}
+            onOpen={props.onOpenCorp}
+          />
         </div>
       ))}
     </>
@@ -577,6 +591,8 @@ export function BodyMarket(props: {
   alerts: readonly string[];
   standingOrders: readonly StandingOrderView[];
   feeRate: number;
+  colors: Record<string, string | undefined>;
+  onOpenCorp?: (corpId: string) => void;
   getToken: () => string | null;
   onChanged: () => void;
   onRejected: () => void;
@@ -691,10 +707,10 @@ export function BodyMarket(props: {
                       </div>
                     )}
                     <div>
-                      Bid <BookSide levels={book.bids} best={book.depth?.bestBid} total={book.depth?.totalBidTons} />
+                      Bid <BookSide levels={book.bids} best={book.depth?.bestBid} total={book.depth?.totalBidTons} colors={props.colors} onOpenCorp={props.onOpenCorp} />
                     </div>
                     <div>
-                      Ask <BookSide levels={book.asks} best={book.depth?.bestAsk} total={book.depth?.totalAskTons} />
+                      Ask <BookSide levels={book.asks} best={book.depth?.bestAsk} total={book.depth?.totalAskTons} colors={props.colors} onOpenCorp={props.onOpenCorp} />
                     </div>
                   </td>
                 </tr>

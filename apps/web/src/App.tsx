@@ -717,6 +717,8 @@ export function App() {
             alerts={ownedBriefing?.alerts ?? []}
             standingOrders={ownedBriefing?.standingOrders ?? []}
             feeRate={readFeeRate(market?.fee)}
+            colors={corpColors}
+            onOpenCorp={(id) => present(openCorpDossier(id))}
             getToken={() => controlToken.current}
             onChanged={afterTrade}
             onRejected={() => forgetControl(TOKEN_REJECTED)}
@@ -858,11 +860,13 @@ export function App() {
       {panels.markets && (
         <MarketsOverview
           esc={modal == null}
+          colors={corpColors}
           onClose={() => present(closedPanels())}
           onFocus={(id) => {
             focusBody(id);
             present(closedPanels());
           }}
+          onOpenCorp={(id) => present(openCorpDossier(id))}
         />
       )}
       {panels.system && (
