@@ -97,7 +97,6 @@ export class ShipField {
   private readonly resolution = new THREE.Vector2(1, 1);
   private anchorLive = false;
   private centerLive = false;
-  private coastLive = false;
   private hoverId: string | null = null;
   private readonly raycaster = new THREE.Raycaster();
   private readonly hitCenter = new THREE.Vector3();
@@ -148,11 +147,6 @@ export class ShipField {
   /** Ship center, for the camera. The name label sits above this. */
   framedCenter(): THREE.Vector3 | null {
     return this.centerLive ? this.shipCenter : null;
-  }
-
-  /** The highlighted ship is coasting and on screen, so the camera may follow it. */
-  framingCoast(): boolean {
-    return this.coastLive;
   }
 
   /** Pixel distance from an NDC pointer to a ship's center. Null when it is not drawn. */
@@ -464,7 +458,6 @@ export class ShipField {
     }
 
     let highlightAt: THREE.Vector3 | null = null;
-    let highlightCoasting = false;
     const seen = new Set<string>();
 
     for (const ship of opts.ships) {
@@ -522,10 +515,7 @@ export class ShipField {
       const bracket = model.group.getObjectByName("select");
       if (bracket) bracket.visible = false;
 
-      if (selected) {
-        highlightAt = this.scratch.clone();
-        highlightCoasting = coasting;
-      }
+      if (selected) highlightAt = this.scratch.clone();
     }
 
     for (const id of [...this.placed.keys()]) {
@@ -550,12 +540,10 @@ export class ShipField {
       if (visible && framedModel) this.anchor.position.y += framedModel.group.scale.x * 0.55;
       this.anchorAbs.copy(this.anchor.position);
       this.centerLive = visible;
-      this.coastLive = visible && highlightCoasting;
       this.anchorLive = visible;
     } else {
       this.anchorLive = false;
       this.centerLive = false;
-      this.coastLive = false;
     }
   }
 }
