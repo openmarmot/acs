@@ -12,6 +12,7 @@ import {
   CONDITION_DROP_PER_DAY,
   CONDITION_FLOOR,
   CONDITION_RECOVER_PER_DAY,
+  CONDITION_REPAIR_THRESHOLD,
   DEFAULT_SPEED,
   ELEC_OUTPUT_PENALTY,
   FACILITY_REPAIR_PARTS_PER_DAY,
@@ -229,6 +230,7 @@ const routes: ApiRoute[] = [
       },
       condition: {
         floor: CONDITION_FLOOR,
+        repairThreshold: CONDITION_REPAIR_THRESHOLD,
         dropPerDayAtZeroMaintenance: CONDITION_DROP_PER_DAY,
         recoveryPerDay: CONDITION_RECOVER_PER_DAY,
         cityLuxuryRecoveryBonus: LUXURY_RECOVERY_BONUS,
