@@ -329,3 +329,42 @@ describe("live steps versus a full day", () => {
     expect(dry).toBeLessThan(0.6);
   }, 180_000);
 });
+
+describe("exchange import on live steps", () => {
+  function prepareWater(ctx: AppContext): void {
+    ctx.sim.db.prepare("UPDATE body_tastes SET taste = 1 WHERE body_id = 'earth' AND commodity = 'water_ice'").run();
+    ctx.sim.db.prepare("DELETE FROM demand_events WHERE body_id = 'earth'").run();
+    ctx.sim.db
+      .prepare("INSERT INTO demand_events (body_id, commodity, kind, started_at, ends_at, days) VALUES ('earth', 'luxury_goods', 'glut', ?, ?, 30)")
+      .run(ctx.sim.simTime, ctx.sim.simTime + 30 * 86400);
+    ctx.sim.db
+      .prepare(
+        `DELETE FROM lots WHERE commodity = 'water_ice' AND container_id IN (
+           SELECT id FROM containers WHERE body_id = 'earth' AND kind IN ('warehouse_owner', 'bay')
+         )`,
+      )
+      .run();
+    ctx.sim.db.prepare("DELETE FROM body_stock WHERE body_id = 'earth' AND commodity = 'water_ice'").run();
+    ctx.sim.db.prepare("INSERT INTO body_stock (body_id, commodity, tons, reserved_tons) VALUES ('earth', 'water_ice', 10, 0)").run();
+  }
+
+  function waterTons(ctx: AppContext): number {
+    const row = ctx.sim.db.prepare("SELECT tons AS n FROM body_stock WHERE body_id = 'earth' AND commodity = 'water_ice'").get() as { n: number } | undefined;
+    return row?.n ?? 0;
+  }
+
+  it("adds the daily import once, matching advance(86400) rather than once per 96 s step", async () => {
+    const daily = await boot(105);
+    const live = await boot(105);
+    prepareWater(daily);
+    prepareWater(live);
+    daily.sim.advance(86400);
+    advanceLive(live.sim, 86400);
+
+    const take = 10 * 0.01 + 0.1;
+    const imported = 180 * 0.01;
+    expect(waterTons(daily)).toBeCloseTo(10 - take + imported, 4);
+    expect(waterTons(live)).toBeCloseTo(waterTons(daily), 6);
+    expect(waterTons(live)).toBeGreaterThan(10 - take);
+  }, 120_000);
+});
