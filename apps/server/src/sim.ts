@@ -96,9 +96,16 @@ import {
   payrollPerPersonDay,
   shipCoastRate,
   projectTransitArrival,
+  EXCHANGE_RICH_BID_FACTOR,
+  EXCHANGE_SURPLUS_BID_FACTOR,
+  EXCHANGE_SURPLUS_BID_SHARE,
+  EXCHANGE_SURPLUS_STOCK_CAP,
   exchangeAskPrice,
   exchangeBidPrice,
   exchangeBodyIds,
+  exchangePurseCap,
+  exchangeSurplusBidPrice,
+  exchangeWealthBidFactor,
   exchangeStocksCommodity,
   exchangeTargetMid,
   exchangeTargetStock,
@@ -3839,31 +3846,38 @@ export class Simulation {
   private quoteExchange(bodyId: string): void {
     const purse = this.readPurse(bodyId);
     const available = Math.max(0, tons(purse.credits - purse.reserved_credits));
-    const weights = COMMODITIES.map((commodity) => {
-      const scarcity = Math.max(0, this.stockTarget(bodyId, commodity) - this.localUnreserved(bodyId, commodity));
-      return { commodity, weight: scarcity };
+    const purseCap = exchangePurseCap(siteCapsFor(bodyId).sites);
+    const excess = Math.max(0, purse.credits - purseCap);
+    const bidFactor = exchangeWealthBidFactor(purse.credits, siteCapsFor(bodyId).sites);
+    const rows = COMMODITIES.map((commodity) => {
+      const target = this.stockTarget(bodyId, commodity);
+      const stock = this.localUnreserved(bodyId, commodity);
+      return { commodity, target, stock, scarcity: Math.max(0, target - stock) };
     });
-    let weightSum = weights.reduce((sum, row) => sum + row.weight, 0);
-    if (weightSum <= 1e-9) {
-      for (const row of weights) row.weight = 1;
-      weightSum = weights.length;
-    }
+    let weightSum = rows.reduce((sum, row) => sum + row.scarcity, 0);
+    const fallback = weightSum <= 1e-9;
+    const weights = rows.map((row) => ({ ...row, weight: fallback ? 1 : row.scarcity }));
+    if (fallback) weightSum = weights.length;
+    // Surplus bids are only for the gap the scarcity weights leave. The equal-weight fallback already covers every commodity.
+    const surplusPool = !fallback && excess > 0 ? tons(Math.min(available, excess * EXCHANGE_SURPLUS_BID_SHARE)) : 0;
+    const scarcityBudget = tons(Math.max(0, available - surplusPool));
     for (const commodity of COMMODITIES) {
       const mid = this.midPrice(bodyId, commodity);
       const ask = tons(exchangeAskPrice(mid));
-      const bid = tons(exchangeBidPrice(mid));
-      const stock = tons(Math.max(0, this.readStock(bodyId, commodity).tons - this.readStock(bodyId, commodity).reserved_tons));
+      const bid = tons(exchangeBidPrice(mid, bidFactor));
+      const held = this.readStock(bodyId, commodity);
+      const stock = tons(Math.max(0, held.tons - held.reserved_tons));
       if (stock > 1e-6 && ask > bid) this.insertExchangeOrder(bodyId, commodity, "sell", stock, ask);
     }
-    let remaining = available;
+    let remaining = scarcityBudget;
     for (const row of weights) {
       if (row.weight <= 0 || remaining <= 1e-8) continue;
       const mid = this.midPrice(bodyId, row.commodity);
-      const bid = tons(exchangeBidPrice(mid));
+      const bid = tons(exchangeBidPrice(mid, bidFactor));
       const ask = tons(exchangeAskPrice(mid));
       if (!(ask > bid) || bid <= 0) continue;
       const unit = bid * (1 + FEE);
-      const share = available * (row.weight / weightSum);
+      const share = scarcityBudget * (row.weight / weightSum);
       let qty = Math.floor((Math.min(remaining, share) / unit) * 1e6) / 1e6;
       let cost = tons(qty * unit);
       if (cost > remaining) {
@@ -3873,6 +3887,34 @@ export class Simulation {
       if (qty > 1e-6 && cost > 0 && cost <= remaining + 1e-9) {
         this.insertExchangeOrder(bodyId, row.commodity, "buy", qty, bid);
         remaining = tons(remaining - cost);
+      }
+    }
+    if (surplusPool <= 1e-9) return;
+    // Propellant is included. The exchange does not quote it on a separate book.
+    const targets = rows.filter((row) => row.scarcity <= 0);
+    if (targets.length === 0) return;
+    const share = surplusPool / targets.length;
+    let surplusLeft = surplusPool;
+    for (const row of targets) {
+      if (surplusLeft <= 1e-8) break;
+      const mid = this.midPrice(bodyId, row.commodity);
+      const bid = tons(exchangeSurplusBidPrice(mid));
+      const ask = tons(exchangeAskPrice(mid));
+      if (!(ask > bid) || bid <= 0) continue;
+      const unit = bid * (1 + FEE);
+      const budget = Math.min(surplusLeft, share);
+      const room = Math.max(0, EXCHANGE_SURPLUS_STOCK_CAP * row.target - row.stock);
+      const roomQty = Math.floor(room * 1e6) / 1e6;
+      let qty = Math.floor((budget / unit) * 1e6) / 1e6;
+      if (qty > roomQty) qty = roomQty;
+      let cost = tons(qty * unit);
+      if (cost > surplusLeft) {
+        qty = Math.min(roomQty, Math.floor((surplusLeft / unit) * 1e6) / 1e6);
+        cost = tons(qty * unit);
+      }
+      if (qty > 1e-6 && cost > 0 && cost <= surplusLeft + 1e-9) {
+        this.insertExchangeOrder(bodyId, row.commodity, "buy", qty, bid);
+        surplusLeft = tons(surplusLeft - cost);
       }
     }
   }
@@ -4669,7 +4711,53 @@ export class Simulation {
     return this.dedupeEvents(rows);
   }
 
-  private bookLevel(order: Order): { id: string; qty: number; price: number; corpId: string | null; marketMaker: boolean; ownerName: string } {
+  /**
+   * Surplus bids are exchange buys priced at the surplus factor times the current mid.
+   * Quotes are reposted whenever the mid moves, so the price match does not need its own column.
+   */
+  private isSurplusBid(order: Order): boolean {
+    if (order.exchange !== 1 || order.side !== "buy") return false;
+    const mid = this.midPrice(order.body_id, order.commodity);
+    if (!(mid > 0)) return false;
+    return Math.abs(order.price - tons(exchangeSurplusBidPrice(mid))) <= 1e-6;
+  }
+
+  private exchangeQuoteFields(bodyId: string, purseCredits: number): {
+    bidFactor: number;
+    richBidFactor: number;
+    surplusBidFactor: number;
+    surplusBidShare: number;
+    surplusStockCap: number;
+  } {
+    return {
+      bidFactor: exchangeWealthBidFactor(purseCredits, siteCapsFor(bodyId).sites),
+      richBidFactor: EXCHANGE_RICH_BID_FACTOR,
+      surplusBidFactor: EXCHANGE_SURPLUS_BID_FACTOR,
+      surplusBidShare: EXCHANGE_SURPLUS_BID_SHARE,
+      surplusStockCap: EXCHANGE_SURPLUS_STOCK_CAP,
+    };
+  }
+
+  private surplusBidStats(bodyId: string, commodity: string): { tons: number; count: number } {
+    const mid = this.midPrice(bodyId, commodity);
+    const price = tons(exchangeSurplusBidPrice(mid));
+    const rows = all<{ qty_remaining: number; price: number; exchange: number }>(
+      this.db,
+      "SELECT qty_remaining, price, exchange FROM orders WHERE body_id = ? AND commodity = ? AND side = 'buy' AND status = 'open' AND qty_remaining > 1e-8",
+      bodyId,
+      commodity,
+    );
+    let sum = 0;
+    let count = 0;
+    for (const row of rows) {
+      if (row.exchange !== 1 || Math.abs(row.price - price) > 1e-6) continue;
+      sum += row.qty_remaining;
+      count += 1;
+    }
+    return { tons: tons(sum), count };
+  }
+
+  private bookLevel(order: Order): { id: string; qty: number; price: number; corpId: string | null; marketMaker: boolean; ownerName: string; surplus: boolean } {
     const marketMaker = this.isExchange(order);
     const ownerName = marketMaker ? LOCAL_EXCHANGE_NAME : this.requireCorp(order.corp_id!).name;
     return {
@@ -4679,6 +4767,7 @@ export class Simulation {
       corpId: marketMaker ? null : order.corp_id,
       marketMaker,
       ownerName,
+      surplus: this.isSurplusBid(order),
     };
   }
 
@@ -4821,6 +4910,11 @@ export class Simulation {
         active: boolean;
         inactiveReason: "no_sites_in_use" | null;
         purse: number;
+        bidFactor: number;
+        richBidFactor: number;
+        surplusBidFactor: number;
+        surplusBidShare: number;
+        surplusStockCap: number;
         tastes: Record<string, number>;
         demandEvent: ReturnType<Simulation["demandEventView"]>;
       };
@@ -4887,6 +4981,7 @@ export class Simulation {
           active: state.active,
           inactiveReason: state.inactiveReason,
           purse: purses.get(bodyId) ?? 0,
+          ...this.exchangeQuoteFields(bodyId, purses.get(bodyId) ?? 0),
           tastes,
           demandEvent,
         },
@@ -5098,6 +5193,7 @@ export class Simulation {
       );
       const bidCount = Number(bidDepth?.n ?? 0);
       const askCount = Number(askDepth?.n ?? 0);
+      const surplus = caps.sites > 0 ? this.surplusBidStats(bodyId, commodity) : { tons: 0, count: 0 };
       commodities[commodity] = {
         referencePrice: REFERENCE_PRICES[commodity],
         midPrice: caps.sites > 0 ? this.midPrice(bodyId, commodity) : null,
@@ -5110,6 +5206,8 @@ export class Simulation {
           totalBidTons: tons(bidDepth?.tons ?? 0),
           bestBid: bidCount > 0 ? bidDepth?.best ?? null : null,
           bidCount,
+          surplusBidTons: surplus.tons,
+          surplusBidCount: surplus.count,
           totalAskTons: tons(askDepth?.tons ?? 0),
           bestAsk: askCount > 0 ? askDepth?.best ?? null : null,
           askCount,
@@ -5133,6 +5231,7 @@ export class Simulation {
         inactiveReason: state.inactiveReason,
         purse: purse.credits,
         reservedCredits: purse.reserved_credits,
+        ...this.exchangeQuoteFields(bodyId, purse.credits),
         worldSeed: this.worldSeed(),
         tastes: caps.sites > 0 ? this.tasteMap(bodyId) : {},
         demandEvent: state.active ? this.demandEventView(bodyId) : null,

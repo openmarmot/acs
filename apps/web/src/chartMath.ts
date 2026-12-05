@@ -162,6 +162,7 @@ export function barSlots(values: readonly number[], width: number, height: numbe
 export interface DepthLevel {
   price: number;
   qty: number;
+  surplus?: boolean;
 }
 
 export interface DepthPoint {

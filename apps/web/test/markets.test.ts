@@ -191,7 +191,7 @@ test("market, history, trade, and book payloads drop bad rows and recompute the 
       metal_ore: { bids: "nope", asks: null },
     },
   });
-  const bare = { id: null, corpId: null, marketMaker: false, ownerName: null };
+  const bare = { id: null, corpId: null, marketMaker: false, ownerName: null, surplus: false };
   assert.deepEqual(orderBook?.commodities.water_ice, {
     bids: [
       { price: 90, qty: 4, ...bare },
@@ -209,7 +209,7 @@ test("market, history, trade, and book payloads drop bad rows and recompute the 
       water_ice: {
         depth: { bidCount: 3, askCount: 5 },
         bids: [
-          { id: "ord_x", price: 70, qty: 40, corpId: "ignored", marketMaker: true },
+          { id: "ord_x", price: 70, qty: 40, corpId: "ignored", marketMaker: true, surplus: true },
           { id: "ord_t", price: 70, qty: 10, corpId: "corp_terra", ownerName: "Terra Directorate" },
         ],
         asks: [{ id: "ord_a", price: 90, qty: 8, corpId: "corp_luna", ownerName: "Luna Compact" }],
@@ -225,6 +225,8 @@ test("market, history, trade, and book payloads drop bad rows and recompute the 
   assert.equal(ice?.bids.length, 2);
   assert.equal(ice?.bids[0]?.marketMaker, true);
   assert.equal(ice?.bids[0]?.ownerName, "Local Exchange");
+  assert.equal(ice?.bids[0]?.surplus, true);
+  assert.equal(ice?.bids[1]?.surplus, false);
   assert.equal(ice?.bids[0]?.corpId, null);
   assert.equal(ice?.bids[1]?.ownerName, "Terra Directorate");
   assert.equal(ice?.bids[0]?.price, ice?.bids[1]?.price);

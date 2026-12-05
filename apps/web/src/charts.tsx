@@ -311,6 +311,25 @@ export function DepthChart(props: {
             <path d={linePath(bidPath)} fill="none" stroke="#8fd0a6" strokeWidth="1.75" />
           </>
         )}
+        {props.bids.map((level, index) => {
+          if (level.surplus !== true) return null;
+          const point = bids.find((row) => row.price === level.price);
+          if (!point) return null;
+          return (
+            <circle
+              key={`surplus-${index}`}
+              cx={pad.left + xOf(point.price)}
+              cy={pad.top + yOf(point.cumulative)}
+              r="4"
+              fill="#ffd48a"
+              stroke="#07080c"
+              strokeWidth="1"
+              data-surplus-bid="true"
+            >
+              <title>Surplus bid</title>
+            </circle>
+          );
+        })}
         {askPath.length > 0 && (
           <>
             <path d={areaPath(askPath, pad.top + plotH)} fill="#e58b7a" opacity="0.2" />

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { bodyLabel, formatTons } from "./format";
-import { OwnerChip } from "./ownerChip";
+import { OwnerChip, SurplusMark } from "./ownerChip";
 import {
   alertsForOrder,
   bookLevels,
@@ -34,6 +34,7 @@ export interface MarketLevel {
   corpId?: string | null;
   marketMaker?: boolean;
   ownerName?: string | null;
+  surplus?: boolean;
 }
 
 export interface MarketDemandEvent {
@@ -64,7 +65,16 @@ export interface MarketView {
       targetStock?: number | null;
       bids: MarketLevel[];
       asks: MarketLevel[];
-      depth?: { totalBidTons: number; bestBid: number | null; bidCount: number; totalAskTons: number; bestAsk: number | null; askCount: number };
+      depth?: {
+        totalBidTons: number;
+        bestBid: number | null;
+        bidCount: number;
+        surplusBidTons?: number;
+        surplusBidCount?: number;
+        totalAskTons: number;
+        bestAsk: number | null;
+        askCount: number;
+      };
     }
   >;
   space: { asks: Array<{ name: string; tons: number; rate: number; ownerCorpId: string }> };
@@ -93,7 +103,7 @@ function BookSide(props: {
   return (
     <>
       {props.levels.map((level) => (
-        <div key={level.id ?? `${level.price}:${level.qty}`} data-market-maker={level.marketMaker ? "true" : "false"}>
+        <div key={level.id ?? `${level.price}:${level.qty}`} data-market-maker={level.marketMaker ? "true" : "false"} data-surplus-bid={level.surplus ? "true" : "false"}>
           {formatAmount(level.price)} · {formatTons(level.qty)} t ·{" "}
           <OwnerChip
             name={bookOwnerLabel(level)}
@@ -102,6 +112,7 @@ function BookSide(props: {
             color={level.corpId ? props.colors[level.corpId] : null}
             onOpen={props.onOpenCorp}
           />
+          <SurplusMark surplus={level.surplus} />
         </div>
       ))}
     </>
