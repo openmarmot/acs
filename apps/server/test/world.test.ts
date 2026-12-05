@@ -16,6 +16,9 @@ import {
   EXCHANGE_CONSUME_FLOOR,
   EXCHANGE_CONSUME_FRACTION,
   EXCHANGE_DAILY_NOISE,
+  EXCHANGE_IMPORT_FRACTION,
+  EXCHANGE_IMPORT_LINE,
+  EXCHANGE_OPENING_BODIES,
   EXCHANGE_EVENT_DAILY_CHANCE,
   EXCHANGE_EVENT_MAX_DAYS,
   EXCHANGE_EVENT_MIN_DAYS,
@@ -85,6 +88,7 @@ import {
   exchangeTargetMid,
   exchangeTargetStock,
   siteCapsFor,
+  type Commodity,
   fixedBuildCredits,
   isShipClass,
   mineCapFor,
@@ -3873,6 +3877,12 @@ function exchangeTons(ctx: AppContext, bodyId: string, commodity: string): numbe
   return row?.tons ?? 0;
 }
 
+/** Opening exchange tonnes: targetStock at the seeded taste, with no demand event. */
+function openingExchangeTons(ctx: AppContext, bodyId: string, commodity: Commodity): number {
+  const row = ctx.sim.db.prepare("SELECT taste FROM body_tastes WHERE body_id = ? AND commodity = ?").get(bodyId, commodity) as { taste: number };
+  return exchangeTargetStock(siteCapsFor(bodyId).sites, commodity, row.taste, 1);
+}
+
 describe("local exchange", () => {
   it("publishes reference prices and keeps every recipe in the black", async () => {
     const ctx = await boot();
@@ -4069,6 +4079,7 @@ describe("local exchange", () => {
     expect(ask.marketMaker).toBe(true);
     expect(ask.price).toBeCloseTo(exchangeAskPrice(170), 6);
     const moonBefore = exchangeTons(ctx, "moon", "propellant");
+    const earthPropellant = exchangeTons(ctx, "earth", "propellant");
     const bought = await ctx.app.inject({
       method: "POST",
       url: "/api/orders",
@@ -4078,7 +4089,7 @@ describe("local exchange", () => {
     expect(bought.statusCode, bought.body).toBe(200);
     expect(bought.json().filled).toBeCloseTo(5, 4);
     expect(bought.json().fee).toBeCloseTo(bought.json().notional * 0.01, 4);
-    expect(exchangeTons(ctx, "earth", "propellant")).toBeCloseTo(35, 4);
+    expect(exchangeTons(ctx, "earth", "propellant")).toBeCloseTo(earthPropellant - 5, 4);
     expect(exchangeTons(ctx, "moon", "propellant")).toBeCloseTo(moonBefore, 4);
     expect(purseOf(ctx, "earth").credits).toBeCloseTo(bought.json().notional, 4);
     expect(purseOf(ctx, "moon").credits).toBe(0);
@@ -4255,10 +4266,12 @@ describe("local exchange", () => {
     for (const book of books) {
       if (book.bid != null && book.ask != null) expect(book.bid).toBeLessThan(book.ask);
     }
-    expect(exchangeTons(ctx, "earth", "electronics")).toBe(10);
-    expect(exchangeTons(ctx, "moon", "electronics")).toBe(0);
-    expect(exchangeTons(ctx, "mars", "electronics")).toBe(0);
+    for (const bodyId of ["earth", "moon", "mars"] as const) {
+      expect(exchangeTons(ctx, bodyId, "electronics")).toBeCloseTo(openingExchangeTons(ctx, bodyId, "electronics"), 4);
+    }
     expect(exchangeTons(ctx, "ceres", "water_ice")).toBe(0);
+    expect(exchangeTons(ctx, "ceres", "electronics")).toBe(0);
+    expect(exchangeTons(ctx, "earth", "luxury_goods")).toBe(0);
     const jupiter = await ctx.app.inject({ method: "GET", url: "/api/markets/jupiter" });
     expect(jupiter.json().commodities.water_ice.referencePrice).toBe(80);
     expect(jupiter.json().commodities.water_ice.midPrice).toBeNull();
@@ -5076,12 +5089,14 @@ describe("organics, helium-3, and biotech", () => {
     expect(heldTons(ctx, "Mars Authority", "mars", "organics")).toBe(80);
     const scarce = ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM lots WHERE commodity IN ('helium_3', 'biotech')").get() as { n: number };
     expect(scarce.n).toBe(1.75);
-    expect(exchangeTons(ctx, "earth", "organics")).toBe(40);
-    expect(exchangeTons(ctx, "moon", "organics")).toBe(20);
-    expect(exchangeTons(ctx, "mars", "organics")).toBe(25);
+    expect(exchangeTons(ctx, "earth", "organics")).toBeCloseTo(openingExchangeTons(ctx, "earth", "organics"), 4);
+    expect(exchangeTons(ctx, "moon", "organics")).toBeCloseTo(openingExchangeTons(ctx, "moon", "organics"), 4);
+    expect(exchangeTons(ctx, "mars", "organics")).toBeCloseTo(openingExchangeTons(ctx, "mars", "organics"), 4);
     for (const bodyId of exchangeBodyIds()) {
-      expect(exchangeTons(ctx, bodyId, "helium_3")).toBe(0);
-      expect(exchangeTons(ctx, bodyId, "biotech")).toBe(0);
+      for (const commodity of ["helium_3", "biotech"] as const) {
+        const expected = (EXCHANGE_OPENING_BODIES as readonly string[]).includes(bodyId) ? openingExchangeTons(ctx, bodyId, commodity) : 0;
+        expect(exchangeTons(ctx, bodyId, commodity)).toBeCloseTo(expected, 4);
+      }
     }
     const market = await ctx.app.inject({ method: "GET", url: "/api/markets/earth" });
     for (const commodity of COMMODITIES) {
@@ -7109,6 +7124,10 @@ describe("exchange consumption, tastes, noise, and demand events", () => {
     expect(rules.json().localExchange).toMatchObject({
       consumeFraction: EXCHANGE_CONSUME_FRACTION,
       consumeFloorTons: EXCHANGE_CONSUME_FLOOR,
+      importFraction: EXCHANGE_IMPORT_FRACTION,
+      importLineFraction: EXCHANGE_IMPORT_LINE,
+      openingStockBodies: [...EXCHANGE_OPENING_BODIES],
+      openingStockExcluded: ["luxury_goods"],
       dailyNoise: EXCHANGE_DAILY_NOISE,
       tasteMin: EXCHANGE_TASTE_MIN,
       tasteMax: EXCHANGE_TASTE_MAX,
@@ -7123,6 +7142,10 @@ describe("exchange consumption, tastes, noise, and demand events", () => {
     const schema = await left.app.inject({ method: "GET", url: "/api/schema" });
     const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
     expect(recipes.exampleResponse.localExchange.consumeFraction).toBe(EXCHANGE_CONSUME_FRACTION);
+    expect(recipes.exampleResponse.localExchange.importFraction).toBe(EXCHANGE_IMPORT_FRACTION);
+    expect(recipes.exampleResponse.localExchange.importLineFraction).toBe(EXCHANGE_IMPORT_LINE);
+    expect(recipes.exampleResponse.localExchange.openingStockBodies).toEqual([...EXCHANGE_OPENING_BODIES]);
+    expect(recipes.exampleResponse.localExchange.openingStockExcluded).toEqual(["luxury_goods"]);
     expect(recipes.exampleResponse.localExchange.dailyNoise).toBe(EXCHANGE_DAILY_NOISE);
     const book = schema.json().routes.find((route: { method: string; path: string }) => route.method === "GET" && route.path === "/api/markets/:bodyId");
     expect(book.exampleResponse.localExchange.tastes.luxury_goods).toBe(0.8);
@@ -7303,11 +7326,28 @@ describe("exchange consumption, tastes, noise, and demand events", () => {
     const purseBefore = purseOf(ctx, bodyId).credits;
     const plants = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = ?").get(bodyId) as { n: number };
     const sites = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM sites WHERE body_id = ?").get(bodyId) as { n: number };
-    ctx.sim.advance(86400);
+    const corpVisible = (
+      ctx.sim.db
+        .prepare(
+          `SELECT COALESCE(SUM(l.tons - l.reserved_tons), 0) AS n
+           FROM lots l JOIN containers c ON c.id = l.container_id
+           WHERE c.body_id = ? AND l.commodity = ? AND c.kind IN ('warehouse_owner', 'bay')`,
+        )
+        .get(bodyId, commodity) as { n: number }
+    ).n;
+    // Cross one exchange day before this step's upkeep and production change local stock.
+    ctx.sim.db.prepare("UPDATE meta SET value = ? WHERE key = 'exchange_quoted_at'").run(String(ctx.sim.simTime - 86400));
+    ctx.sim.advance(1);
     const factors = demandEventMultipliers(kind);
     const still = ctx.sim.db.prepare("SELECT kind FROM demand_events WHERE body_id = ? AND commodity = ?").get(bodyId, commodity) as { kind: string } | undefined;
     expect(still?.kind).toBe(kind);
-    expect(exchangeTons(ctx, bodyId, commodity)).toBeCloseTo(100 - exchangeDailyConsumption(100, taste, factors.consumption), 4);
+    const take = exchangeDailyConsumption(100, taste, factors.consumption);
+    let expected = 100 - take;
+    const target = exchangeTargetStock(siteCapsFor(bodyId).sites, commodity, taste, factors.target);
+    if ((EXCHANGE_OPENING_BODIES as readonly string[]).includes(bodyId) && commodity !== "luxury_goods" && corpVisible + expected < EXCHANGE_IMPORT_LINE * target) {
+      expected += EXCHANGE_IMPORT_FRACTION * target;
+    }
+    expect(exchangeTons(ctx, bodyId, commodity)).toBeCloseTo(expected, 4);
     if (plants.n === 0 && sites.n === 0) expect(purseOf(ctx, bodyId).credits).toBeCloseTo(purseBefore, 4);
     const shown = await ctx.app.inject({ method: "GET", url: `/api/markets/${bodyId}` });
     expect(shown.json().localExchange.demandEvent).toMatchObject({

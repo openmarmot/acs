@@ -55,7 +55,9 @@ import {
   MINE_DEPOSITS,
   MINE_OUTPUT,
   OFFER_EXPIRING_SOON_S,
-  OPENING_EXCHANGE_STOCK,
+  EXCHANGE_IMPORT_FRACTION,
+  EXCHANGE_IMPORT_LINE,
+  EXCHANGE_OPENING_BODIES,
   PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
   SHIP_CONDITION_DROP_PER_DAY,
@@ -93,8 +95,10 @@ import {
   exchangeAskPrice,
   exchangeBidPrice,
   exchangeBodyIds,
+  exchangeStocksCommodity,
   exchangeTargetMid,
   exchangeTargetStock,
+  isOpeningExchangeBody,
   isCommodity,
   mineCapFor,
   mineDepositForKind,
@@ -103,6 +107,9 @@ import {
   type MineDeposit,
 } from "./content.js";
 import { ACTIVITY_WRITE_INTERVAL_MS } from "./activity.js";
+
+/** Set after opening stock is applied, so an existing world is topped up once and not on every boot. */
+const OPENING_EXCHANGE_STOCK_META = "exchange_opening_stock";
 import { LEGACY_COLORS, isHexColor, nextCorpColor } from "./colors.js";
 import { all, get, openDatabase, run } from "./db.js";
 import { ApiError, hashToken, newToken, nid, num, pos, quantumFraction, settleQuantum, str, tons } from "./errors.js";
@@ -401,7 +408,10 @@ export class Simulation {
     this.tx(() => {
       this.retireCityDemandOrders();
       const rolled = this.ensureExchangePersonality();
-      if (rolled && this.metaValue("exchange_quoted_at")) {
+      // Existing worlds gain the new opening stock once. The book is reposted only
+      // when tonnes were added, so a later restart does not refill a played market.
+      const granted = this.ensureOpeningExchangeStock();
+      if ((rolled || granted) && this.metaValue("exchange_quoted_at")) {
         this.retireExchangeQuotes();
         this.postExchangeQuotes();
       }
@@ -3704,6 +3714,25 @@ export class Simulation {
     }
   }
 
+  /**
+   * Off-world import for a stocked legacy body. Tonnes appear and the purse is unchanged.
+   * The caller already skipped inactive exchanges. Luxury goods are not imported.
+   * The threshold and the tonnes use the live target, including taste and any demand event,
+   * which is the same target the mid drifts toward.
+   */
+  private importExchange(bodyId: string): void {
+    if (!isOpeningExchangeBody(bodyId)) return;
+    for (const commodity of COMMODITIES) {
+      if (!exchangeStocksCommodity(commodity)) continue;
+      const target = this.stockTarget(bodyId, commodity);
+      if (!(target > 0)) continue;
+      const visible = this.localUnreserved(bodyId, commodity);
+      if (visible + 1e-9 >= target * EXCHANGE_IMPORT_LINE) continue;
+      const add = tons(target * EXCHANGE_IMPORT_FRACTION);
+      if (add > 1e-9) this.addBodyStock(bodyId, commodity, add, 0);
+    }
+  }
+
   private postDemand(bodyId: string, commodity: string, kind: DemandKind, days: number, phase: "start" | "end"): void {
     const name = tryBody(bodyId)?.name ?? bodyId;
     const goods = commodity.replaceAll("_", " ");
@@ -3718,9 +3747,9 @@ export class Simulation {
 
   /**
    * One sim day for every exchange that has a site in use.
-   * An unused body is skipped entirely: no demand roll, no consumption, no mid drift, no activity line.
+   * An unused body is skipped entirely: no demand roll, no consumption, no import, no mid drift, no activity line.
    * RNG order, per used body: end check (no draw), then a start draw if idle, then one noise draw per commodity.
-   * Consumption uses the event that is active after that check, and the drift sees the stock that remains.
+   * Consumption uses the event that is active after that check. The import trickle then runs, and the drift sees the stock that remains.
    */
   private runExchangeDay(dayTime: number, rng: SeededRng): void {
     for (const bodyId of exchangeBodyIds()) {
@@ -3750,6 +3779,7 @@ export class Simulation {
         this.postDemand(bodyId, commodity, kind, days, "start");
       }
       this.consumeExchange(bodyId);
+      this.importExchange(bodyId);
       for (const commodity of COMMODITIES) {
         const reference = REFERENCE_PRICES[commodity];
         const mid = this.midPrice(bodyId, commodity);
@@ -3855,16 +3885,42 @@ export class Simulation {
     return new SeededRng(this.worldSeed() || 1);
   }
 
+  /**
+   * Raise earth, mars, and the moon to opening stock. Does not lower a pile that is already
+   * above that target, and does not touch luxury goods, frontier bodies, or the purse.
+   * The target includes taste and no demand event, matching a fresh seed.
+   */
+  private grantOpeningExchangeStock(): boolean {
+    let changed = false;
+    for (const bodyId of EXCHANGE_OPENING_BODIES) {
+      for (const commodity of COMMODITIES) {
+        if (!exchangeStocksCommodity(commodity)) continue;
+        const target = tons(exchangeTargetStock(siteCapsFor(bodyId).sites, commodity, this.tasteOf(bodyId, commodity), 1));
+        const have = this.readStock(bodyId, commodity).tons;
+        if (have + 1e-6 >= target) continue;
+        this.addBodyStock(bodyId, commodity, target - have, 0);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /** One-time opening stock for a database that was seeded before this grant existed. */
+  private ensureOpeningExchangeStock(): boolean {
+    if (this.metaValue(OPENING_EXCHANGE_STOCK_META) === "1") return false;
+    const changed = this.grantOpeningExchangeStock();
+    this.setMeta(OPENING_EXCHANGE_STOCK_META, "1");
+    return changed;
+  }
+
   private seedExchange(): void {
+    // Tastes have to exist first: opening tonnes are targetStock at that taste, with no event.
+    this.ensureExchangePersonality();
     for (const bodyId of exchangeBodyIds()) {
       this.ensurePurse(bodyId);
       for (const commodity of COMMODITIES) this.setMid(bodyId, commodity, REFERENCE_PRICES[commodity]);
     }
-    for (const [bodyId, goods] of Object.entries(OPENING_EXCHANGE_STOCK)) {
-      for (const [commodity, qty] of Object.entries(goods)) {
-        if ((qty ?? 0) > 0) this.addBodyStock(bodyId, commodity, qty ?? 0, 0);
-      }
-    }
+    this.ensureOpeningExchangeStock();
     this.setExchangeQuotedAt(this.simTime);
     this.postExchangeQuotes();
   }
