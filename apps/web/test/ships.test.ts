@@ -30,6 +30,8 @@ const minLeg: FlightLegView = {
   shortfall: 0,
   feasible: true,
   deltaV: 3.2,
+  arrivalConditionWithParts: 1,
+  arrivalConditionWithoutParts: 0.997,
 };
 
 const fasterLeg: FlightLegView = {
@@ -41,6 +43,8 @@ const fasterLeg: FlightLegView = {
   shortfall: 0,
   feasible: true,
   deltaV: 4.4,
+  arrivalConditionWithParts: 1,
+  arrivalConditionWithoutParts: 0.999,
 };
 
 test("propellant load names the tank, and any other commodity names the hold", () => {
@@ -102,6 +106,9 @@ test("a quote keeps the server burn, tank, departure, and arrival and does not i
   assert.equal(ordered[0]?.tankAfter, 119.875);
   assert.equal(ordered[0]?.departIso, minLeg.departIso);
   assert.equal(ordered[0]?.arriveIso, minLeg.arriveIso);
+  assert.equal(ordered[0]?.arrivalConditionWithParts, 1);
+  assert.equal(ordered[0]?.arrivalConditionWithoutParts, 0.997);
+  assert.equal(quote.selected.arrivalConditionWithParts, 1);
   assert.equal(flightKindLabel("min_delta_v"), "Minimum Δv");
   assert.equal(flightKindLabel("faster"), "Faster");
 

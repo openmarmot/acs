@@ -70,8 +70,10 @@ import {
   SHIP_CONDITION_DROP_PER_DAY,
   SHIP_CONDITION_FLOOR,
   SHIP_RECOVER_PER_DAY,
+  SHIP_REPAIR_PARTS_PER_CONDITION,
   SHIP_REPAIR_PARTS_PER_DAY,
   SHIP_TRANSIT_WEAR_PER_DAY,
+  projectTransitArrival,
   SHIPYARD_REPAIR_FACTOR,
   SITE_CAPS,
   TRANSFORMS,
@@ -5854,6 +5856,7 @@ describe("ship condition, transit wear, and port repair", () => {
       shipyardRecoveryPerDay: SHIP_RECOVER_PER_DAY * SHIPYARD_REPAIR_FACTOR,
       repairPartsTonnesPerDay: SHIP_REPAIR_PARTS_PER_DAY,
       shipyardRepairPartsTonnesPerDay: SHIP_REPAIR_PARTS_PER_DAY * SHIPYARD_REPAIR_FACTOR,
+      repairPartsTonnesPerCondition: SHIP_REPAIR_PARTS_PER_CONDITION,
       legacySeed: [
         { owner: "Terra Directorate", condition: 0.5 },
         { owner: "Luna Compact", condition: 0.55 },
@@ -5866,7 +5869,10 @@ describe("ship condition, transit wear, and port repair", () => {
     const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
     const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
     expect(recipes.exampleResponse.shipCondition.floor).toBe(0.25);
-    expect(recipes.exampleResponse.shipCondition.transitWearPerDay).toBe(0.005);
+    expect(recipes.exampleResponse.shipCondition.transitWearPerDay).toBe(0.001);
+    expect(recipes.exampleResponse.shipCondition.repairPartsTonnesPerCondition).toBe(1.5);
+    expect(SHIP_REPAIR_PARTS_PER_DAY).toBeCloseTo(0.075, 6);
+    expect(SHIP_REPAIR_PARTS_PER_DAY / SHIP_RECOVER_PER_DAY).toBeCloseTo(SHIP_REPAIR_PARTS_PER_CONDITION, 6);
 
     const builder = await register(ctx, "Fresh Hull");
     const kourou = ctx.sim.db.prepare("SELECT id FROM facilities WHERE name = 'Kourou Yard'").get() as { id: string };
@@ -5989,7 +5995,101 @@ describe("ship condition, transit wear, and port repair", () => {
       expect(launch.json().arriveAt).toBeCloseTo(quoted.selected.arriveAt, 4);
       expect(launch.json().tofSeconds).toBeCloseTo(quoted.selected.tofSeconds, 4);
       expect(launch.json().effectiveIspS).toBeCloseTo(quoted.effectiveIspS, 6);
+      expect(launch.json().arrivalConditionWithParts).toBeCloseTo(quoted.selected.arrivalConditionWithParts, 6);
+      expect(launch.json().arrivalConditionWithoutParts).toBeCloseTo(quoted.selected.arrivalConditionWithoutParts, 6);
+      const projected = projectTransitArrival({
+        condition: quoted.condition,
+        days: quoted.selected.tofSeconds / 86400,
+        crew: SHIP_CLASSES.hauler!.crew,
+        lifeSupportTons: 0,
+        machineryPartsTons: 0,
+      });
+      expect(quoted.selected.arrivalConditionWithParts).toBeCloseTo(projected.withParts, 6);
+      expect(quoted.selected.arrivalConditionWithoutParts).toBeCloseTo(projected.withoutParts, 6);
     }
+  });
+
+  it("quotes a higher arrival condition when the hold has spare machinery_parts", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Spare Quote");
+    parkHull(ctx, corp.id, "ship_bare", "earth", 1, SHIP_CLASSES.hauler!.tank);
+    parkHull(ctx, corp.id, "ship_spare", "earth", 0.8, SHIP_CLASSES.hauler!.tank);
+    const crew = SHIP_CLASSES.hauler!.crew;
+    const life = crew * LIFE_PER_PERSON_DAY * 40;
+    const stock = (id: string, parts: number) => {
+      for (const [commodity, qty] of [
+        ["life_support", life],
+        ["electronics", crew * ELEC_PER_PERSON_DAY * 40],
+        ["machinery_parts", parts],
+      ] as const) {
+        ctx.sim.db
+          .prepare("INSERT INTO lots (id, container_id, commodity, tons, reserved_tons) VALUES (?, ?, ?, ?, 0)")
+          .run(`lot_${id}_${commodity}`, `box_${id}`, commodity, qty);
+      }
+    };
+    stock("ship_bare", 0);
+    stock("ship_spare", 2);
+    const quote = async (id: string) => {
+      const res = await ctx.app.inject({
+        method: "GET",
+        url: `/api/ships/${id}/quote?to=moon&preference=min_delta_v`,
+        headers: auth(corp.token),
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json();
+    };
+    const bare = await quote("ship_bare");
+    const spare = await quote("ship_spare");
+    const project = (row: { condition: number; selected: { tofSeconds: number } }, parts: number) =>
+      projectTransitArrival({
+        condition: row.condition,
+        days: row.selected.tofSeconds / 86400,
+        crew,
+        lifeSupportTons: life,
+        machineryPartsTons: parts,
+      });
+    const bareProjected = project(bare, 0);
+    const spareProjected = project(spare, 2);
+    expect(bare.selected.arrivalConditionWithParts).toBeCloseTo(bareProjected.withParts, 6);
+    expect(bare.selected.arrivalConditionWithoutParts).toBeCloseTo(bareProjected.withoutParts, 6);
+    expect(bare.selected.arrivalConditionWithParts).toBeCloseTo(bare.selected.arrivalConditionWithoutParts, 6);
+    expect(spare.selected.arrivalConditionWithParts).toBeCloseTo(0.8, 6);
+    expect(spare.selected.arrivalConditionWithoutParts).toBeLessThan(0.8);
+    expect(spare.selected.arrivalConditionWithParts).toBeCloseTo(spareProjected.withParts, 6);
+    expect(spare.selected.arrivalConditionWithoutParts).toBeCloseTo(spareProjected.withoutParts, 6);
+    const launch = await ctx.app.inject({
+      method: "POST",
+      url: "/api/ships/ship_spare/launch",
+      headers: auth(corp.token),
+      payload: { toBodyId: "moon", preference: "min_delta_v" },
+    });
+    expect(launch.statusCode, launch.body).toBe(200);
+    expect(launch.json().arrivalConditionWithParts).toBeCloseTo(spare.selected.arrivalConditionWithParts, 6);
+    expect(launch.json().arrivalConditionWithoutParts).toBeCloseTo(spare.selected.arrivalConditionWithoutParts, 6);
+    const filed = JSON.parse(
+      (ctx.sim.db.prepare("SELECT flight_json AS j FROM ships WHERE id = 'ship_spare'").get() as { j: string }).j,
+    ) as { conditionAtDeparture: number };
+    expect(filed.conditionAtDeparture).toBeCloseTo(0.8, 6);
+  });
+
+  it("restores 1.0 condition at a port for 1.5 t of machinery_parts", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Parts Ratio");
+    parkHull(ctx, corp.id, "ship_ratio", "vesta", 0.5);
+    const days = 10;
+    const repair = SHIP_REPAIR_PARTS_PER_CONDITION * SHIP_RECOVER_PER_DAY * days;
+    stockAt(ctx, corp.id, "vesta", {
+      life_support: 5,
+      electronics: 1,
+      biotech: 1,
+      machinery_parts: PARTS_PER_SHIP_DAY * days + repair + 1,
+    });
+    ctx.sim.advance(days * 86400);
+    expect(shipCondition(ctx, "ship_ratio")).toBeCloseTo(1, 4);
+    const left = heldTons(ctx, "Parts Ratio", "vesta", "machinery_parts");
+    const spent = PARTS_PER_SHIP_DAY * days + repair + 1 - left;
+    expect(spent - PARTS_PER_SHIP_DAY * days).toBeCloseTo(repair, 4);
+    expect((spent - PARTS_PER_SHIP_DAY * days) / 0.5).toBeCloseTo(SHIP_REPAIR_PARTS_PER_CONDITION, 4);
   });
 });
 

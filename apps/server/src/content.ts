@@ -447,20 +447,26 @@ export const SHIP_CONDITION_FLOOR = 0.25;
  * The loss is scaled by (1 - fulfillment).
  */
 export const SHIP_CONDITION_DROP_PER_DAY = 0.05;
-/** Natural mechanical wear per game-day while a ship is in transit, even with a full hold. */
-export const SHIP_TRANSIT_WEAR_PER_DAY = 0.005;
+/** Natural mechanical wear per game-day while a ship is in transit, before spare parts offset it. */
+export const SHIP_TRANSIT_WEAR_PER_DAY = 0.001;
 /**
  * Condition recovered per game-day at a port when the repair draw of machinery_parts is fully met.
  * An active shipyard on that body, any owner, doubles this rate.
  */
 export const SHIP_RECOVER_PER_DAY = 0.05;
 /**
+ * Tonnes of machinery_parts that cancel 1.0 of transit wear or restore 1.0 of condition in port.
+ * Port draws and the in-transit hold draw both use this rate. The shipyard factor does not change it:
+ * a yard doubles the daily recovery and the daily parts draw together.
+ */
+export const SHIP_REPAIR_PARTS_PER_CONDITION = 1.5;
+/**
  * Extra machinery_parts one orbiting ship draws per game-day while it is below condition 1
  * and both routine life_support and machinery_parts draws are met. A ship already at 1 draws none.
  * An active shipyard on that body doubles the draw, matching the doubled recovery rate.
- * That is 2 t of machinery_parts per 1.0 condition restored.
+ * SHIP_REPAIR_PARTS_PER_CONDITION * SHIP_RECOVER_PER_DAY, so 1.5 t restores 1.0 condition.
  */
-export const SHIP_REPAIR_PARTS_PER_DAY = 0.1;
+export const SHIP_REPAIR_PARTS_PER_DAY = SHIP_REPAIR_PARTS_PER_CONDITION * SHIP_RECOVER_PER_DAY;
 /** Active shipyard on the body's port: recovery and repair-parts draw both multiply by this. */
 export const SHIPYARD_REPAIR_FACTOR = 2;
 /**
@@ -505,6 +511,52 @@ export function effectiveAccel(accel: number, condition: number): number {
  */
 export function shipCoastRate(condition: number): number {
   return accelConditionFactor(condition);
+}
+
+export interface TransitArrivalProjection {
+  /** Condition at the end of the coast if spare machinery_parts offset transit wear. */
+  withParts: number;
+  /** The same coast with no wear offset. Routine shortfalls still apply. */
+  withoutParts: number;
+}
+
+/**
+ * Project hull condition after `days` in transit.
+ *
+ * Spare machinery_parts are tonnes above the routine machinery_parts the coast still needs.
+ * `withParts` spends that spare at SHIP_REPAIR_PARTS_PER_CONDITION per 1.0 of transit wear,
+ * and only while routine life_support and machinery_parts both last. `withoutParts` leaves
+ * the wear in place. Neither figure rises above the starting condition, which is the
+ * departure value when the projection is made at launch. A stretch where life_support or
+ * routine machinery_parts runs out takes the upkeep drop for that stretch.
+ */
+export function projectTransitArrival(input: {
+  condition: number;
+  days: number;
+  crew: number;
+  lifeSupportTons: number;
+  machineryPartsTons: number;
+}): TransitArrivalProjection {
+  const start = clampShipCondition(input.condition);
+  const days = input.days > 0 && Number.isFinite(input.days) ? input.days : 0;
+  if (!(days > 0)) return { withParts: start, withoutParts: start };
+  const lifeRate = Math.max(0, input.crew) * LIFE_PER_PERSON_DAY;
+  const lifeTons = Math.max(0, input.lifeSupportTons);
+  const lifeDays = lifeRate > 0 ? lifeTons / lifeRate : Number.POSITIVE_INFINITY;
+  const parts = Math.max(0, input.machineryPartsTons);
+  const routineNeed = PARTS_PER_SHIP_DAY * days;
+  const spare = Math.max(0, parts - routineNeed);
+  const routineDays = PARTS_PER_SHIP_DAY > 0 ? parts / PARTS_PER_SHIP_DAY : Number.POSITIVE_INFINITY;
+  const metDays = Math.min(days, lifeDays, routineDays);
+  const repairPerDay = SHIP_TRANSIT_WEAR_PER_DAY * SHIP_REPAIR_PARTS_PER_CONDITION;
+  const repairDays = repairPerDay > 0 ? Math.min(metDays, spare / repairPerDay) : 0;
+  const drop = SHIP_CONDITION_DROP_PER_DAY * (days - metDays);
+  const finish = (wearDays: number) =>
+    Math.min(start, Math.max(SHIP_CONDITION_FLOOR, start - SHIP_TRANSIT_WEAR_PER_DAY * wearDays - drop));
+  return {
+    withParts: finish(days - repairDays),
+    withoutParts: finish(days),
+  };
 }
 
 export const WORKERS: Record<string, number> = {
@@ -994,7 +1046,7 @@ export function worldRules(): Record<string, unknown> {
     upkeep: {
       machineryPartsTonnesPerFacilityPerDay: PARTS_PER_FACILITY_DAY,
       machineryPartsTonnesPerShipPerDay: PARTS_PER_SHIP_DAY,
-      note: "Routine draw from containers at the body's storage. Ships in transit draw life_support, electronics, and machinery_parts from the hold and do not change facility condition. Unmet facility machinery_parts lowers maintenance fulfillment. See condition. Ship wear and port repair are shipCondition. Repair parts are a further draw, only while a facility or an orbiting ship is below condition 1 and both routine life_support and machinery_parts draws are met.",
+      note: "Routine draw from containers at the body's storage. Ships in transit draw life_support, electronics, and machinery_parts from the hold and do not change facility condition. Unmet facility machinery_parts lowers maintenance fulfillment. See condition. Ship wear, in-transit spare parts, and port repair are shipCondition. Repair parts are a further draw: a facility or an orbiting ship below condition 1 draws them only after both routine life_support and machinery_parts draws are met, and a ship in transit draws spare machinery_parts from its hold to offset that tick's transit wear.",
     },
     condition: {
       floor: CONDITION_FLOOR,
@@ -1017,7 +1069,7 @@ export function worldRules(): Record<string, unknown> {
       shipyardRecoveryPerDay: SHIP_RECOVER_PER_DAY * SHIPYARD_REPAIR_FACTOR,
       repairPartsTonnesPerDay: SHIP_REPAIR_PARTS_PER_DAY,
       shipyardRepairPartsTonnesPerDay: SHIP_REPAIR_PARTS_PER_DAY * SHIPYARD_REPAIR_FACTOR,
-      repairPartsTonnesPerCondition: SHIP_REPAIR_PARTS_PER_DAY / SHIP_RECOVER_PER_DAY,
+      repairPartsTonnesPerCondition: SHIP_REPAIR_PARTS_PER_CONDITION,
       ispFactor: "0.6 + 0.4 * condition",
       accelFactor: "0.5 + 0.5 * condition",
       effectiveIsp: "shipClass.isp * (0.6 + 0.4 * condition)",
@@ -1028,7 +1080,7 @@ export function worldRules(): Record<string, unknown> {
         { owner: "Luna Compact", condition: LEGACY_SHIP_CONDITION["Luna Compact"] },
         { owner: "Mars Authority", condition: LEGACY_SHIP_CONDITION["Mars Authority"] },
       ],
-      note: "Ship condition stays in [floor, 1]. A ship built later starts at 1. legacySeed is the condition of hulls placed at the start of a world. While orbiting, upkeep fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. When it is below 1, the ship loses condition by dropPerDayAtZeroUpkeep * days * (1 - upkeep fulfillment), and not below floor. While in transit, the ship also loses transitWearPerDay * days even when the hold covers life_support and machinery_parts, plus the same upkeep drop when either of those hold draws is short. Electronics shortages do not move ship condition, and ships in transit do not draw biotech. Recovery runs only while orbiting, condition is below 1, and both routine draws are met. The ship then draws up to repairPartsTonnesPerDay extra machinery_parts from local storage (shipyardRepairPartsTonnesPerDay when any active shipyard stands on that body, any owner). Condition rises by recoveryPerDay * days * (repair drawn / repair needed), or shipyardRecoveryPerDay when that yard is present, up to 1. If that extra draw is 0, condition holds. A ship already at 1 does not draw repair parts. Low condition never blocks departure. effectiveIsp and effectiveAccel scale the nameplate ratings. Quote and launch both burn with effectiveIsp and stretch the Lambert coast by 1 / accelFactor, so a worn hull burns more propellant and takes longer than a fresh hull of the same class on the same leg. At condition 1 both factors are 1.",
+      note: "Ship condition stays in [floor, 1]. A ship built later starts at 1. legacySeed is the condition of hulls placed at the start of a world. While orbiting, upkeep fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. When it is below 1, the ship loses condition by dropPerDayAtZeroUpkeep * days * (1 - upkeep fulfillment), and not below floor. While in transit, each tick wears the hull by transitWearPerDay * days. After that tick's routine life_support and machinery_parts hold draws are met, the ship draws spare machinery_parts from its own hold to cancel the wear, at repairPartsTonnesPerCondition tonnes per 1.0 condition. Machinery_parts still required for routine upkeep through the rest of the filed coast are not spare and are not spent on this draw. If the spare runs short, the uncovered fraction of that tick's wear applies. The draw does not raise condition above the condition at departure. The same upkeep drop applies when a routine life_support or machinery_parts hold draw is short. Electronics shortages do not move ship condition, and ships in transit do not draw biotech. A hull already at floor does not draw transit repair parts. Recovery that raises condition runs only while orbiting, condition is below 1, and both routine draws are met. The ship then draws up to repairPartsTonnesPerDay extra machinery_parts from local storage (shipyardRepairPartsTonnesPerDay when any active shipyard stands on that body, any owner). Both daily rates are repairPartsTonnesPerCondition times the matching recovery rate, and the shipyard factor doubles recovery and the parts draw together. Condition rises by recoveryPerDay * days * (repair drawn / repair needed), or shipyardRecoveryPerDay when that yard is present, up to 1. If that extra draw is 0, condition holds. A ship already at 1 does not draw port repair parts. Low condition never blocks departure. effectiveIsp and effectiveAccel scale the nameplate ratings. Quote and launch both burn with effectiveIsp and stretch the Lambert coast by 1 / accelFactor, so a worn hull burns more propellant and takes longer than a fresh hull of the same class on the same leg. Each quoted leg and the launch response also report arrivalConditionWithParts and arrivalConditionWithoutParts for that coast. The first spends the hold's current spare machinery_parts on transit wear. The second does not. At condition 1 both thrust factors are 1.",
     },
     depositsNote:
       "Deposits do not deplete. Mine output in tonnes per day is capacity * richness * condition * population.efficiency. Richness 0, or a missing deposit, means that mine cannot be built on that body. GET /api/world/bodies lists richness and depositsDeplete: false.",
