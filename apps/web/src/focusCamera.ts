@@ -47,6 +47,40 @@ export function smoothstep(t: number): number {
   return x * x * (3 - 2 * x);
 }
 
+export interface OrbitPoint {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * Carry the camera with a moving orbit pivot.
+ * The offset from rotating or zooming is unchanged, so the selection stays
+ * centered. Call this on the live position every frame, including while the
+ * pointer is dragging.
+ */
+export function followOrbitTarget(camera: OrbitPoint, target: OrbitPoint, look: OrbitPoint): void {
+  const dx = look.x - target.x;
+  const dy = look.y - target.y;
+  const dz = look.z - target.z;
+  target.x = look.x;
+  target.y = look.y;
+  target.z = look.z;
+  camera.x += dx;
+  camera.y += dy;
+  camera.z += dz;
+}
+
+/**
+ * Pin the orbit pivot to the selection this frame.
+ * Rotating and zooming are not a release. A focus flight still owns the
+ * camera, and a selection made mid-drag waits so that flight can play
+ * when the pointer comes up.
+ */
+export function shouldPinOrbitTarget(state: { flying: boolean; deferredFlight: boolean; focused: boolean }): boolean {
+  return state.focused && !state.flying && !state.deferredFlight;
+}
+
 export interface Sphere {
   x: number;
   y: number;

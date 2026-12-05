@@ -17,12 +17,48 @@ import {
   pickRadiusFor,
   shipFrameDistance,
   shipMinDistance,
+  followOrbitTarget,
+  shouldPinOrbitTarget,
   smoothstep,
   subtractOrigin,
   worldClipPlanes,
 } from "../src/focusCamera.ts";
 import { hullLengthKm } from "../src/shipShape.ts";
 import { SYSTEM_VIEW_FOV_DEG, pixelsForWorldLength } from "../src/screenScale.ts";
+
+test("a moving look point keeps the orbit offset, including one a drag just set", () => {
+  const camera = { x: 12.5, y: -4, z: 7.25 };
+  const target = { x: 1, y: 2, z: 3 };
+  const offset = { x: camera.x - target.x, y: camera.y - target.y, z: camera.z - target.z };
+  // About a frame of heliocentric motion at 10000×.
+  const look = { x: 151_000, y: -220_000, z: 41_000 };
+  followOrbitTarget(camera, target, look);
+  assert.deepEqual(target, look);
+  assert.ok(Math.abs(camera.x - (look.x + offset.x)) < 1e-6);
+  assert.ok(Math.abs(camera.y - (look.y + offset.y)) < 1e-6);
+  assert.ok(Math.abs(camera.z - (look.z + offset.z)) < 1e-6);
+
+  const yaw = 0.65;
+  const ox = camera.x - target.x;
+  const oz = camera.z - target.z;
+  camera.x = target.x + ox * Math.cos(yaw) - oz * Math.sin(yaw);
+  camera.z = target.z + ox * Math.sin(yaw) + oz * Math.cos(yaw);
+  const dragged = { x: camera.x - target.x, y: camera.y - target.y, z: camera.z - target.z };
+  const next = { x: look.x + 48_000, y: look.y - 12_500, z: look.z + 9_000 };
+  followOrbitTarget(camera, target, next);
+  assert.deepEqual(target, next);
+  assert.ok(Math.abs(camera.x - (next.x + dragged.x)) < 1e-6);
+  assert.ok(Math.abs(camera.y - (next.y + dragged.y)) < 1e-6);
+  assert.ok(Math.abs(camera.z - (next.z + dragged.z)) < 1e-6);
+  assert.ok(Math.abs(dragged.x - offset.x) > 1, "the drag changed the orbit");
+});
+
+test("rotating and zooming keep a selection pinned; a flight still owns the camera", () => {
+  assert.equal(shouldPinOrbitTarget({ flying: false, deferredFlight: false, focused: true }), true);
+  assert.equal(shouldPinOrbitTarget({ flying: true, deferredFlight: false, focused: true }), false);
+  assert.equal(shouldPinOrbitTarget({ flying: false, deferredFlight: true, focused: true }), false);
+  assert.equal(shouldPinOrbitTarget({ flying: false, deferredFlight: false, focused: false }), false);
+});
 
 test("a focus flight eases in and out and stays inside the unit interval", () => {
   assert.equal(smoothstep(0), 0);

@@ -64,7 +64,7 @@ In the system view each hull is the diameter of Earth in that view, with a thin 
 
 At a planet or a moon, ships parked there are the same hulls, large enough to read, with a stripe in the corporation color. The engine bell glows while a flight is filed.
 
-Choosing a ship frames it. An orbiting ship, including one whose departure is still ahead, focuses the body it is at. A ship in transit is framed on its current point along the arc. A coast solved around a planet or moon (the Moon and Earth share Earth's frame) opens that body, and the camera follows the hull until you drag or select something else. A heliocentric coast is framed the same way in the system view.
+Choosing a ship frames it. An orbiting ship, including one whose departure is still ahead, focuses the body it is at. A ship in transit is framed on its current point along the arc. A coast solved around a planet or moon (the Moon and Earth share Earth's frame) opens that body, and the camera keeps the hull centered while you rotate or zoom, until you select something else. A heliocentric coast is framed the same way in the system view.
 
 The card is filled by `GET /api/ships/:id`, which needs no token and returns none. It shows the name, id, class, owner (in the corporation color; choosing the owner opens that corporation), state, condition, and either the body it is at or the origin, destination, departure, and ETA. Condition on the card is the same percentage and bar as the fleet table. Then cargo by commodity, propellant against tank capacity, hold capacity, dry mass, Isp, crew, the ask price or "not listed", and recent public events that mention the ship.
 

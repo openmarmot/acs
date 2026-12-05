@@ -26,6 +26,8 @@ import {
   pickRadiusFor,
   shipFrameDistance,
   shipMinDistance,
+  followOrbitTarget,
+  shouldPinOrbitTarget,
   smoothstep,
   subtractOrigin,
   worldClipPlanes,
@@ -283,16 +285,13 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   let cameraFrame = "";
   let follow = overviewOffset.clone();
   let userDrag = false;
-  let trackCoast = false;
-  let coastReleased = false;
   let pendingFrame = false;
   let anim: { fromTarget: THREE.Vector3; fromFollow: THREE.Vector3; started: number } | null = null;
   const goalTarget = new THREE.Vector3();
   const goalFollow = new THREE.Vector3();
+  // A drag orbits the current selection. It does not let a moving ship go.
   controls.addEventListener("start", () => {
     userDrag = true;
-    if (trackCoast) coastReleased = true;
-    trackCoast = false;
     anim = null;
   });
   controls.addEventListener("end", () => {
@@ -418,7 +417,6 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       pointer: pointerNdc,
       project: (helio) => scenePosition(helio),
     });
-    const coasting = shipField.framingCoast();
     const shipCenter = shipField.framedCenter();
     const focusId = "id" in focus ? focus.id : null;
     const framingShip = Boolean(highlight && shipCenter);
@@ -458,8 +456,6 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       cameraFrame = cameraKey;
     } else if (cameraKey !== cameraFrame) {
       cameraFrame = cameraKey;
-      coastReleased = false;
-      trackCoast = Boolean(framingShip && coasting);
       if (userDrag) pendingFrame = true;
       else {
         anim = {
@@ -476,17 +472,17 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       follow.lerpVectors(anim.fromFollow, goalFollow, u);
       camera.position.copy(controls.target).add(follow);
       if (u >= 1) anim = null;
-    } else if (!userDrag && trackCoast && shipCenter) {
-      const delta = shipCenter.clone().sub(controls.target);
-      controls.target.copy(shipCenter);
-      camera.position.add(delta);
-    } else if (!userDrag && !coastReleased && (focusId || framingShip)) {
-      const look = framingShip && shipCenter ? shipCenter : goalTarget;
-      const delta = look.clone().sub(controls.target);
-      controls.target.copy(look);
-      camera.position.add(delta);
     }
+    // Pin before OrbitControls applies this frame's rotate or zoom, and again
+    // after, so a pan nudge or a ship that moved cannot leave the pivot.
+    const pinOrbit = shouldPinOrbitTarget({
+      flying: Boolean(anim) && !userDrag,
+      deferredFlight: pendingFrame,
+      focused: Boolean(focusId) || framingShip,
+    });
+    if (pinOrbit) followOrbitTarget(camera.position, controls.target, goalTarget);
     controls.update();
+    if (pinOrbit) followOrbitTarget(camera.position, controls.target, goalTarget);
     // The body moved during the frame, and the camera just caught up. Size the
     // hull against that distance, or a fast clock makes the glyph enormous.
     shipField.update({
