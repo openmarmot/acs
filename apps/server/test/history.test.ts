@@ -382,11 +382,18 @@ describe("market aggregate, trades, and daily history", () => {
     const markets = await ctx.app.inject({ method: "GET", url: "/api/markets" });
     expect(markets.statusCode, markets.body).toBe(200);
     expect(markets.json().markets).toHaveLength(29);
-    const frontier = (markets.json().markets as Array<{ bodyId: string; localExchange: { active: boolean; purse: number } }>).filter(
+    const frontier = (markets.json().markets as Array<{ bodyId: string; localExchange: { active: boolean; inactiveReason: string | null; purse: number } }>).filter(
       (market) => market.bodyId === "bennu" || market.bodyId === "eros" || market.bodyId === "hektor" || market.bodyId === "chariklo" || market.bodyId === "eris",
     );
     expect(frontier.map((market) => market.bodyId).sort()).toEqual(["bennu", "chariklo", "eris", "eros", "hektor"]);
-    expect(frontier.every((market) => market.localExchange.active && market.localExchange.purse === 0)).toBe(true);
+    expect(
+      frontier.every(
+        (market) =>
+          market.localExchange.active === false &&
+          market.localExchange.inactiveReason === "no_sites_in_use" &&
+          market.localExchange.purse === 0,
+      ),
+    ).toBe(true);
     const trades = await ctx.app.inject({ method: "GET", url: "/api/trades?corpId=corp_old" });
     expect(trades.statusCode, trades.body).toBe(200);
     expect(trades.json().trades).toHaveLength(1);

@@ -262,7 +262,7 @@ const routes: ApiRoute[] = [
     path: "/api/markets/:bodyId",
     authRequired: false,
     summary:
-      "Order book, reference price, local mid price, taste, target stock, warehouse space, asset listings, shipyards (id, name, owner, posted prices, busy), and facilitySites (cap, occupied, unclaimed) at one body. Local exchange orders have marketMaker true, corpId null, and ownerName Local Exchange. localExchange.purse is that body's exchange credits. localExchange.tastes is the seeded multiplier per commodity. localExchange.demandEvent is the active shortage or glut, or null.",
+      "Order book, reference price, local mid price, taste, target stock, warehouse space, asset listings, shipyards (id, name, owner, posted prices, busy), and facilitySites (cap, occupied, unclaimed) at one body. Local exchange orders have marketMaker true, corpId null, and ownerName Local Exchange. localExchange.active is true only while a site on that body is in use (owned plot, facility, warehouse or rented bay, or a ship orbiting there). localExchange.inactiveReason is no_sites_in_use when the body has a site cap and nothing is in use, and null otherwise. localExchange.purse is that body's exchange credits. localExchange.tastes is the seeded multiplier per commodity. localExchange.demandEvent is the active shortage or glut, or null.",
     exampleRequest: { path: { bodyId: "earth" } },
     exampleResponse: {
       bodyId: "earth",
@@ -270,6 +270,7 @@ const routes: ApiRoute[] = [
       localExchange: {
         name: "Local Exchange",
         active: true,
+        inactiveReason: null,
         purse: 0,
         reservedCredits: 0,
         worldSeed: 1,
@@ -299,7 +300,7 @@ const routes: ApiRoute[] = [
     path: "/api/markets",
     authRequired: false,
     summary:
-      "Every local exchange in one response: purse, tastes, any active demand event, reference and mid prices, target stock, exchange stock, best bid and ask, spread, and bid/ask depth. worldSeed is the stored seed. Public.",
+      "Every local exchange in one response: whether it is active, purse, tastes, any active demand event, reference and mid prices, target stock, exchange stock, best bid and ask, spread, and bid/ask depth. active is false and inactiveReason is no_sites_in_use when no site on that body is in use; the book is then empty. worldSeed is the stored seed. Public.",
     exampleRequest: null,
     exampleResponse: {
       simTime: 820454400,
@@ -312,6 +313,7 @@ const routes: ApiRoute[] = [
           localExchange: {
             name: "Local Exchange",
             active: true,
+            inactiveReason: null,
             purse: 0,
             tastes: { water_ice: 1.1 },
             demandEvent: { commodity: "biotech", kind: "shortage", days: 30, daysRemaining: 12, consumptionMultiplier: 2, targetMultiplier: 1.5, startedAt: 820454400, endsAt: 823046400 },
