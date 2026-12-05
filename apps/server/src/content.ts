@@ -99,51 +99,29 @@ export const EXCHANGE_BASE_TARGET: Record<Commodity, number> = {
   luxury_goods: 8,
 };
 
-/** Opening exchange stock. Every other body starts at 0. */
-export const OPENING_EXCHANGE_STOCK: Record<string, Partial<Record<Commodity, number>>> = {
-  earth: {
-    water_ice: 40,
-    metal_ore: 50,
-    rare_minerals: 10,
-    organics: 40,
-    helium_3: 0,
-    propellant: 40,
-    refined_metals: 40,
-    life_support: 30,
-    machinery_parts: 25,
-    electronics: 10,
-    biotech: 0,
-    luxury_goods: 0,
-  },
-  moon: {
-    water_ice: 50,
-    metal_ore: 30,
-    rare_minerals: 15,
-    organics: 20,
-    helium_3: 0,
-    propellant: 40,
-    refined_metals: 25,
-    life_support: 20,
-    machinery_parts: 15,
-    electronics: 0,
-    biotech: 0,
-    luxury_goods: 0,
-  },
-  mars: {
-    water_ice: 50,
-    metal_ore: 40,
-    rare_minerals: 0,
-    organics: 25,
-    helium_3: 0,
-    propellant: 40,
-    refined_metals: 25,
-    life_support: 25,
-    machinery_parts: 15,
-    electronics: 0,
-    biotech: 0,
-    luxury_goods: 0,
-  },
-};
+/**
+ * Bodies whose local exchanges are stocked at seed and refilled by the import trickle.
+ * Every other body starts at 0 and is not refilled.
+ */
+export const EXCHANGE_OPENING_BODIES = ["earth", "mars", "moon"] as const;
+/** Opening stock and the import trickle skip these commodities. */
+export const EXCHANGE_OPENING_EXCLUDED = ["luxury_goods"] as const;
+/**
+ * Fraction of live targetStock added once per sim day while exchange-visible local stock
+ * is below EXCHANGE_IMPORT_LINE of that target. The tonnes are off-world imports. The purse is not paid.
+ */
+export const EXCHANGE_IMPORT_FRACTION = 0.01;
+/** Import runs only while local stock is under this fraction of targetStock. */
+export const EXCHANGE_IMPORT_LINE = 0.5;
+
+export function isOpeningExchangeBody(bodyId: string): boolean {
+  return (EXCHANGE_OPENING_BODIES as readonly string[]).includes(bodyId);
+}
+
+/** True for commodities that receive opening stock and the import trickle. */
+export function exchangeStocksCommodity(commodity: string): boolean {
+  return !(EXCHANGE_OPENING_EXCLUDED as readonly string[]).includes(commodity);
+}
 
 export function exchangeBodyIds(): string[] {
   return Object.keys(SITE_CAPS)
@@ -185,8 +163,9 @@ export function driftExchangeMid(mid: number, target: number): number {
 /**
  * Fraction of an exchange's own stock destroyed once per sim day, before taste and events.
  * Credits are not moved. This is the unnamed local population, not a corporation and not the purse mint.
+ * At taste 1 and no event the half-life is about 70 days. A shortage doubles consumption and cuts that to about 35 days.
  */
-export const EXCHANGE_CONSUME_FRACTION = 0.03;
+export const EXCHANGE_CONSUME_FRACTION = 0.01;
 /** Tonnes added to that daily draw so a pile smaller than the fraction still clears. Never consumes more than the stock. */
 export const EXCHANGE_CONSUME_FLOOR = 0.1;
 /** Half-width of the multiplicative jitter applied to each mid after the daily drift, before the reference clamp. */
@@ -1003,6 +982,10 @@ export function worldRules(): Record<string, unknown> {
       dailyNoise: EXCHANGE_DAILY_NOISE,
       consumeFraction: EXCHANGE_CONSUME_FRACTION,
       consumeFloorTons: EXCHANGE_CONSUME_FLOOR,
+      importFraction: EXCHANGE_IMPORT_FRACTION,
+      importLineFraction: EXCHANGE_IMPORT_LINE,
+      openingStockBodies: [...EXCHANGE_OPENING_BODIES],
+      openingStockExcluded: [...EXCHANGE_OPENING_EXCLUDED],
       tasteMin: EXCHANGE_TASTE_MIN,
       tasteMax: EXCHANGE_TASTE_MAX,
       demandEventDailyChance: EXCHANGE_EVENT_DAILY_CHANCE,
@@ -1017,7 +1000,7 @@ export function worldRules(): Record<string, unknown> {
       mintPurseCapPerSite: EXCHANGE_MINT_PURSE_CAP_PER_SITE,
       targetFloorTons: EXCHANGE_TARGET_FLOOR,
       baseTargetTonsAtSiteCap10: { ...EXCHANGE_BASE_TARGET },
-      note: "A body's local exchange is active only while a site on that body is in use: an owned facility plot (empty or with a plant), any facility including a city or an idle plant, a warehouse or a container that is not the hold of a ship in transit (owner storage and a rented bay count), or a ship orbiting that body. With none of those, the book has no bids and no asks. The exchange does not mint, consume stock, drift mids, start or end demand events, or write activity. When the last such site goes away, resting orders are cancelled and escrowed credits and reserved goods are returned. A corporation can place an order only while the exchange is active, which is the same moment a corp has that presence. Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Drift, consumption, minting, quotes, and demand events run only while the exchange is active. Once per sim day, after site fees, payroll, and the mint, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10), then multiplied by that body's taste and by the active demand event's target multiplier, which is 1 when no event covers that commodity. localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Each economy step, after site fees and payroll, the purse mints mintPerWorkerDay credits per effective worker per game-day, plus mintPerResidentDay credits per unit of city resident-capacity times condition. Effective workers are the sum of workersByFacility[kind] times condition over active facilities on that body, every corporation together. A city's workersByFacility entry is 0, so its staff does not mint twice. The resident mint base is capacity times condition, not the rounded resident headcount. Ship crews are not included. A facility that is not active is not included. Worker mint and resident mint share one cap: minting stops at mintPurseCapPerSite times the site cap. The mint is the lesser of that step's combined amount and the room left under the cap after this step's fees and payroll, and a purse already at the cap receives no mint. Site fees, payroll, shipyard build credits, and later repayments of unpaid fees owed to that body still enter the purse when it is at or above the cap. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed. A city's resident mint is multiplied by (1 + population.cities.luxuryMintBonus * that city's luxury fulfillment) before it is added to the worker mint. Fulfillment 0 leaves mintPerResidentDay unchanged. The bonus shares the same mintPurseCapPerSite cap and cannot push the purse past it. Once per sim day, before that drift, the exchange consumes consumeFraction of its own stock of each commodity, including luxury_goods, times that body's taste, times the active event's consumption multiplier, plus consumeFloorTons, and never more than the stock on hand. Empty stock stays empty. The tonnes are destroyed and the purse is unchanged. Consumption does not mint or spend credits. Taste is rolled once per body and commodity from the stored world seed, log-uniform from tasteMin up to but not including tasteMax, and it is fixed for the life of the world. An existing world with no seed rolls one on first start and keeps it. After the drift, the mid is multiplied by a uniform factor from 1 - dailyNoise up to but not including 1 + dailyNoise, then clamped to clampMin–clampMax times the reference price. A body with no active demand event has demandEventDailyChance to start one on a random commodity. A shortage multiplies consumption by shortageConsumption and target stock by shortageTarget. A glut multiplies consumption by glutConsumption and target stock by glutTarget. The event lasts a whole number of days from demandEventMinDays through demandEventMaxDays. At most one event is active on a body. Start and end are public demand events. Cities do not post exchange orders.",
+      note: "A body's local exchange is active only while a site on that body is in use: an owned facility plot (empty or with a plant), any facility including a city or an idle plant, a warehouse or a container that is not the hold of a ship in transit (owner storage and a rented bay count), or a ship orbiting that body. With none of those, the book has no bids and no asks. The exchange does not mint, consume stock, import stock, drift mids, start or end demand events, or write activity. When the last such site goes away, resting orders are cancelled and escrowed credits and reserved goods are returned. A corporation can place an order only while the exchange is active, which is the same moment a corp has that presence. Each body with a site cap keeps a mid price per commodity, starting at referencePrices. Drift, consumption, minting, quotes, and demand events run only while the exchange is active. Once per sim day, after site fees, payroll, and the mint, mid moves dailyDrift of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference price. targetStock is max(targetFloorTons, baseTargetTonsAtSiteCap10 * siteCap / 10), then multiplied by that body's taste and by the active demand event's target multiplier, which is 1 when no event covers that commodity. localStock is unreserved tonnes in warehouses and rented bays on that body, plus the exchange stock there. The exchange bids at bidFactor times mid and asks at askFactor times mid, only on that body's book. It is not a corporation. Its purse starts at 0. Each economy step, after site fees and payroll, the purse mints mintPerWorkerDay credits per effective worker per game-day, plus mintPerResidentDay credits per unit of city resident-capacity times condition. Effective workers are the sum of workersByFacility[kind] times condition over active facilities on that body, every corporation together. A city's workersByFacility entry is 0, so its staff does not mint twice. The resident mint base is capacity times condition, not the rounded resident headcount. Ship crews are not included. A facility that is not active is not included. Worker mint and resident mint share one cap: minting stops at mintPurseCapPerSite times the site cap. The mint is the lesser of that step's combined amount and the room left under the cap after this step's fees and payroll, and a purse already at the cap receives no mint. Site fees, payroll, shipyard build credits, and later repayments of unpaid fees owed to that body still enter the purse when it is at or above the cap. Bids, including the buyer fee, cannot exceed the purse. Asks cannot exceed stock on that body. Sale proceeds stay in that purse. The buyer fee is still destroyed. A city's resident mint is multiplied by (1 + population.cities.luxuryMintBonus * that city's luxury fulfillment) before it is added to the worker mint. Fulfillment 0 leaves mintPerResidentDay unchanged. The bonus shares the same mintPurseCapPerSite cap and cannot push the purse past it. Once per sim day, before that drift, the exchange consumes consumeFraction of its own stock of each commodity, including luxury_goods, times that body's taste, times the active event's consumption multiplier, plus consumeFloorTons, and never more than the stock on hand. Empty stock stays empty. The tonnes are destroyed and the purse is unchanged. Consumption does not mint or spend credits. At taste 1 with no event, consumeFraction is a half-life of about 70 days, and about 35 days while a shortage doubles consumption. Earth, Mars, and the Moon (openingStockBodies) are seeded with exchange stock of every commodity except openingStockExcluded, equal to targetStock at that body's taste and with no demand event. Every other body starts with no exchange stock. Once per sim day, after that consumption and before the drift, while the exchange is active and localStock is below importLineFraction times the live targetStock, those bodies add importFraction times that targetStock tonnes of each commodity except openingStockExcluded. The tonnes are off-world imports and the purse is unchanged. The import does not run at or above that line, so when the trickle is what supplies the market the mid stays at or above about 1.41 times the reference price. An inactive exchange does not import. Taste is rolled once per body and commodity from the stored world seed, log-uniform from tasteMin up to but not including tasteMax, and it is fixed for the life of the world. An existing world with no seed rolls one on first start and keeps it. After the drift, the mid is multiplied by a uniform factor from 1 - dailyNoise up to but not including 1 + dailyNoise, then clamped to clampMin–clampMax times the reference price. A body with no active demand event has demandEventDailyChance to start one on a random commodity. A shortage multiplies consumption by shortageConsumption and target stock by shortageTarget. A glut multiplies consumption by glutConsumption and target stock by glutTarget. The event lasts a whole number of days from demandEventMinDays through demandEventMaxDays. At most one event is active on a body. Start and end are public demand events. Cities do not post exchange orders.",
     },
     population: {
       lifeSupportTonnesPerPersonPerDay: LIFE_PER_PERSON_DAY,
