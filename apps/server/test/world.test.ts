@@ -697,7 +697,7 @@ describe("acs world", () => {
     expect(terraBody.credits).toBe(5_000_000);
     expect(terraBody.population).toBeGreaterThan(0);
     expect(terraBody.shipCount).toBe(2);
-    expect(terraBody.facilityCount).toBe(18);
+    expect(terraBody.facilityCount).toBe(19);
     const earth = terraBody.locations.find((location: { bodyId: string | null }) => location.bodyId === "earth");
     expect(earth.name).toBe("Earth");
     expect(earth.warehouses[0].name).toBe("Quito Depot");
@@ -2353,6 +2353,7 @@ describe("acs world", () => {
     const { surplusId, runnerId } = await buyEarthHaulers(ctx, corp.token);
     putInHold(ctx, surplusId, "refined_metals", 12);
     putInHold(ctx, surplusId, "machinery_parts", 6);
+    vacateSeededPlants(ctx, "earth", ["factory_life_support"]);
     const job = await ctx.app.inject({
       method: "POST",
       url: "/api/construction",
@@ -2922,16 +2923,16 @@ describe("facility sites and upkeep", () => {
     const bodies = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
     const earth = bodies.json().find((row: { id: string }) => row.id === "earth");
     expect(earth.facilitySites.cap).toBe(18);
-    expect(earth.facilitySites.occupied).toBe(17);
-    expect(earth.facilitySites.unclaimed).toBe(1);
+    expect(earth.facilitySites.occupied).toBe(18);
+    expect(earth.facilitySites.unclaimed).toBe(0);
     const seededMoonRare = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'moon' AND kind = 'mine_rare'").get() as { n: number };
     expect(seededMoonRare.n).toBe(2);
-    expect(siteCount(ctx, "earth")).toBe(17);
-    expect(siteCount(ctx, "moon")).toBe(10);
-    expect(siteCount(ctx, "mars")).toBe(11);
+    expect(siteCount(ctx, "earth")).toBe(18);
+    expect(siteCount(ctx, "moon")).toBe(11);
+    expect(siteCount(ctx, "mars")).toBe(12);
     expect(siteCount(ctx, "earth")).toBeLessThanOrEqual(18);
-    expect(siteCount(ctx, "moon")).toBeLessThanOrEqual(10);
-    expect(siteCount(ctx, "mars")).toBeLessThanOrEqual(12);
+    expect(siteCount(ctx, "moon")).toBeLessThanOrEqual(12);
+    expect(siteCount(ctx, "mars")).toBeLessThanOrEqual(13);
     const collector = ctx.sim.db.prepare("SELECT id FROM corporations WHERE name = 'collector' OR id = 'collector'").get();
     expect(collector).toBeUndefined();
   });
@@ -2941,6 +2942,8 @@ describe("facility sites and upkeep", () => {
     expect(CONDITION_RECOVER_PER_DAY).toBe(0.02);
     expect(FACILITY_REPAIR_PARTS_PER_DAY).toBe(0.2);
     expect(SITE_CAPS.earth).toEqual({ sites: 18, water: 2, metal: 4, rare: null, organics: 3, helium: null });
+    expect(SITE_CAPS.mars.sites).toBe(13);
+    expect(SITE_CAPS.moon.sites).toBe(12);
 
     const added = [
       { bodyId: "earth", kind: "factory_biotech", name: "Cayenne Biotech", capacity: 1.2, condition: 0.45 },
@@ -2954,6 +2957,9 @@ describe("facility sites and upkeep", () => {
       { bodyId: "moon", kind: "factory_life_support", name: "Shackleton Greenhouse", capacity: 4, condition: 0.5 },
       { bodyId: "moon", kind: "factory_electronics", name: "Aitken Electronics", capacity: 1.2, condition: 0.5 },
       { bodyId: "moon", kind: "factory_biotech", name: "Peak Biotech", capacity: 1.2, condition: 0.5 },
+      { bodyId: "mars", kind: "extractor_organics", name: "Valles Biomass", capacity: 8, condition: 0.5 },
+      { bodyId: "moon", kind: "factory_parts", name: "Shackleton Machine Works", capacity: 4, condition: 0.5 },
+      { bodyId: "earth", kind: "factory_luxury", name: "Quito Atelier", capacity: 1.2, condition: 0.45 },
     ];
     for (const row of added) {
       const fac = ctx.sim.db
@@ -2975,10 +2981,10 @@ describe("facility sites and upkeep", () => {
       if (!row) throw new Error(id);
       return row.facilitySites;
     };
-    expect(sitesOf("earth")).toMatchObject({ cap: 18, occupied: 17, unclaimed: 1 });
+    expect(sitesOf("earth")).toMatchObject({ cap: 18, occupied: 18, unclaimed: 0 });
     expect(sitesOf("earth").mineCounts.water_ice).toBe(1);
-    expect(sitesOf("mars")).toMatchObject({ cap: 12, occupied: 11, unclaimed: 1 });
-    expect(sitesOf("moon")).toMatchObject({ cap: 10, occupied: 10, unclaimed: 0 });
+    expect(sitesOf("mars")).toMatchObject({ cap: 13, occupied: 12, unclaimed: 1 });
+    expect(sitesOf("moon")).toMatchObject({ cap: 12, occupied: 11, unclaimed: 1 });
     expect(sitesOf("earth_l5")).toMatchObject({ cap: 6, occupied: 1, unclaimed: 5 });
     const slipway = ctx.sim.db.prepare("SELECT condition, ask_price FROM facilities WHERE name = 'Lagrange Slipway 1'").get() as {
       condition: number;
@@ -3002,6 +3008,146 @@ describe("facility sites and upkeep", () => {
       const runwayDays = corp.credits / (corp.payrollPerDay + fees);
       expect(runwayDays).toBeGreaterThan(90);
     }
+
+    const lifeSupport = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'earth' AND kind = 'factory_life_support'").get() as { n: number };
+    const moonRare = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'moon' AND kind = 'mine_rare'").get() as { n: number };
+    const earthRare = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'earth' AND kind = 'mine_rare'").get() as { n: number };
+    const moonOrganics = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'moon' AND kind = 'extractor_organics'").get() as { n: number };
+    expect(lifeSupport.n).toBe(2);
+    expect(moonRare.n).toBe(2);
+    expect(earthRare.n).toBe(0);
+    expect(moonOrganics.n).toBe(0);
+    expect(ctx.sim.db.prepare("SELECT value FROM meta WHERE key = 'home_body_plants'").get()).toEqual({ value: "1" });
+  });
+
+  it("adds the three home plants to an old database once, and skips a bay or mine slot that is already full", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "acs-home-plants-"));
+    const dbPath = path.join(dir, "acs.db");
+    const names = ["Valles Biomass", "Shackleton Machine Works", "Quito Atelier"] as const;
+    const dropNamed = (db: AppContext["sim"]["db"], name: string) => {
+      const fac = db.prepare("SELECT id FROM facilities WHERE name = ?").get(name) as { id: string } | undefined;
+      if (!fac) return;
+      db.prepare("DELETE FROM sites WHERE facility_id = ?").run(fac.id);
+      db.prepare("DELETE FROM facilities WHERE id = ?").run(fac.id);
+    };
+    const countNamed = (db: AppContext["sim"]["db"], name: string) =>
+      (db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE name = ?").get(name) as { n: number }).n;
+
+    const first = await createApp({ dbPath, tick: false, worldSeed: 107 });
+    for (const name of names) dropNamed(first.sim.db, name);
+    for (const name of names) expect(countNamed(first.sim.db, name)).toBe(0);
+    first.sim.db.prepare("DELETE FROM meta WHERE key = 'home_body_plants'").run();
+    await first.close();
+
+    const second = await createApp({ dbPath, tick: false, worldSeed: 107 });
+    open.push(second);
+    for (const row of [
+      { name: "Valles Biomass", bodyId: "mars", kind: "extractor_organics", capacity: 8, condition: 0.5, owner: "Mars Authority" },
+      { name: "Shackleton Machine Works", bodyId: "moon", kind: "factory_parts", capacity: 4, condition: 0.5, owner: "Luna Compact" },
+      { name: "Quito Atelier", bodyId: "earth", kind: "factory_luxury", capacity: 1.2, condition: 0.45, owner: "Terra Directorate" },
+    ]) {
+      const fac = second.sim.db
+        .prepare(
+          `SELECT f.kind, f.capacity, f.condition, f.ask_price, f.body_id AS bodyId, c.name AS owner
+           FROM facilities f JOIN corporations c ON c.id = f.owner_corp_id WHERE f.name = ?`,
+        )
+        .get(row.name) as { kind: string; capacity: number; condition: number; ask_price: number | null; bodyId: string; owner: string };
+      expect(fac.kind).toBe(row.kind);
+      expect(fac.bodyId).toBe(row.bodyId);
+      expect(fac.owner).toBe(row.owner);
+      expect(fac.ask_price).toBeNull();
+      expect(fac.capacity).toBeCloseTo(row.capacity, 6);
+      expect(fac.condition).toBeCloseTo(row.condition, 6);
+      expect(countNamed(second.sim.db, row.name)).toBe(1);
+    }
+    expect(siteCount(second, "earth")).toBe(18);
+    expect(siteCount(second, "mars")).toBe(12);
+    expect(siteCount(second, "moon")).toBe(11);
+    expect(second.sim.db.prepare("SELECT value FROM meta WHERE key = 'home_body_plants'").get()).toEqual({ value: "1" });
+    const placed = second.sim.db
+      .prepare("SELECT message FROM events WHERE type = 'world' AND message LIKE '% placed %' ORDER BY id")
+      .all() as Array<{ message: string }>;
+    expect(placed.map((row) => row.message)).toEqual([
+      "Mars Authority placed Valles Biomass on mars (extractor_organics, capacity 8, condition 0.5).",
+      "Luna Compact placed Shackleton Machine Works on moon (factory_parts, capacity 4, condition 0.5).",
+      "Terra Directorate placed Quito Atelier on earth (factory_luxury, capacity 1.2, condition 0.45).",
+    ]);
+    second.sim.db.prepare("DELETE FROM meta WHERE key = 'home_body_plants'").run();
+    await second.close();
+    open.pop();
+
+    const third = await createApp({ dbPath, tick: false, worldSeed: 107 });
+    open.push(third);
+    for (const name of names) expect(countNamed(third.sim.db, name)).toBe(1);
+    expect(siteCount(third, "earth")).toBe(18);
+    expect(siteCount(third, "mars")).toBe(12);
+    expect(siteCount(third, "moon")).toBe(11);
+    await third.close();
+    open.pop();
+
+    const fourth = await createApp({ dbPath, tick: false, worldSeed: 107 });
+    open.push(fourth);
+    for (const name of names) expect(countNamed(fourth.sim.db, name)).toBe(1);
+    await fourth.close();
+    open.pop();
+
+    const filled = await createApp({ dbPath, tick: false, worldSeed: 107 });
+    dropNamed(filled.sim.db, "Quito Atelier");
+    dropNamed(filled.sim.db, "Valles Biomass");
+    dropNamed(filled.sim.db, "Shackleton Machine Works");
+    const terra = filled.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Terra Directorate'").get() as { id: string };
+    const mars = filled.sim.db.prepare("SELECT id FROM corporations WHERE name = 'Mars Authority'").get() as { id: string };
+    filled.sim.db
+      .prepare(
+        "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES ('site_earth_taken', 'earth', ?, NULL, NULL, NULL, NULL, ?)",
+      )
+      .run(terra.id, filled.sim.simTime);
+    filled.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES ('fac_player_org', 'mars', ?, 'extractor_organics', 'Player Pit', 10, 1, NULL, 1, ?)",
+      )
+      .run(mars.id, filled.sim.simTime);
+    filled.sim.db
+      .prepare(
+        "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES ('site_player_org', 'mars', ?, 'fac_player_org', 'organics', NULL, NULL, ?)",
+      )
+      .run(mars.id, filled.sim.simTime);
+    expect(siteCount(filled, "earth")).toBe(18);
+    expect(siteCount(filled, "mars")).toBe(12);
+    filled.sim.db.prepare("DELETE FROM meta WHERE key = 'home_body_plants'").run();
+    await filled.close();
+
+    const skipped = await createApp({ dbPath, tick: false, worldSeed: 107 });
+    open.push(skipped);
+    expect(countNamed(skipped.sim.db, "Quito Atelier")).toBe(0);
+    expect(countNamed(skipped.sim.db, "Valles Biomass")).toBe(0);
+    expect(countNamed(skipped.sim.db, "Shackleton Machine Works")).toBe(1);
+    expect(countNamed(skipped.sim.db, "Player Pit")).toBe(1);
+    expect(siteCount(skipped, "earth")).toBe(18);
+    expect(siteCount(skipped, "mars")).toBe(12);
+    expect(siteCount(skipped, "moon")).toBe(11);
+    const skips = skipped.sim.db
+      .prepare("SELECT message, payload_json AS payload FROM events WHERE type = 'world' AND message LIKE 'Skipped %' ORDER BY id")
+      .all() as Array<{ message: string; payload: string }>;
+    expect(skips.map((row) => row.message)).toEqual([
+      "Skipped Valles Biomass on mars: organics mine cap is 1 and the count is 1.",
+      "Skipped Quito Atelier on earth: site cap is 18 and 18 sites are occupied.",
+    ]);
+    expect(JSON.parse(skips[0]?.payload ?? "{}").reason).toBe("mine_cap");
+    expect(JSON.parse(skips[1]?.payload ?? "{}").reason).toBe("site_cap");
+    const skipCount = skips.length;
+    await skipped.close();
+    open.pop();
+
+    const again = await createApp({ dbPath, tick: false, worldSeed: 107 });
+    open.push(again);
+    expect(countNamed(again.sim.db, "Quito Atelier")).toBe(0);
+    expect(countNamed(again.sim.db, "Valles Biomass")).toBe(0);
+    expect(countNamed(again.sim.db, "Shackleton Machine Works")).toBe(1);
+    expect(siteCount(again, "earth")).toBe(18);
+    expect(siteCount(again, "mars")).toBe(12);
+    const skipAfter = again.sim.db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'world' AND message LIKE 'Skipped %'").get() as { n: number };
+    expect(skipAfter.n).toBe(skipCount);
   });
 
   it("keeps site fees from increasing corp credits plus collector holdings", async () => {
@@ -3825,25 +3971,54 @@ function settleMintConditions(ctx: AppContext): void {
 /**
  * Worker mint over an advance, assuming condition stays put and same-step fees do not eat the cap room.
  * Matches economy's 6-hour steps and purse rounding. Call it before advance().
- * Assumes luxury fulfillment is 0. Stocked luxury_goods raises the resident mint above this forecast.
+ * Luxury fulfillment starts from unreserved luxury_goods on hand. A factory_luxury then adds
+ * capacity * condition each step, and the next step's resident mint includes that bonus.
+ * This assumes the plant is not short of inputs.
  */
 function forecastWorkerMint(ctx: AppContext, dtSeconds: number, bodyId?: string): number {
-  const rows = ctx.sim.db.prepare("SELECT body_id, kind, capacity, condition FROM facilities WHERE active = 1").all() as Array<{
+  const rows = ctx.sim.db
+    .prepare("SELECT body_id, owner_corp_id, kind, capacity, condition FROM facilities WHERE active = 1")
+    .all() as Array<{
     body_id: string;
+    owner_corp_id: string;
     kind: string;
     capacity: number;
     condition: number;
   }>;
   const workers = new Map<string, number>();
-  const residents = new Map<string, number>();
+  const luxury = new Map<string, { bodyId: string; base: number; dailyNeed: number; producePerDay: number; stock: number }>();
+  const luxuryKey = (corpId: string, at: string) => `${corpId}\0${at}`;
   for (const row of rows) {
     if (bodyId && row.body_id !== bodyId) continue;
     const condition = Math.max(0, row.condition);
     const head = WORKERS[row.kind] ?? 0;
     if (head > 0) workers.set(row.body_id, (workers.get(row.body_id) ?? 0) + head * condition);
-    if (row.kind === "city" && row.capacity > 0) residents.set(row.body_id, (residents.get(row.body_id) ?? 0) + row.capacity * condition);
+    if (row.kind !== "city" && row.kind !== "factory_luxury") continue;
+    const key = luxuryKey(row.owner_corp_id, row.body_id);
+    const group = luxury.get(key) ?? { bodyId: row.body_id, base: 0, dailyNeed: 0, producePerDay: 0, stock: 0 };
+    if (row.kind === "city" && row.capacity > 0 && condition > 0) {
+      group.base += row.capacity * condition;
+      group.dailyNeed += cityResidentCount(row.capacity, condition) * LUXURY_PER_RESIDENT_DAY;
+    }
+    if (row.kind === "factory_luxury") group.producePerDay += row.capacity * condition;
+    luxury.set(key, group);
   }
-  const ids = new Set<string>([...workers.keys(), ...residents.keys()]);
+  const stocked = ctx.sim.db
+    .prepare(
+      `SELECT c.owner_corp_id AS owner, c.body_id AS bodyId, COALESCE(SUM(l.tons - l.reserved_tons), 0) AS n
+       FROM lots l JOIN containers c ON c.id = l.container_id
+       LEFT JOIN ships s ON s.id = c.ship_id
+       WHERE l.commodity = 'luxury_goods'
+         AND (c.kind != 'hold' OR (s.state = 'orbiting' AND s.flight_json IS NULL))
+       GROUP BY c.owner_corp_id, c.body_id`,
+    )
+    .all() as Array<{ owner: string; bodyId: string; n: number }>;
+  for (const row of stocked) {
+    if (bodyId && row.bodyId !== bodyId) continue;
+    const group = luxury.get(luxuryKey(row.owner, row.bodyId));
+    if (group) group.stock = Math.max(0, row.n);
+  }
+  const ids = new Set<string>([...workers.keys(), ...[...luxury.values()].map((group) => group.bodyId)]);
   const purse = new Map<string, number>();
   for (const id of ids) purse.set(id, purseOf(ctx, id).credits);
   let left = dtSeconds;
@@ -3851,6 +4026,14 @@ function forecastWorkerMint(ctx: AppContext, dtSeconds: number, bodyId?: string)
   while (left > 1e-6) {
     const step = Math.min(left, 6 * 3600);
     const days = step / 86400;
+    const residents = new Map<string, number>();
+    for (const group of luxury.values()) {
+      const stepNeed = group.dailyNeed * days;
+      const scaled = group.base * residentMintScale(luxuryFulfillment(group.stock, stepNeed));
+      residents.set(group.bodyId, (residents.get(group.bodyId) ?? 0) + scaled);
+      const drawn = Math.min(Math.max(0, group.stock), Math.max(0, stepNeed));
+      group.stock = group.stock - drawn + group.producePerDay * days;
+    }
     for (const id of ids) {
       const have = purse.get(id) ?? 0;
       const add = Math.round(exchangeMintCredits(workers.get(id) ?? 0, days, have, siteCapsFor(id).sites, residents.get(id) ?? 0) * 1e6) / 1e6;
@@ -3975,9 +4158,9 @@ describe("local exchange", () => {
     const ctx = await boot();
     const l5Fee = dailySiteFee("shipyard");
     const cityFee = dailySiteFee("city");
-    const earthFee = 1530 + 6 * cityFee;
-    const moonFee = 875 + cityFee;
-    const marsFee = 1315 + 2 * cityFee;
+    const earthFee = 1695 + 6 * cityFee;
+    const moonFee = 1020 + cityFee;
+    const marsFee = 1385 + 2 * cityFee;
     settleMintConditions(ctx);
     const board = (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json() as Array<{
       name: string;
@@ -4181,6 +4364,7 @@ describe("local exchange", () => {
     const ctx = await boot(undefined, 94);
     const poor = await register(ctx, "Ice For Fees");
     stockAt(ctx, poor.id, "earth", { refined_metals: 20, machinery_parts: 10, water_ice: 40 });
+    vacateSeededPlants(ctx, "earth", ["factory_life_support"]);
     const job = await ctx.app.inject({
       method: "POST",
       url: "/api/construction",
@@ -5065,7 +5249,7 @@ describe("organics, helium-3, and biotech", () => {
     const moon = bodies.find((body) => body.id === "moon");
     expect(earth?.deposits.metal_ore).toBe(0.2);
     expect(earth?.deposits.organics).toBe(0.9);
-    expect(earth?.facilitySites.occupied).toBe(17);
+    expect(earth?.facilitySites.occupied).toBe(18);
     expect(earth?.facilitySites.occupied).toBeLessThanOrEqual(earth?.facilitySites.cap ?? 0);
     expect(moon?.deposits.rare_minerals).toBe(0.3);
     expect(moon?.facilitySites.mineCaps.rare_minerals).toBe(2);
@@ -5080,7 +5264,7 @@ describe("organics, helium-3, and biotech", () => {
       }
     }
     const earthFacilities = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'earth'").get() as { n: number };
-    expect(earthFacilities.n).toBe(17);
+    expect(earthFacilities.n).toBe(18);
     const extractor = ctx.sim.db.prepare("SELECT id FROM facilities WHERE body_id = 'earth' AND kind = 'extractor_organics'").get() as { id: string };
     const detail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${extractor.id}` });
     expect(detail.json()).toMatchObject({ kind: "extractor_organics", output: "organics", capacity: 10 });
@@ -5139,7 +5323,7 @@ describe("organics, helium-3, and biotech", () => {
     expect(bareRock.statusCode).toBe(400);
     expect(bareRock.json().error).toBe("no_deposit");
 
-    vacateSeededPlants(ctx, "mars", ["factory_electronics"]);
+    vacateSeededPlants(ctx, "mars", ["extractor_organics"]);
     const marsMine = await build("mars", "extractor_organics");
     expect(marsMine.statusCode, marsMine.body).toBe(200);
     const marsSite = marsMine.json().siteId as string;
@@ -5493,8 +5677,8 @@ describe("residents, biotech upkeep, and payroll", () => {
       payrollPerPersonDay(homePop) * homePop + payrollPerPersonDay(roverPop) * 5 + ceresMint,
       3,
     );
-    expect(purseOf(ctx, "moon").credits - moonBefore).toBeCloseTo(875 + dailySiteFee("city") + lunaPay + moonMint, 3);
-    expect(purseOf(ctx, "earth").credits - earthBefore).toBeCloseTo(1530 + 6 * dailySiteFee("city") + terraEarthPay + payrollPerPersonDay(roverPop) * 4 + earthMint, 3);
+    expect(purseOf(ctx, "moon").credits - moonBefore).toBeCloseTo(1020 + dailySiteFee("city") + lunaPay + moonMint, 3);
+    expect(purseOf(ctx, "earth").credits - earthBefore).toBeCloseTo(1695 + 6 * dailySiteFee("city") + terraEarthPay + payrollPerPersonDay(roverPop) * 4 + earthMint, 3);
     const hold = (commodity: string) =>
       (
         ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM lots WHERE container_id = 'box_home' AND commodity = ?").get(commodity) as {
@@ -7019,8 +7203,15 @@ describe("luxury goods", () => {
     expect(recipes.exampleResponse.population.cities.luxuryRecoveryBonus).toBe(LUXURY_RECOVERY_BONUS);
     expect(recipes.exampleResponse.condition.cityLuxuryRecoveryBonus).toBe(LUXURY_RECOVERY_BONUS);
 
-    const plants = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE kind = 'factory_luxury'").get() as { n: number };
-    expect(plants.n).toBe(0);
+    const plants = ctx.sim.db.prepare("SELECT name, body_id AS bodyId, condition FROM facilities WHERE kind = 'factory_luxury'").all() as Array<{
+      name: string;
+      bodyId: string;
+      condition: number;
+    }>;
+    expect(plants).toHaveLength(1);
+    expect(plants[0]?.name).toBe("Quito Atelier");
+    expect(plants[0]?.bodyId).toBe("earth");
+    expect(plants[0]?.condition).toBeCloseTo(0.45, 6);
     const stocked = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM lots WHERE commodity = 'luxury_goods'").get() as { n: number };
     expect(stocked.n).toBe(0);
     expect(exchangeTons(ctx, "earth", "luxury_goods")).toBe(0);

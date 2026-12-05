@@ -69,6 +69,7 @@ import {
   SHIPYARD_REPAIR_FACTOR,
   REFERENCE_PRICES,
   SEEDED_CITIES,
+  SEEDED_HOME_PLANTS,
   SEEDED_YARD_PRICES,
   SHIP_CLASSES,
   isShipClass,
@@ -113,6 +114,8 @@ import { ACTIVITY_WRITE_INTERVAL_MS } from "./activity.js";
 
 /** Set after opening stock is applied, so an existing world is topped up once and not on every boot. */
 const OPENING_EXCHANGE_STOCK_META = "exchange_opening_stock";
+/** Set after the home-body plants are considered, so an existing world gains each missing plant once. */
+const HOME_BODY_PLANTS_META = "home_body_plants";
 import { LEGACY_COLORS, isHexColor, nextCorpColor } from "./colors.js";
 import { all, get, openDatabase, run } from "./db.js";
 import { ApiError, hashToken, newToken, nid, num, pos, quantumFraction, settleQuantum, str, tons } from "./errors.js";
@@ -416,6 +419,9 @@ export class Simulation {
       // Existing worlds gain the new opening stock once. The book is reposted only
       // when tonnes were added, so a later restart does not refill a played market.
       const granted = this.ensureOpeningExchangeStock();
+      // Existing worlds gain any of the three home-body plants that are still missing,
+      // once, and only while that body has a free bay and a free mine slot.
+      this.ensureHomeBodyPlants();
       if ((rolled || granted) && this.metaValue("exchange_quoted_at")) {
         this.retireExchangeQuotes();
         this.postExchangeQuotes();
@@ -3919,6 +3925,65 @@ export class Simulation {
     return changed;
   }
 
+  /**
+   * Insert any home-body plant that is not already on the books.
+   * A full site cap, or a full mine slot, skips that plant and logs it.
+   * The meta flag is set either way, so a later boot does not try again.
+   */
+  private ensureHomeBodyPlants(): void {
+    if (this.metaValue(HOME_BODY_PLANTS_META) === "1") return;
+    const migrating = this.metaValue("seeded") === "1";
+    for (const row of SEEDED_HOME_PLANTS) {
+      const present = get<{ id: string }>(this.db, "SELECT id FROM facilities WHERE name = ?", row.name);
+      if (present) continue;
+      const corp = get<{ id: string }>(this.db, "SELECT id FROM corporations WHERE name = ?", row.corp);
+      if (!corp) {
+        this.log("world", `Skipped ${row.name} on ${row.bodyId}: ${row.corp} is not on the books.`, {
+          public: true,
+          payload: { name: row.name, bodyId: row.bodyId, kind: row.kind, reason: "no_corp" },
+        });
+        continue;
+      }
+      const caps = siteCapsFor(row.bodyId);
+      const occupied = this.occupiedSiteCount(row.bodyId);
+      if (occupied >= caps.sites) {
+        this.log("world", `Skipped ${row.name} on ${row.bodyId}: site cap is ${caps.sites} and ${occupied} sites are occupied.`, {
+          public: true,
+          corpId: corp.id,
+          payload: { name: row.name, bodyId: row.bodyId, kind: row.kind, reason: "site_cap", cap: caps.sites, occupied },
+        });
+        continue;
+      }
+      const deposit = mineDepositForKind(row.kind);
+      if (deposit) {
+        const cap = mineCapFor(row.bodyId, deposit);
+        const count = this.mineSlotCount(row.bodyId, deposit);
+        if (cap == null || count >= cap) {
+          this.log(
+            "world",
+            `Skipped ${row.name} on ${row.bodyId}: ${deposit} mine cap is ${cap == null ? "none" : cap} and the count is ${count}.`,
+            {
+              public: true,
+              corpId: corp.id,
+              payload: { name: row.name, bodyId: row.bodyId, kind: row.kind, reason: "mine_cap", deposit, cap, count },
+            },
+          );
+          continue;
+        }
+      }
+      const condition = LEGACY_FACILITY_CONDITION[row.corp] ?? 1;
+      this.seedFacility(corp.id, row.bodyId, row.kind, row.name, row.capacity, null, condition);
+      if (migrating) {
+        this.log("world", `${row.corp} placed ${row.name} on ${row.bodyId} (${row.kind}, capacity ${row.capacity}, condition ${condition}).`, {
+          public: true,
+          corpId: corp.id,
+          payload: { name: row.name, bodyId: row.bodyId, kind: row.kind, capacity: row.capacity, condition },
+        });
+      }
+    }
+    this.setMeta(HOME_BODY_PLANTS_META, "1");
+  }
+
   private seedExchange(): void {
     // Tastes have to exist first: opening tonnes are targetStock at that taste, with no event.
     this.ensureExchangePersonality();
@@ -6801,6 +6866,7 @@ export class Simulation {
       this.seedFacility(corpId, row.bodyId, "city", row.name, CITY_RESIDENT_CAPACITY, null, condition);
     }
 
+    this.ensureHomeBodyPlants();
     this.seedExchange();
 
     this.log("world", "Legacy agencies Terra Directorate, Luna Compact, and Mars Authority are on the books. The local exchange quotes from its own stock.", { public: true });
