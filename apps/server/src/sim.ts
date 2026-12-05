@@ -105,7 +105,7 @@ import {
 import { ACTIVITY_WRITE_INTERVAL_MS } from "./activity.js";
 import { LEGACY_COLORS, isHexColor, nextCorpColor } from "./colors.js";
 import { all, get, openDatabase, run } from "./db.js";
-import { ApiError, hashToken, newToken, nid, num, pos, str, tons } from "./errors.js";
+import { ApiError, hashToken, newToken, nid, num, pos, quantumFraction, settleQuantum, str, tons } from "./errors.js";
 
 interface Corp {
   id: string;
@@ -340,6 +340,14 @@ function cleanBackstory(value: unknown): string {
   return text;
 }
 
+/**
+ * Condition changes below this are float noise. A real wear or repair step,
+ * even at a fraction of a game-second, is written. The old 1e-6 cutoff dropped
+ * partial repairs on a live tick and, because the next step starts from the
+ * stored value, those losses never accumulated.
+ */
+const CONDITION_EPSILON = 1e-12;
+
 export class Simulation {
   readonly db: DatabaseSync;
   simTime: number;
@@ -358,6 +366,12 @@ export class Simulation {
   private historySeen = false;
   /** Used only when a world has no stored seed yet. A stored seed is never replaced. */
   private readonly worldSeedHint: number | undefined;
+  /**
+   * Unrounded remainder of per-step tonnes and credits. `tons()` stores 1e-6,
+   * which is coarser than a live tick's upkeep, mint, or rent. The remainder
+   * is process memory: a restart drops at most half a micro-unit per stream.
+   */
+  private quantum = new Map<string, number>();
 
   constructor(dbPath: string, nowMs: () => number = Date.now, worldSeed?: number) {
     this.db = openDatabase(dbPath);
@@ -851,6 +865,53 @@ export class Simulation {
     const hold = get<Container>(this.db, "SELECT * FROM containers WHERE ship_id = ? AND kind = 'hold'", shipId);
     if (!hold) return 0;
     return this.takeAvailable(hold.id, commodity, want);
+  }
+
+  private writeQuantum(key: string, pending: number): void {
+    if (Math.abs(pending) <= 1e-15) this.quantum.delete(key);
+    else this.quantum.set(key, pending);
+  }
+
+  /** Book `want` against the remainder stream and return what to move now. */
+  private meteredWant(key: string, want: number, available: number): { take: number; covered: number } {
+    const moved = settleQuantum(this.quantum.get(key) ?? 0, want, available);
+    this.writeQuantum(key, moved.pending);
+    return { take: moved.take, covered: moved.covered };
+  }
+
+  /** Credits, mint, rent, and production: no finite pile, so only the quantum is deferred. */
+  private meteredAmount(key: string, amount: number): number {
+    return this.meteredWant(key, amount, Number.POSITIVE_INFINITY).take;
+  }
+
+  private restoreQuantum(key: string, amount: number): void {
+    if (!(amount > 1e-15)) return;
+    this.writeQuantum(key, (this.quantum.get(key) ?? 0) + amount);
+  }
+
+  /**
+   * Draw `want` from stock. The returned amount is the economic draw (what
+   * fulfillment uses). The tonnes removed are the quantized part, and the rest
+   * stays on the remainder stream until it reaches a micro-unit.
+   */
+  private drawMetered(key: string, want: number, available: number, pull: (qty: number) => number): number {
+    const plan = this.meteredWant(key, want, available);
+    if (!(plan.take > 0)) return plan.covered;
+    const got = pull(plan.take);
+    const miss = plan.take - got;
+    if (miss > 1e-12) {
+      this.restoreQuantum(key, miss);
+      return Math.max(0, plan.covered - miss);
+    }
+    return plan.covered;
+  }
+
+  /** One corp's upkeep draw at a body. The key carries the sub-quantum remainder. */
+  private drawUpkeep(corpId: string, bodyId: string, commodity: string, want: number): number {
+    if (!(want > 0)) return 0;
+    return this.drawMetered(`upkeep:${corpId}:${bodyId}:${commodity}`, want, this.available(corpId, bodyId, commodity), (qty) =>
+      this.draw(corpId, bodyId, commodity, qty),
+    );
   }
 
   /**
@@ -3094,7 +3155,7 @@ export class Simulation {
     }
     const totals = new Map<string, { charged: number; paid: number; short: number }>();
     for (const row of rows) {
-      const result = this.chargeBodyFee(row.corpId, row.bodyId, row.fee);
+      const result = this.chargeBodyFee(row.corpId, row.bodyId, this.meteredAmount(`fee:${row.corpId}:${row.bodyId}`, row.fee));
       const total = totals.get(row.corpId) ?? { charged: 0, paid: 0, short: 0 };
       total.charged = tons(total.charged + result.charged);
       total.paid = tons(total.paid + result.paid);
@@ -3152,7 +3213,11 @@ export class Simulation {
       const bodies: Array<{ bodyId: string; people: number; charged: number; paid: number; short: number }> = [];
       for (const [bodyId, people] of assignment) {
         const billPeople = payrollBillPeople(people, this.localFacilityWorkers(corp.id, bodyId), this.residentCount(corp.id, bodyId));
-        const result = this.chargeBodyFee(corp.id, bodyId, rate * billPeople * days);
+        const result = this.chargeBodyFee(
+          corp.id,
+          bodyId,
+          this.meteredAmount(`payroll:${corp.id}:${bodyId}`, rate * billPeople * days),
+        );
         charged = tons(charged + result.charged);
         paid = tons(paid + result.paid);
         short = tons(short + result.short);
@@ -3751,7 +3816,8 @@ export class Simulation {
         siteCapsFor(bodyId).sites,
         residents.get(bodyId) ?? 0,
       );
-      if (mint > 1e-12) this.addPurse(bodyId, mint);
+      const take = this.meteredAmount(`mint:${bodyId}`, mint);
+      if (take > 1e-12) this.addPurse(bodyId, take);
     }
   }
 
@@ -3782,18 +3848,18 @@ export class Simulation {
         const elecNeed = (others * ELEC_PER_PERSON_DAY + residents * ELECTRONICS_PER_RESIDENT_DAY) * days;
         const bioNeed = people * BIOTECH_PER_PERSON_DAY * days;
         const luxuryNeed = residents * LUXURY_PER_RESIDENT_DAY * days;
-        const lifeGot = lifeNeed > 0 ? this.draw(corp.id, bodyId, "life_support", lifeNeed) : 0;
-        const elecGot = elecNeed > 0 ? this.draw(corp.id, bodyId, "electronics", elecNeed) : 0;
-        const bioGot = bioNeed > 0 ? this.draw(corp.id, bodyId, "biotech", bioNeed) : 0;
-        const luxuryGot = luxuryNeed > 0 ? this.draw(corp.id, bodyId, "luxury_goods", luxuryNeed) : 0;
+        const lifeGot = this.drawUpkeep(corp.id, bodyId, "life_support", lifeNeed);
+        const elecGot = this.drawUpkeep(corp.id, bodyId, "electronics", elecNeed);
+        const bioGot = this.drawUpkeep(corp.id, bodyId, "biotech", bioNeed);
+        const luxuryGot = this.drawUpkeep(corp.id, bodyId, "luxury_goods", luxuryNeed);
         const luxuryFill = luxuryFulfillment(luxuryGot, luxuryNeed);
         const partsNeed = (facilities.length * PARTS_PER_FACILITY_DAY + ships.length * PARTS_PER_SHIP_DAY) * days;
-        const partsGot = partsNeed > 0 ? this.draw(corp.id, bodyId, "machinery_parts", partsNeed) : 0;
-        const lifeFulfill = lifeNeed <= 1e-9 ? 1 : lifeGot / lifeNeed;
-        const partsFulfill = partsNeed <= 1e-9 ? 1 : partsGot / partsNeed;
+        const partsGot = this.drawUpkeep(corp.id, bodyId, "machinery_parts", partsNeed);
+        const lifeFulfill = quantumFraction(lifeNeed, lifeGot);
+        const partsFulfill = quantumFraction(partsNeed, partsGot);
         const maintFulfill = Math.min(lifeFulfill, partsFulfill);
-        const elecFulfill = elecNeed <= 1e-12 ? 1 : elecGot / elecNeed;
-        const bioFulfill = bioNeed <= 1e-12 ? 1 : bioGot / bioNeed;
+        const elecFulfill = quantumFraction(elecNeed, elecGot);
+        const bioFulfill = quantumFraction(bioNeed, bioGot);
         efficiency.set(bodyId, outputEfficiency(elecFulfill, bioFulfill));
         const cityMaint = Math.min(maintFulfill, bioFulfill, elecFulfill);
         const repairing = maintFulfill >= 0.999;
@@ -3805,12 +3871,19 @@ export class Simulation {
             condition = Math.max(CONDITION_FLOOR, fac.condition - CONDITION_DROP_PER_DAY * days * (1 - gate));
           } else if (fac.condition < 1) {
             const repairNeed = FACILITY_REPAIR_PARTS_PER_DAY * days;
-            const repairGot = repairNeed > 0 ? this.draw(corp.id, bodyId, "machinery_parts", repairNeed) : 0;
-            const fraction = repairNeed > 1e-12 ? repairGot / repairNeed : 0;
+            const repairGot = this.drawMetered(
+              `repair:fac:${fac.id}`,
+              repairNeed,
+              this.available(corp.id, bodyId, "machinery_parts"),
+              (qty) => this.draw(corp.id, bodyId, "machinery_parts", qty),
+            );
+            const fraction = quantumFraction(repairNeed, repairGot);
             const recoverPerDay = fac.kind === "city" ? cityRecoveryPerDay(luxuryFill) : CONDITION_RECOVER_PER_DAY;
             condition = Math.min(1, fac.condition + recoverPerDay * days * fraction);
           }
-          if (Math.abs(condition - fac.condition) > 1e-6) run(this.db, "UPDATE facilities SET condition = ? WHERE id = ?", condition, fac.id);
+          if (Math.abs(condition - fac.condition) > CONDITION_EPSILON) {
+            run(this.db, "UPDATE facilities SET condition = ? WHERE id = ?", condition, fac.id);
+          }
         }
         this.applyOrbitingShipCondition(corp.id, bodyId, ships, days, repairing, maintFulfill);
         if (lifeNeed > 0.01 && lifeGot < lifeNeed * 0.5) {
@@ -3854,7 +3927,8 @@ export class Simulation {
       if (mine) {
         const rich = depositOf(fac.body_id, mine);
         const desired = fac.capacity * rich * fac.condition * scale * days;
-        this.storeOutput(corpId, fac.body_id, mine, desired);
+        const emit = this.meteredAmount(`prod:${fac.id}`, desired);
+        if (emit > 0) this.storeOutput(corpId, fac.body_id, mine, emit);
         continue;
       }
       const recipe = TRANSFORMS[fac.kind];
@@ -3865,10 +3939,24 @@ export class Simulation {
         out = Math.min(out, this.available(corpId, fac.body_id, input) / per);
       }
       const propellant = recipe.out === "propellant";
-      out = Math.min(out, propellant ? this.groundFree(corpId, fac.body_id) : this.freeStorage(corpId, fac.body_id, recipe.out));
-      if (out <= 1e-6) continue;
-      for (const [input, per] of Object.entries(recipe.inputs)) this.draw(corpId, fac.body_id, input, out * (per ?? 0));
-      this.storeOutput(corpId, fac.body_id, recipe.out, out, propellant ? { groundOnly: true } : undefined);
+      const room = propellant ? this.groundFree(corpId, fac.body_id) : this.freeStorage(corpId, fac.body_id, recipe.out);
+      out = Math.min(out, room);
+      if (!(out > 0)) continue;
+      const emit = this.meteredAmount(`prod:${fac.id}`, out);
+      if (!(emit > 0)) continue;
+      // `emit` can be a fraction of a micro-unit above `out` when a previous
+      // remainder rounds up. Give that sliver back if the room cannot hold it.
+      const ship = Math.min(emit, Math.max(0, room));
+      if (emit - ship > 1e-15) this.restoreQuantum(`prod:${fac.id}`, emit - ship);
+      if (!(ship > 0)) continue;
+      for (const [input, per] of Object.entries(recipe.inputs)) {
+        if (!per) continue;
+        const need = ship * per;
+        this.drawMetered(`prod-in:${fac.id}:${input}`, need, this.available(corpId, fac.body_id, input), (qty) =>
+          this.draw(corpId, fac.body_id, input, qty),
+        );
+      }
+      this.storeOutput(corpId, fac.body_id, recipe.out, ship, propellant ? { groundOnly: true } : undefined);
     }
   }
 
@@ -3876,7 +3964,7 @@ export class Simulation {
     const leases = all<Lease>(this.db, "SELECT * FROM leases WHERE status = 'active'");
     for (const lease of leases) {
       const wh = this.warehouse(lease.warehouse_id);
-      const charge = lease.tons * lease.rate_per_ton_day * days;
+      const charge = this.meteredAmount(`rent:${lease.id}`, lease.tons * lease.rate_per_ton_day * days);
       let accrued = lease.accrued_unpaid + charge;
       const tenant = this.requireCorp(lease.tenant_corp_id);
       const landlord = this.requireCorp(wh.owner_corp_id);
@@ -3889,7 +3977,9 @@ export class Simulation {
       }
       accrued = tons(Math.max(0, accrued));
       let unpaid = lease.unpaid_since;
-      if (accrued <= 1e-6) {
+      // tons() already drops dust under half a microcredit. One microcredit is real
+      // rent on a short step; wiping it here made a small rate accrue to nothing.
+      if (!(accrued > 0)) {
         accrued = 0;
         unpaid = null;
       } else if (unpaid == null) unpaid = this.simTime;
@@ -5819,11 +5909,16 @@ export class Simulation {
         condition = Math.max(SHIP_CONDITION_FLOOR, condition - SHIP_CONDITION_DROP_PER_DAY * days * (1 - maintFulfill));
       } else if (condition < 1 - 1e-9) {
         const repairNeed = SHIP_REPAIR_PARTS_PER_DAY * factor * days;
-        const repairGot = repairNeed > 0 ? this.draw(corpId, bodyId, "machinery_parts", repairNeed) : 0;
-        const fraction = repairNeed > 1e-12 ? repairGot / repairNeed : 0;
+        const repairGot = this.drawMetered(
+          `repair:ship:${ship.id}`,
+          repairNeed,
+          this.available(corpId, bodyId, "machinery_parts"),
+          (qty) => this.draw(corpId, bodyId, "machinery_parts", qty),
+        );
+        const fraction = quantumFraction(repairNeed, repairGot);
         condition = Math.min(1, condition + SHIP_RECOVER_PER_DAY * factor * days * fraction);
       }
-      if (Math.abs(condition - ship.condition) > 1e-6) {
+      if (Math.abs(condition - ship.condition) > CONDITION_EPSILON) {
         run(this.db, "UPDATE ships SET condition = ? WHERE id = ?", condition, ship.id);
         ship.condition = condition;
       }
@@ -5958,24 +6053,26 @@ export class Simulation {
     ];
     const drawn = new Map<Commodity, number>();
     const short: string[] = [];
+    const hold = get<Container>(this.db, "SELECT * FROM containers WHERE ship_id = ? AND kind = 'hold'", ship.id);
     for (const line of lines) {
       if (line.need <= 1e-12) {
         drawn.set(line.commodity, 0);
         continue;
       }
-      const got = this.drawHold(ship.id, line.commodity, line.need);
+      const avail = hold ? this.unreservedTons(hold.id, line.commodity) : 0;
+      const got = this.drawMetered(`transit:${ship.id}:${line.commodity}`, line.need, avail, (qty) => this.drawHold(ship.id, line.commodity, qty));
       drawn.set(line.commodity, got);
-      if (got + 1e-6 < line.need) short.push(line.commodity);
+      if (quantumFraction(line.need, got) < 1) short.push(line.commodity);
     }
     const lifeNeed = ship.crew * LIFE_PER_PERSON_DAY * days;
     const partsNeed = PARTS_PER_SHIP_DAY * days;
-    const lifeFulfill = lifeNeed <= 1e-12 ? 1 : (drawn.get("life_support") ?? 0) / lifeNeed;
-    const partsFulfill = partsNeed <= 1e-12 ? 1 : (drawn.get("machinery_parts") ?? 0) / partsNeed;
+    const lifeFulfill = quantumFraction(lifeNeed, drawn.get("life_support") ?? 0);
+    const partsFulfill = quantumFraction(partsNeed, drawn.get("machinery_parts") ?? 0);
     const neglect = 1 - Math.min(lifeFulfill, partsFulfill);
     let condition = clampShipCondition(ship.condition ?? 1) - SHIP_TRANSIT_WEAR_PER_DAY * days;
     if (neglect > 1e-9) condition -= SHIP_CONDITION_DROP_PER_DAY * days * neglect;
     condition = Math.max(SHIP_CONDITION_FLOOR, Math.min(1, condition));
-    if (Math.abs(condition - ship.condition) > 1e-9) {
+    if (Math.abs(condition - ship.condition) > CONDITION_EPSILON) {
       run(this.db, "UPDATE ships SET condition = ? WHERE id = ?", condition, ship.id);
       ship.condition = condition;
     }
