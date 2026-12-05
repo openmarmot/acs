@@ -61,7 +61,7 @@ import {
   SHIP_CONDITION_DROP_PER_DAY,
   SHIP_CONDITION_FLOOR,
   SHIP_RECOVER_PER_DAY,
-  SHIP_REPAIR_PARTS_PER_DAY,
+  SHIP_REPAIR_PARTS_PER_CONDITION,
   SHIP_TRANSIT_WEAR_PER_DAY,
   SHIPYARD_REPAIR_FACTOR,
   REFERENCE_PRICES,
@@ -90,6 +90,7 @@ import {
   payrollBillPeople,
   payrollPerPersonDay,
   shipCoastRate,
+  projectTransitArrival,
   exchangeAskPrice,
   exchangeBidPrice,
   exchangeBodyIds,
@@ -237,6 +238,8 @@ export interface FlightPlan {
   propellantPerTonneDry: number;
   /** Fraction of the ballistic coast speed. 1 is a fresh hull. */
   coastRate?: number;
+  /** Hull condition when the flight was filed. In-transit repair does not rise above it. */
+  conditionAtDeparture?: number;
 }
 
 interface ObserverFlight {
@@ -2454,6 +2457,7 @@ export class Simulation {
       preference: option.kind,
       propellantPerTonneDry: option.propellantPerTonneDry,
       coastRate: leg.coastRate,
+      conditionAtDeparture: clampShipCondition(ship.condition ?? 1),
     };
     const state = this.simTime + 1 >= plan.departAt ? "in_transit" : "orbiting";
     run(this.db, "UPDATE ships SET flight_json = ?, state = ? WHERE id = ?", JSON.stringify(plan), state, ship.id);
@@ -5961,6 +5965,7 @@ export class Simulation {
     const fuel = propellantForLoadedTank(dry, ship.tank_tons, option.deltaV, perf.effectiveIsp);
     const fullSpeed = perf.coastRate >= 1 - 1e-12;
     const arriveAt = fullSpeed ? option.arriveAt : option.departAt + option.tofSeconds / perf.coastRate;
+    const projection = this.arrivalProjection(ship, arriveAt - option.departAt);
     return {
       kind: option.kind,
       deltaV: option.deltaV,
@@ -5978,6 +5983,8 @@ export class Simulation {
       effectiveIspS: perf.effectiveIsp,
       effectiveAccel: perf.effectiveAccel,
       coastRate: fullSpeed ? 1 : perf.coastRate,
+      arrivalConditionWithParts: projection.withParts,
+      arrivalConditionWithoutParts: projection.withoutParts,
     };
   }
 
@@ -6002,6 +6009,18 @@ export class Simulation {
       effectiveAccel: effectiveAccel(accel, condition),
       coastRate: shipCoastRate(condition),
     };
+  }
+
+  /** Arrival condition for a coast of `tofSeconds`, from the hold's unreserved stocks. */
+  private arrivalProjection(ship: Ship, tofSeconds: number): { withParts: number; withoutParts: number } {
+    const hold = get<Container>(this.db, "SELECT * FROM containers WHERE ship_id = ? AND kind = 'hold'", ship.id);
+    return projectTransitArrival({
+      condition: clampShipCondition(ship.condition ?? 1),
+      days: Math.max(0, tofSeconds) / 86400,
+      crew: ship.crew,
+      lifeSupportTons: hold ? this.unreservedTons(hold.id, "life_support") : 0,
+      machineryPartsTons: hold ? this.unreservedTons(hold.id, "machinery_parts") : 0,
+    });
   }
 
   /**
@@ -6030,7 +6049,7 @@ export class Simulation {
       if (!repairing) {
         condition = Math.max(SHIP_CONDITION_FLOOR, condition - SHIP_CONDITION_DROP_PER_DAY * days * (1 - maintFulfill));
       } else if (condition < 1 - 1e-9) {
-        const repairNeed = SHIP_REPAIR_PARTS_PER_DAY * factor * days;
+        const repairNeed = SHIP_REPAIR_PARTS_PER_CONDITION * SHIP_RECOVER_PER_DAY * factor * days;
         const repairGot = this.drawMetered(
           `repair:ship:${ship.id}`,
           repairNeed,
@@ -6191,9 +6210,34 @@ export class Simulation {
     const lifeFulfill = quantumFraction(lifeNeed, drawn.get("life_support") ?? 0);
     const partsFulfill = quantumFraction(partsNeed, drawn.get("machinery_parts") ?? 0);
     const neglect = 1 - Math.min(lifeFulfill, partsFulfill);
-    let condition = clampShipCondition(ship.condition ?? 1) - SHIP_TRANSIT_WEAR_PER_DAY * days;
+    const start = clampShipCondition(ship.condition ?? 1);
+    const wear = SHIP_TRANSIT_WEAR_PER_DAY * days;
+    let uncovered = wear;
+    // Spare is what remains after this tick's routine draw and after the routine
+    // machinery_parts the rest of the filed coast still needs. Early ticks must
+    // not spend that reserve, or a coast stocked only for routine upkeep would
+    // repair for a while and then miss upkeep.
+    if (lifeFulfill >= 1 && partsFulfill >= 1 && wear > 1e-15 && start > SHIP_CONDITION_FLOOR + 1e-12) {
+      const repairNeed = wear * SHIP_REPAIR_PARTS_PER_CONDITION;
+      const avail = hold ? this.unreservedTons(hold.id, "machinery_parts") : 0;
+      const plan = this.plan(ship);
+      const futureDays = plan && Number.isFinite(plan.arriveAt) ? Math.max(0, (plan.arriveAt - this.simTime) / 86400) : 0;
+      const budget = Math.max(0, avail - PARTS_PER_SHIP_DAY * futureDays);
+      if (budget > 1e-15) {
+        const repairGot = this.drawMetered(
+          `transit-repair:${ship.id}`,
+          repairNeed,
+          Math.min(avail, budget),
+          (qty) => this.drawHold(ship.id, "machinery_parts", qty),
+        );
+        uncovered = wear * (1 - quantumFraction(repairNeed, repairGot));
+      }
+    }
+    const storedDeparture = this.plan(ship)?.conditionAtDeparture;
+    const departure = storedDeparture != null && Number.isFinite(storedDeparture) ? clampShipCondition(storedDeparture) : start;
+    let condition = start - uncovered;
     if (neglect > 1e-9) condition -= SHIP_CONDITION_DROP_PER_DAY * days * neglect;
-    condition = Math.max(SHIP_CONDITION_FLOOR, Math.min(1, condition));
+    condition = Math.max(SHIP_CONDITION_FLOOR, Math.min(departure, condition));
     if (Math.abs(condition - ship.condition) > CONDITION_EPSILON) {
       run(this.db, "UPDATE ships SET condition = ? WHERE id = ?", condition, ship.id);
       ship.condition = condition;
@@ -6800,6 +6844,10 @@ interface FlightLeg {
   effectiveIspS: number;
   effectiveAccel: number;
   coastRate: number;
+  /** Projected condition at arrival if spare hold parts offset transit wear. */
+  arrivalConditionWithParts: number;
+  /** Projected condition at arrival with no wear offset. */
+  arrivalConditionWithoutParts: number;
 }
 
 interface FlightQuote {

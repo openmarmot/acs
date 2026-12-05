@@ -1569,6 +1569,8 @@ export interface FlightLegView {
   shortfall: number | null;
   feasible: boolean;
   deltaV: number | null;
+  arrivalConditionWithParts: number | null;
+  arrivalConditionWithoutParts: number | null;
 }
 
 export interface FlightQuoteView {
@@ -1599,6 +1601,8 @@ function parseLeg(raw: unknown): FlightLegView | null {
     shortfall: asNumber(row.shortfall),
     feasible: row.feasible === true,
     deltaV: asNumber(row.deltaV),
+    arrivalConditionWithParts: asNumber(row.arrivalConditionWithParts),
+    arrivalConditionWithoutParts: asNumber(row.arrivalConditionWithoutParts),
   };
 }
 
