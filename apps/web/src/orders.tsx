@@ -51,6 +51,7 @@ export interface MarketView {
     name?: string;
     purse?: number;
     active?: boolean;
+    inactiveReason?: "no_sites_in_use" | null;
     tastes?: Record<string, number>;
     demandEvent?: MarketDemandEvent | null;
   } | null;
@@ -684,6 +685,11 @@ export function BodyMarket(props: {
             );
           })}
         </div>
+      )}
+      {market?.localExchange?.inactiveReason === "no_sites_in_use" && (
+        <p className="muted" data-exchange-state="inactive">
+          Inactive, no sites in use.
+        </p>
       )}
       {market?.localExchange?.demandEvent && (
         <p className={market.localExchange.demandEvent.kind === "shortage" ? "demand-banner shortage" : "demand-banner glut"} data-demand-event={market.localExchange.demandEvent.kind}>

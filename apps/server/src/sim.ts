@@ -372,6 +372,13 @@ export class Simulation {
    * is process memory: a restart drops at most half a micro-unit per stream.
    */
   private quantum = new Map<string, number>();
+  /**
+   * Bodies whose local exchange was already operating. A body that becomes
+   * used gets its first quotes immediately. One that was already used waits
+   * for the daily refresh. Process memory: a restart treats current sites as
+   * already open.
+   */
+  private exchangeWasOpen = new Set<string>();
 
   constructor(dbPath: string, nowMs: () => number = Date.now, worldSeed?: number) {
     this.db = openDatabase(dbPath);
@@ -398,6 +405,11 @@ export class Simulation {
         this.retireExchangeQuotes();
         this.postExchangeQuotes();
       }
+      // Existing worlds keep their rows. Orders left on a body with no site in
+      // use are cancelled here and the escrow is returned, so a database does
+      // not need a reset.
+      this.settleInactiveExchanges();
+      this.rememberOpenExchanges();
     });
     this.backfillTokens();
     this.backfillColors();
@@ -1072,6 +1084,7 @@ export class Simulation {
     fills: Array<{ tons: number; price: number; notional: number; fee: number }>;
   } {
     const bodyId = this.body(input.bodyId);
+    this.assertExchangeOpen(bodyId);
     const commodity = this.commodity(input.commodity);
     const side = input.side;
     if (side !== "buy" && side !== "sell") {
@@ -1358,6 +1371,7 @@ export class Simulation {
 
   placeStanding(corpId: string, input: { bodyId: string; commodity: string; side: string; targetTons: number; limitPrice: number; batchTons: number }): { id: string } {
     const bodyId = this.body(input.bodyId);
+    this.assertExchangeOpen(bodyId);
     const commodity = this.commodity(input.commodity);
     if (input.side !== "buy" && input.side !== "sell") throw new ApiError(400, "bad_side", 'side must be "buy" or "sell".');
     const target = pos(input.targetTons, "targetTons");
@@ -3427,6 +3441,99 @@ export class Simulation {
     }));
   }
 
+  /**
+   * A site on this body is in use when a corporation is actually there.
+   * Any one of these is enough:
+   * - an owned facility plot, empty or with a plant
+   * - a facility, including a city and a plant that is not running
+   * - a warehouse, owner storage, or a rented bay
+   * - a ship orbiting here, or the hold of a ship that is still orbiting
+   * A ship in transit does not count, and neither does its hold.
+   * Population counts because a city is a facility.
+   */
+  private siteInUse(bodyId: string): boolean {
+    if (get<{ n: number }>(this.db, "SELECT 1 AS n FROM sites WHERE body_id = ? LIMIT 1", bodyId)) return true;
+    if (get<{ n: number }>(this.db, "SELECT 1 AS n FROM facilities WHERE body_id = ? LIMIT 1", bodyId)) return true;
+    if (get<{ n: number }>(this.db, "SELECT 1 AS n FROM warehouses WHERE body_id = ? LIMIT 1", bodyId)) return true;
+    if (get<{ n: number }>(this.db, "SELECT 1 AS n FROM ships WHERE body_id = ? AND state = 'orbiting' LIMIT 1", bodyId)) return true;
+    return !!get<{ n: number }>(
+      this.db,
+      `SELECT 1 AS n FROM containers c
+       LEFT JOIN ships s ON s.id = c.ship_id
+       WHERE c.body_id = ? AND (c.ship_id IS NULL OR s.state = 'orbiting')
+       LIMIT 1`,
+      bodyId,
+    );
+  }
+
+  /** Site cap 0 has no local exchange. Otherwise it is active only while a site is in use. */
+  private exchangeState(bodyId: string): { active: boolean; inactiveReason: "no_sites_in_use" | null } {
+    const listed = siteCapsFor(bodyId).sites > 0;
+    const active = listed && this.siteInUse(bodyId);
+    return { active, inactiveReason: listed && !active ? "no_sites_in_use" : null };
+  }
+
+  private assertExchangeOpen(bodyId: string): void {
+    const state = this.exchangeState(bodyId);
+    if (!state.inactiveReason) return;
+    const name = tryBody(bodyId)?.name ?? bodyId;
+    throw new ApiError(
+      400,
+      "exchange_inactive",
+      `${name} local exchange is inactive because no site is in use. An owned plot, facility, warehouse, rented bay, or a ship orbiting there opens it, and orders are accepted then. A corporation with that presence is already keeping the exchange open.`,
+    );
+  }
+
+  /**
+   * Cancel resting orders on bodies that no longer have a site in use.
+   * Escrowed credits and reserved goods are returned. Demand events on those
+   * bodies are dropped without a feed entry, so an empty body does not keep
+   * writing activity. Already-empty bodies produce no log line.
+   */
+  private settleInactiveExchanges(): void {
+    for (const bodyId of exchangeBodyIds()) {
+      if (this.siteInUse(bodyId)) continue;
+      const open = all<Order>(this.db, "SELECT * FROM orders WHERE body_id = ? AND status = 'open'", bodyId);
+      for (const order of open) {
+        const fresh = get<Order>(this.db, "SELECT * FROM orders WHERE id = ?", order.id);
+        if (!fresh || fresh.status !== "open") continue;
+        this.releaseOrderReservations(fresh);
+        run(this.db, "UPDATE orders SET status = 'cancelled', qty_remaining = 0 WHERE id = ?", fresh.id);
+      }
+      if (this.demandRow(bodyId)) run(this.db, "DELETE FROM demand_events WHERE body_id = ?", bodyId);
+      if (open.length > 0) {
+        const name = tryBody(bodyId)?.name ?? bodyId;
+        const noun = open.length === 1 ? "order was" : "orders were";
+        this.log(
+          "exchange_inactive",
+          `${name} local exchange went inactive because no site is in use. ${open.length} resting ${noun} cancelled and escrow was returned.`,
+          { public: true, payload: { bodyId, cancelled: open.length } },
+        );
+      }
+    }
+  }
+
+  private rememberOpenExchanges(): void {
+    this.exchangeWasOpen = new Set(exchangeBodyIds().filter((bodyId) => this.siteInUse(bodyId)));
+  }
+
+  /** First quotes for a body that just became used. Bodies already operating wait for the daily refresh. */
+  private openNewExchanges(): void {
+    const now = new Set<string>();
+    for (const bodyId of exchangeBodyIds()) {
+      if (!this.siteInUse(bodyId)) continue;
+      now.add(bodyId);
+      if (this.exchangeWasOpen.has(bodyId)) continue;
+      const existing = get<{ n: number }>(
+        this.db,
+        "SELECT 1 AS n FROM orders WHERE body_id = ? AND exchange = 1 AND status = 'open' LIMIT 1",
+        bodyId,
+      );
+      if (!existing) this.quoteExchange(bodyId);
+    }
+    this.exchangeWasOpen = now;
+  }
+
   private exchangeQuotedAt(): number {
     const row = get<{ value: string }>(this.db, "SELECT value FROM meta WHERE key = 'exchange_quoted_at'");
     const n = row ? Number(row.value) : this.simTime;
@@ -3610,12 +3717,14 @@ export class Simulation {
   }
 
   /**
-   * One sim day for every exchange.
-   * RNG order, per body: end check (no draw), then a start draw if idle, then one noise draw per commodity.
+   * One sim day for every exchange that has a site in use.
+   * An unused body is skipped entirely: no demand roll, no consumption, no mid drift, no activity line.
+   * RNG order, per used body: end check (no draw), then a start draw if idle, then one noise draw per commodity.
    * Consumption uses the event that is active after that check, and the drift sees the stock that remains.
    */
   private runExchangeDay(dayTime: number, rng: SeededRng): void {
     for (const bodyId of exchangeBodyIds()) {
+      if (!this.siteInUse(bodyId)) continue;
       const current = this.demandRow(bodyId);
       if (current && current.ends_at <= dayTime + 1e-6) {
         const kind: DemandKind = current.kind === "glut" ? "glut" : "shortage";
@@ -3680,43 +3789,48 @@ export class Simulation {
 
   private postExchangeQuotes(): void {
     for (const bodyId of exchangeBodyIds()) {
-      const purse = this.readPurse(bodyId);
-      const available = Math.max(0, tons(purse.credits - purse.reserved_credits));
-      const weights = COMMODITIES.map((commodity) => {
-        const scarcity = Math.max(0, this.stockTarget(bodyId, commodity) - this.localUnreserved(bodyId, commodity));
-        return { commodity, weight: scarcity };
-      });
-      let weightSum = weights.reduce((sum, row) => sum + row.weight, 0);
-      if (weightSum <= 1e-9) {
-        for (const row of weights) row.weight = 1;
-        weightSum = weights.length;
+      if (!this.siteInUse(bodyId)) continue;
+      this.quoteExchange(bodyId);
+    }
+  }
+
+  private quoteExchange(bodyId: string): void {
+    const purse = this.readPurse(bodyId);
+    const available = Math.max(0, tons(purse.credits - purse.reserved_credits));
+    const weights = COMMODITIES.map((commodity) => {
+      const scarcity = Math.max(0, this.stockTarget(bodyId, commodity) - this.localUnreserved(bodyId, commodity));
+      return { commodity, weight: scarcity };
+    });
+    let weightSum = weights.reduce((sum, row) => sum + row.weight, 0);
+    if (weightSum <= 1e-9) {
+      for (const row of weights) row.weight = 1;
+      weightSum = weights.length;
+    }
+    for (const commodity of COMMODITIES) {
+      const mid = this.midPrice(bodyId, commodity);
+      const ask = tons(exchangeAskPrice(mid));
+      const bid = tons(exchangeBidPrice(mid));
+      const stock = tons(Math.max(0, this.readStock(bodyId, commodity).tons - this.readStock(bodyId, commodity).reserved_tons));
+      if (stock > 1e-6 && ask > bid) this.insertExchangeOrder(bodyId, commodity, "sell", stock, ask);
+    }
+    let remaining = available;
+    for (const row of weights) {
+      if (row.weight <= 0 || remaining <= 1e-8) continue;
+      const mid = this.midPrice(bodyId, row.commodity);
+      const bid = tons(exchangeBidPrice(mid));
+      const ask = tons(exchangeAskPrice(mid));
+      if (!(ask > bid) || bid <= 0) continue;
+      const unit = bid * (1 + FEE);
+      const share = available * (row.weight / weightSum);
+      let qty = Math.floor((Math.min(remaining, share) / unit) * 1e6) / 1e6;
+      let cost = tons(qty * unit);
+      if (cost > remaining) {
+        qty = Math.floor((remaining / unit) * 1e6) / 1e6;
+        cost = tons(qty * unit);
       }
-      for (const commodity of COMMODITIES) {
-        const mid = this.midPrice(bodyId, commodity);
-        const ask = tons(exchangeAskPrice(mid));
-        const bid = tons(exchangeBidPrice(mid));
-        const stock = tons(Math.max(0, this.readStock(bodyId, commodity).tons - this.readStock(bodyId, commodity).reserved_tons));
-        if (stock > 1e-6 && ask > bid) this.insertExchangeOrder(bodyId, commodity, "sell", stock, ask);
-      }
-      let remaining = available;
-      for (const row of weights) {
-        if (row.weight <= 0 || remaining <= 1e-8) continue;
-        const mid = this.midPrice(bodyId, row.commodity);
-        const bid = tons(exchangeBidPrice(mid));
-        const ask = tons(exchangeAskPrice(mid));
-        if (!(ask > bid) || bid <= 0) continue;
-        const unit = bid * (1 + FEE);
-        const share = available * (row.weight / weightSum);
-        let qty = Math.floor((Math.min(remaining, share) / unit) * 1e6) / 1e6;
-        let cost = tons(qty * unit);
-        if (cost > remaining) {
-          qty = Math.floor((remaining / unit) * 1e6) / 1e6;
-          cost = tons(qty * unit);
-        }
-        if (qty > 1e-6 && cost > 0 && cost <= remaining + 1e-9) {
-          this.insertExchangeOrder(bodyId, row.commodity, "buy", qty, bid);
-          remaining = tons(remaining - cost);
-        }
+      if (qty > 1e-6 && cost > 0 && cost <= remaining + 1e-9) {
+        this.insertExchangeOrder(bodyId, row.commodity, "buy", qty, bid);
+        remaining = tons(remaining - cost);
       }
     }
   }
@@ -3809,6 +3923,7 @@ export class Simulation {
       residents.set(group.bodyId, (residents.get(group.bodyId) ?? 0) + scaled);
     }
     for (const bodyId of exchangeBodyIds()) {
+      if (!this.siteInUse(bodyId)) continue;
       const mint = exchangeMintCredits(
         workers.get(bodyId) ?? 0,
         days,
@@ -3824,6 +3939,7 @@ export class Simulation {
   private economy(step: number): void {
     const days = step / 86400;
     if (days <= 0) return;
+    this.settleInactiveExchanges();
     const siteFeeCrossed = this.chargeSiteFees(days);
     this.chargePayroll(days, siteFeeCrossed);
     // Condition is whatever the plants have at the start of this step. Fees and payroll
@@ -3831,6 +3947,7 @@ export class Simulation {
     // the room the mint may still fill. Quotes refresh afterward and can bid the new credits.
     this.mintExchangePurses(days);
     this.refreshExchange();
+    this.openNewExchanges();
     const corps = all<Corp>(this.db, "SELECT * FROM corporations");
     for (const corp of corps) {
       const bodies = new Set<string>();
@@ -4574,6 +4691,7 @@ export class Simulation {
       localExchange: {
         name: string;
         active: boolean;
+        inactiveReason: "no_sites_in_use" | null;
         purse: number;
         tastes: Record<string, number>;
         demandEvent: ReturnType<Simulation["demandEventView"]>;
@@ -4630,14 +4748,16 @@ export class Simulation {
     }
     const markets = exchangeBodyIds().map((bodyId) => {
       const caps = siteCapsFor(bodyId);
+      const state = this.exchangeState(bodyId);
       const tastes = this.tasteMap(bodyId);
-      const demandEvent = this.demandEventView(bodyId);
+      const demandEvent = state.active ? this.demandEventView(bodyId) : null;
       return {
         bodyId,
         name: tryBody(bodyId)?.name ?? bodyId,
         localExchange: {
           name: LOCAL_EXCHANGE_NAME,
-          active: caps.sites > 0,
+          active: state.active,
+          inactiveReason: state.inactiveReason,
           purse: purses.get(bodyId) ?? 0,
           tastes,
           demandEvent,
@@ -4830,6 +4950,7 @@ export class Simulation {
   market(bodyIdRaw: string): unknown {
     const bodyId = this.body(bodyIdRaw);
     const caps = siteCapsFor(bodyId);
+    const state = this.exchangeState(bodyId);
     const purse = this.readPurse(bodyId);
     const commodities: Record<string, unknown> = {};
     for (const commodity of COMMODITIES) {
@@ -4880,12 +5001,13 @@ export class Simulation {
       feeNote: "The buyer pays this fraction of the notional on top of the trade price. The fee is destroyed. The resting order sets the price. Asset purchases use the same fraction on the ask price.",
       localExchange: {
         name: LOCAL_EXCHANGE_NAME,
-        active: caps.sites > 0,
+        active: state.active,
+        inactiveReason: state.inactiveReason,
         purse: purse.credits,
         reservedCredits: purse.reserved_credits,
         worldSeed: this.worldSeed(),
         tastes: caps.sites > 0 ? this.tasteMap(bodyId) : {},
-        demandEvent: caps.sites > 0 ? this.demandEventView(bodyId) : null,
+        demandEvent: state.active ? this.demandEventView(bodyId) : null,
       },
       commodities,
       space: {

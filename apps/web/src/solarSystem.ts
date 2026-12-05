@@ -484,8 +484,8 @@ export function exchangeLine(
 ): string {
   if (!card.exchangeKnown) return "Exchange …";
   if (card.exchangePurse == null) return "No local exchange";
-  const state = card.exchangeActive ? "open" : "closed";
-  const base = `Exchange ${state} · purse ${formatPurse(card.exchangePurse)}`;
+  if (!card.exchangeActive) return `Exchange inactive, no sites in use · purse ${formatPurse(card.exchangePurse)}`;
+  const base = `Exchange open · purse ${formatPurse(card.exchangePurse)}`;
   if (!card.exchangeEvent) return base;
   return `${base} · ${card.exchangeEvent.commodity.replaceAll("_", " ")} ${card.exchangeEvent.kind}`;
 }

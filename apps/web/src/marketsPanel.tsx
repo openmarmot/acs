@@ -204,7 +204,12 @@ function MatrixTable(props: {
                     <button type="button" className="rowbtn namebtn" onClick={() => props.onSelect(cell)}>
                     {cell.bodyName}
                     <KindBadge kind={kindOf(cell.bodyId)} />
-                    {!cell.active && <span className="muted"> closed</span>}
+                    {!cell.active && (
+                      <span className="muted" data-exchange-state="inactive">
+                        {" "}
+                        inactive, no sites in use
+                      </span>
+                    )}
                     </button>
                   </td>
                   {showCommodity && <td>{commodityLabel(cell.commodity)}</td>}
@@ -371,7 +376,12 @@ function Comparison(props: {
                   <td>
                     {cell.bodyName}
                     <KindBadge kind={kindOf(cell.bodyId)} />
-                    {!cell.active && <span className="muted"> closed</span>}
+                    {!cell.active && (
+                      <span className="muted" data-exchange-state="inactive">
+                        {" "}
+                        inactive, no sites in use
+                      </span>
+                    )}
                   </td>
                   <td className="num">{money(cell.midPrice)}</td>
                   <td className={tone(cell.deltaPct)}>{formatPercent(cell.deltaPct)}</td>
@@ -508,6 +518,7 @@ function BookSection(props: {
   commodity: string;
   label: string;
   book: OrderBook | null;
+  inactive: boolean;
   error: boolean;
   colors: Record<string, string | undefined>;
   onOpenCorp: (corpId: string) => void;
@@ -516,6 +527,11 @@ function BookSection(props: {
   const rows = props.book ? bookCast(props.book) : [];
   return (
     <section className="book-section" data-book-owners={props.commodity}>
+      {props.inactive && (
+        <p className="muted" data-exchange-state="inactive">
+          Inactive, no sites in use.
+        </p>
+      )}
       <h3 className="kicker">{props.bodyName} · who</h3>
       {props.book ? (
         <BookCast rows={rows} colors={props.colors} onOpenCorp={props.onOpenCorp} />
@@ -567,6 +583,11 @@ function Detail(props: {
           )}
         </span>
       </div>
+      {props.cell && !props.cell.active && (
+        <p className="muted" data-exchange-state="inactive">
+          Inactive, no sites in use.
+        </p>
+      )}
       {props.cell && (
         <p className="statline">
           <span>
@@ -804,6 +825,7 @@ export function MarketsOverview(props: {
                 commodity={focusedSafe}
                 label={label}
                 book={book.data}
+                inactive={selected != null && !selected.active}
                 error={book.error != null}
                 colors={props.colors}
                 onOpenCorp={props.onOpenCorp}

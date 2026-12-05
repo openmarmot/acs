@@ -192,6 +192,10 @@ test("stats count deposits, sites, facilities, orbiting ships, and purses", () =
   assert.equal(shipLine(2, true), "2 ships orbiting");
   assert.equal(exchangeLine(earth, (value) => value.toFixed(0)), "Exchange open · purse 8400");
   assert.equal(
+    exchangeLine({ ...earth, exchangeActive: false }, (value) => value.toFixed(0)),
+    "Exchange inactive, no sites in use · purse 8400",
+  );
+  assert.equal(
     exchangeLine({ ...earth, exchangeEvent: { commodity: "luxury_goods", kind: "shortage" } }, (value) => value.toFixed(0)),
     "Exchange open · purse 8400 · luxury goods shortage",
   );
