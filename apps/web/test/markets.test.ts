@@ -15,6 +15,7 @@ import {
   indexHistory,
   marketBodies,
   nextMatrixSort,
+  bookCast,
   parseMarketHistory,
   parseMarketsOverview,
   parseOrderBook,
@@ -190,15 +191,59 @@ test("market, history, trade, and book payloads drop bad rows and recompute the 
       metal_ore: { bids: "nope", asks: null },
     },
   });
+  const bare = { id: null, corpId: null, marketMaker: false, ownerName: null };
   assert.deepEqual(orderBook?.commodities.water_ice, {
     bids: [
-      { price: 90, qty: 4 },
-      { price: 80, qty: 1 },
+      { price: 90, qty: 4, ...bare },
+      { price: 80, qty: 1, ...bare },
     ],
-    asks: [{ price: 110, qty: 2 }],
+    asks: [{ price: 110, qty: 2, ...bare }],
+    bidCount: null,
+    askCount: null,
   });
-  assert.deepEqual(orderBook?.commodities.metal_ore, { bids: [], asks: [] });
+  assert.deepEqual(orderBook?.commodities.metal_ore, { bids: [], asks: [], bidCount: null, askCount: null });
   assert.equal(orderBook?.commodities.electronics, undefined);
+
+  const owned = parseOrderBook({
+    commodities: {
+      water_ice: {
+        depth: { bidCount: 3, askCount: 5 },
+        bids: [
+          { id: "ord_x", price: 70, qty: 40, corpId: "ignored", marketMaker: true },
+          { id: "ord_t", price: 70, qty: 10, corpId: "corp_terra", ownerName: "Terra Directorate" },
+        ],
+        asks: [{ id: "ord_a", price: 90, qty: 8, corpId: "corp_luna", ownerName: "Luna Compact" }],
+      },
+      metal_ore: {
+        depth: { bidCount: 1, askCount: 0 },
+        bids: [{ id: "ord_m", price: 50, qty: 4, corpId: "corp_terra", ownerName: "Terra Directorate" }],
+        asks: [],
+      },
+    },
+  });
+  const ice = owned?.commodities.water_ice;
+  assert.equal(ice?.bids.length, 2);
+  assert.equal(ice?.bids[0]?.marketMaker, true);
+  assert.equal(ice?.bids[0]?.ownerName, "Local Exchange");
+  assert.equal(ice?.bids[0]?.corpId, null);
+  assert.equal(ice?.bids[1]?.ownerName, "Terra Directorate");
+  assert.equal(ice?.bids[0]?.price, ice?.bids[1]?.price);
+  assert.equal(ice?.bidCount, 3);
+  assert.equal(ice?.askCount, 5);
+  const cast = bookCast(owned!);
+  assert.deepEqual(
+    cast.map((row) => ({ key: row.key, name: row.name, bidTons: row.bidTons, askTons: row.askTons, bidOrders: row.bidOrders, askOrders: row.askOrders })),
+    [
+      { key: "exchange", name: "Local Exchange", bidTons: 40, askTons: 0, bidOrders: 1, askOrders: 0 },
+      { key: "corp_terra", name: "Terra Directorate", bidTons: 14, askTons: 0, bidOrders: 2, askOrders: 0 },
+      { key: "corp_luna", name: "Luna Compact", bidTons: 0, askTons: 8, bidOrders: 0, askOrders: 1 },
+    ],
+  );
+  const terra = cast.find((row) => row.key === "corp_terra");
+  assert.deepEqual(
+    terra?.bids.map((share) => share.commodity),
+    ["water_ice", "metal_ore"],
+  );
 });
 
 test("the matrix filters and sorts, with missing prices last in either direction", () => {

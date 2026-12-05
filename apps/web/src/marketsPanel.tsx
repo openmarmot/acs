@@ -8,6 +8,7 @@ import { FullPanel } from "./FullPanel";
 import {
   OPEN_MATRIX_QUERY,
   arbitrage,
+  bookCast,
   buildMatrix,
   commodityChoices,
   commodityMids,
@@ -28,6 +29,9 @@ import {
   tradeSeries,
   tradeTape,
   type ArbitrageView,
+  type BookLevel,
+  type BookParticipant,
+  type BookShare,
   type DemandEventView,
   type HistoryPoint,
   type MarketsSnapshot,
@@ -37,6 +41,7 @@ import {
   type OrderBook,
   type TradePrint,
 } from "./markets";
+import { OwnerChip } from "./ownerChip";
 
 const REFRESH_MS = 4000;
 const TAPE_SHOWN = 15;
@@ -421,6 +426,117 @@ function Personality(props: {
   );
 }
 
+function shareText(shares: readonly BookShare[]): string {
+  const shown = shares.slice(0, 3).map((share) => `${commodityLabel(share.commodity)} ${formatCredits(share.tons)} t`);
+  const extra = shares.length - shown.length;
+  if (shown.length === 0) return "";
+  return extra > 0 ? `${shown.join(", ")} +${extra}` : shown.join(", ");
+}
+
+function orderCount(n: number): string {
+  return n === 1 ? "1 order" : `${n} orders`;
+}
+
+function SideLine(props: { verb: string; tons: number; orders: number; shares: readonly BookShare[] }) {
+  if (props.orders <= 0) return null;
+  const goods = shareText(props.shares);
+  return (
+    <p>
+      {props.verb} {formatCredits(props.tons)} t · {orderCount(props.orders)}
+      {goods ? <span className="muted"> · {goods}</span> : null}
+    </p>
+  );
+}
+
+function BookCast(props: { rows: BookParticipant[]; colors: Record<string, string | undefined>; onOpenCorp: (corpId: string) => void }) {
+  if (props.rows.length === 0) return <p className="muted">No resting orders.</p>;
+  return (
+    <ul className="book-cast" data-book-cast>
+      {props.rows.map((row) => (
+        <li key={row.key} data-book-participant={row.key}>
+          <OwnerChip name={row.name} corpId={row.corpId} marketMaker={row.marketMaker} color={row.corpId ? props.colors[row.corpId] : null} onOpen={props.onOpenCorp} />
+          <SideLine verb="Bidding" tons={row.bidTons} orders={row.bidOrders} shares={row.bids} />
+          <SideLine verb="Offering" tons={row.askTons} orders={row.askOrders} shares={row.asks} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function LadderSide(props: {
+  title: string;
+  side: "buy" | "sell";
+  levels: BookLevel[];
+  total: number | null;
+  colors: Record<string, string | undefined>;
+  onOpenCorp: (corpId: string) => void;
+}) {
+  const more = props.total != null && props.total > props.levels.length ? props.total - props.levels.length : 0;
+  return (
+    <div data-book-side={props.side}>
+      <h4>{props.title}</h4>
+      {props.levels.length === 0 ? (
+        <p className="muted">None</p>
+      ) : (
+        <ol>
+          {props.levels.map((level, index) => (
+            <li key={level.id ?? `${props.side}:${index}:${level.price}`} data-order-id={level.id ?? ""}>
+              <span className="num">{formatCredits(level.price)}</span>
+              <span className="num">{formatCredits(level.qty)} t</span>
+              <OwnerChip
+                name={level.ownerName ?? "Unknown"}
+                corpId={level.corpId}
+                marketMaker={level.marketMaker}
+                color={level.corpId ? props.colors[level.corpId] : null}
+                onOpen={props.onOpenCorp}
+              />
+            </li>
+          ))}
+        </ol>
+      )}
+      {more > 0 && (
+        <p className="muted">
+          {more} more {more === 1 ? "order" : "orders"} at worse prices
+        </p>
+      )}
+    </div>
+  );
+}
+
+function BookSection(props: {
+  bodyName: string;
+  commodity: string;
+  label: string;
+  book: OrderBook | null;
+  error: boolean;
+  colors: Record<string, string | undefined>;
+  onOpenCorp: (corpId: string) => void;
+}) {
+  const side = props.book?.commodities[props.commodity] ?? null;
+  const rows = props.book ? bookCast(props.book) : [];
+  return (
+    <section className="book-section" data-book-owners={props.commodity}>
+      <h3 className="kicker">{props.bodyName} · who</h3>
+      {props.book ? (
+        <BookCast rows={rows} colors={props.colors} onOpenCorp={props.onOpenCorp} />
+      ) : props.error ? (
+        <p className="warn">The book did not load.</p>
+      ) : (
+        <p className="muted">Loading the book.</p>
+      )}
+      <h3 className="kicker ladder-kicker">{props.label} orders</h3>
+      {props.book ? (
+        <div className="book-ladder" data-order-ladder={props.commodity}>
+          <LadderSide title="Bids" side="buy" levels={side?.bids ?? []} total={side?.bidCount ?? null} colors={props.colors} onOpenCorp={props.onOpenCorp} />
+          <LadderSide title="Asks" side="sell" levels={side?.asks ?? []} total={side?.askCount ?? null} colors={props.colors} onOpenCorp={props.onOpenCorp} />
+        </div>
+      ) : (
+        <p className="muted">{props.bodyName} · {props.label}</p>
+      )}
+    </section>
+  );
+}
+
 function Detail(props: {
   label: string;
   bodyId: string | null;
@@ -522,7 +638,13 @@ function Detail(props: {
   );
 }
 
-export function MarketsOverview(props: { esc: boolean; onClose: () => void; onFocus: (bodyId: string) => void }) {
+export function MarketsOverview(props: {
+  esc: boolean;
+  colors: Record<string, string | undefined>;
+  onClose: () => void;
+  onFocus: (bodyId: string) => void;
+  onOpenCorp: (corpId: string) => void;
+}) {
   const [query, setQuery] = useState<MatrixQuery>(OPEN_MATRIX_QUERY);
   const [focusCommodity, setFocusCommodity] = useState("water_ice");
   const [selectedBodyId, setSelectedBodyId] = useState<string | null>(null);
@@ -676,6 +798,19 @@ export function MarketsOverview(props: { esc: boolean; onClose: () => void; onFo
             onFocus={props.onFocus}
           />
           <div className="markets-side">
+            {selectedBodyId ? (
+              <BookSection
+                bodyName={selected?.name ?? names.get(selectedBodyId) ?? selectedBodyId}
+                commodity={focusedSafe}
+                label={label}
+                book={book.data}
+                error={book.error != null}
+                colors={props.colors}
+                onOpenCorp={props.onOpenCorp}
+              />
+            ) : (
+              <p className="muted">Select an exchange to see who is bidding and offering.</p>
+            )}
             <Personality
               bodyName={selected?.name ?? (selectedBodyId ? names.get(selectedBodyId) ?? selectedBodyId : null)}
               event={selected?.demandEvent ?? null}

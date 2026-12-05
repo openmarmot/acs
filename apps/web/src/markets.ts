@@ -80,14 +80,45 @@ export interface TradePrint {
   sellerName: string | null;
 }
 
+/** The exchange is not a corporation. This swatch is reserved observer chrome. */
+export const EXCHANGE_NAME = "Local Exchange";
+export const EXCHANGE_COLOR = "#e6b15a";
+
 export interface BookLevel {
   price: number;
   qty: number;
+  id: string | null;
+  corpId: string | null;
+  marketMaker: boolean;
+  ownerName: string | null;
 }
 
 export interface CommodityBook {
   bids: BookLevel[];
   asks: BookLevel[];
+  /** Open orders on this side, including ones past the listed rows. */
+  bidCount: number | null;
+  askCount: number | null;
+}
+
+export interface BookShare {
+  commodity: string;
+  tons: number;
+  orders: number;
+}
+
+/** One corp, or the local exchange, across every commodity at one body. */
+export interface BookParticipant {
+  key: string;
+  corpId: string | null;
+  marketMaker: boolean;
+  name: string;
+  bidTons: number;
+  askTons: number;
+  bidOrders: number;
+  askOrders: number;
+  bids: BookShare[];
+  asks: BookShare[];
 }
 
 export interface OrderBook {
@@ -389,6 +420,13 @@ export function parseTrades(body: unknown): TradePrint[] | null {
   return trades;
 }
 
+function depthCount(row: Record<string, unknown>, key: "bidCount" | "askCount"): number | null {
+  if (!isRecord(row.depth)) return null;
+  const value = num(row.depth[key]);
+  if (value == null || value < 0) return null;
+  return Math.round(value);
+}
+
 function parseLevels(value: unknown): BookLevel[] {
   if (!Array.isArray(value)) return [];
   const levels: BookLevel[] = [];
@@ -397,7 +435,10 @@ function parseLevels(value: unknown): BookLevel[] {
     const price = num(row.price);
     const qty = num(row.qty) ?? num(row.tons);
     if (price == null || qty == null || price <= 0 || qty <= 0) continue;
-    levels.push({ price, qty });
+    const marketMaker = row.marketMaker === true;
+    const corpId = marketMaker ? null : text(row.corpId);
+    const ownerName = marketMaker ? EXCHANGE_NAME : text(row.ownerName) ?? corpId;
+    levels.push({ price, qty, id: text(row.id), corpId, marketMaker, ownerName });
   }
   return levels;
 }
@@ -407,9 +448,83 @@ export function parseOrderBook(body: unknown): OrderBook | null {
   const commodities: Record<string, CommodityBook> = {};
   for (const [commodity, row] of Object.entries(body.commodities)) {
     if (!commodity || !isRecord(row)) continue;
-    commodities[commodity] = { bids: parseLevels(row.bids), asks: parseLevels(row.asks) };
+    commodities[commodity] = {
+      bids: parseLevels(row.bids),
+      asks: parseLevels(row.asks),
+      bidCount: depthCount(row, "bidCount"),
+      askCount: depthCount(row, "askCount"),
+    };
   }
   return { commodities };
+}
+
+function participantKey(level: BookLevel): string {
+  if (level.marketMaker) return "exchange";
+  if (level.corpId) return level.corpId;
+  if (level.ownerName) return `name:${level.ownerName}`;
+  return "unknown";
+}
+
+function addShare(shares: BookShare[], commodity: string, tons: number): void {
+  const share = shares.find((row) => row.commodity === commodity);
+  if (share) {
+    share.tons += tons;
+    share.orders += 1;
+    return;
+  }
+  shares.push({ commodity, tons, orders: 1 });
+}
+
+/**
+ * Who is resting at one exchange. Orders that share a price stay separate in the book;
+ * this rolls volume and order count up by corporation, across commodities.
+ */
+export function bookCast(book: OrderBook): BookParticipant[] {
+  const rows = new Map<string, BookParticipant>();
+  const touch = (level: BookLevel, commodity: string, side: "bid" | "ask") => {
+    const key = participantKey(level);
+    let row = rows.get(key);
+    if (!row) {
+      row = {
+        key,
+        corpId: level.marketMaker ? null : level.corpId,
+        marketMaker: level.marketMaker,
+        name: level.marketMaker ? EXCHANGE_NAME : level.ownerName ?? "Unknown",
+        bidTons: 0,
+        askTons: 0,
+        bidOrders: 0,
+        askOrders: 0,
+        bids: [],
+        asks: [],
+      };
+      rows.set(key, row);
+    }
+    if (side === "bid") {
+      row.bidTons += level.qty;
+      row.bidOrders += 1;
+      addShare(row.bids, commodity, level.qty);
+    } else {
+      row.askTons += level.qty;
+      row.askOrders += 1;
+      addShare(row.asks, commodity, level.qty);
+    }
+  };
+  for (const commodity of Object.keys(book.commodities).sort()) {
+    const side = book.commodities[commodity];
+    if (!side) continue;
+    for (const level of side.bids) touch(level, commodity, "bid");
+    for (const level of side.asks) touch(level, commodity, "ask");
+  }
+  for (const row of rows.values()) {
+    const byTons = (a: BookShare, b: BookShare) => b.tons - a.tons || a.commodity.localeCompare(b.commodity);
+    row.bids.sort(byTons);
+    row.asks.sort(byTons);
+  }
+  return [...rows.values()].sort((a, b) => {
+    const volume = b.bidTons + b.askTons - (a.bidTons + a.askTons);
+    if (Math.abs(volume) > 1e-9) return volume;
+    return a.name.localeCompare(b.name) || a.key.localeCompare(b.key);
+  });
 }
 
 export function buildMatrix(markets: readonly MarketBook[]): MatrixCell[] {
