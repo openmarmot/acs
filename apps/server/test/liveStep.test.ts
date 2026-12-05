@@ -10,6 +10,7 @@ import {
   SHIP_CLASSES,
   SHIP_CONDITION_DROP_PER_DAY,
   SHIP_RECOVER_PER_DAY,
+  SHIP_REPAIR_PARTS_PER_CONDITION,
   SHIP_REPAIR_PARTS_PER_DAY,
   SHIP_TRANSIT_WEAR_PER_DAY,
   SHIPYARD_REPAIR_FACTOR,
@@ -328,7 +329,194 @@ describe("live steps versus a full day", () => {
     expect(dry).toBeCloseTo(Math.max(0.25, 0.6 - days * SHIP_CONDITION_DROP_PER_DAY), 2);
     expect(dry).toBeLessThan(0.6);
   }, 180_000);
+
+  it("uses 1.5 t of parts per 1.0 condition on daily and live steps", async () => {
+    const days = 2;
+    const repair = SHIP_REPAIR_PARTS_PER_CONDITION * SHIP_RECOVER_PER_DAY * days;
+    const stock = PARTS_PER_SHIP_DAY * days + repair + 1;
+    async function run(mode: "daily" | "live") {
+      const ctx = await boot(77);
+      stripWorld(ctx);
+      const corp = await register(ctx, "Ratio Hull");
+      const spec = SHIP_CLASSES.hauler!;
+      ctx.sim.db
+        .prepare(
+          "INSERT INTO ships (id, owner_corp_id, name, class, state, body_id, dry_mass_tons, isp_s, tank_tons, tank_capacity, cargo_capacity, crew, ask_price, flight_json, condition, created_sim_time) VALUES ('ship_ratio', ?, 'Ratio', 'hauler', 'orbiting', 'vesta', ?, ?, 0, ?, ?, ?, NULL, NULL, 0.5, ?)",
+        )
+        .run(corp.id, spec.dry, spec.isp, spec.tank, spec.cargo, spec.crew, ctx.sim.simTime);
+      ctx.sim.db
+        .prepare("INSERT INTO containers (id, kind, body_id, owner_corp_id, capacity_tons, warehouse_id, lease_id, ship_id) VALUES ('box_ratio', 'hold', 'vesta', ?, ?, NULL, NULL, 'ship_ratio')")
+        .run(corp.id, spec.cargo);
+      stockWarehouse(ctx, corp.id, "vesta", { life_support: 5, electronics: 1, biotech: 1, machinery_parts: stock });
+      if (mode === "daily") ctx.sim.advance(days * 86400);
+      else advanceLive(ctx.sim, days * 86400);
+      const condition = conditionOf(ctx, "ships", "ship_ratio");
+      const left = lotTons(ctx, `box_${corp.id}_vesta`, "machinery_parts");
+      return { condition, spent: stock - left };
+    }
+    const daily = await run("daily");
+    const live = await run("live");
+    const gained = daily.condition - 0.5;
+    expect(gained).toBeCloseTo(days * SHIP_RECOVER_PER_DAY, 3);
+    expect(live.condition).toBeCloseTo(daily.condition, 4);
+    expect(daily.spent - PARTS_PER_SHIP_DAY * days).toBeCloseTo(repair, 4);
+    expect((daily.spent - PARTS_PER_SHIP_DAY * days) / gained).toBeCloseTo(1.5, 3);
+    expect(live.spent).toBeCloseTo(daily.spent, 4);
+  }, 120_000);
+
+  it("arrives a 282-day transit near 0.72 with no spare parts and at 1.0 with spare parts", async () => {
+    const transitDays = 282;
+    const horizonDays = 300;
+    const wear = SHIP_TRANSIT_WEAR_PER_DAY * transitDays;
+    const spare = wear * SHIP_REPAIR_PARTS_PER_CONDITION;
+    const routineLeft = PARTS_PER_SHIP_DAY * (horizonDays - transitDays);
+    const daily = await coastTransit("daily", transitDays, horizonDays, routineFor(horizonDays), spare);
+    const micro = await coastTransit("micro", transitDays, horizonDays, routineFor(horizonDays), spare);
+    expect(spare).toBeGreaterThan(0.42);
+    expect(spare).toBeLessThan(0.43);
+    expect(daily.bare).toBeCloseTo(1 - wear, 3);
+    expect(daily.bare).toBeCloseTo(0.72, 2);
+    expect(daily.spared).toBeCloseTo(1, 4);
+    expect(daily.bareParts).toBeCloseTo(routineLeft, 3);
+    expect(daily.spareParts).toBeCloseTo(routineLeft, 3);
+    // 96-second steps through the same hold draw. A full advanceLive of 282 days
+    // is hundreds of thousands of world ticks; this loop is that step size on the
+    // transit draw, and the next test checks advanceLive against advance.
+    expect(micro.bare).toBeCloseTo(daily.bare, 3);
+    expect(micro.spared).toBeCloseTo(daily.spared, 4);
+    expect(micro.bareParts).toBeCloseTo(daily.bareParts, 4);
+    expect(micro.spareParts).toBeCloseTo(daily.spareParts, 4);
+  }, 180_000);
+
+  it("matches advanceLive to advance on in-transit spare parts", async () => {
+    const days = 2;
+    const horizonDays = 20;
+    const spare = SHIP_TRANSIT_WEAR_PER_DAY * days * SHIP_REPAIR_PARTS_PER_CONDITION;
+    const routine = routineFor(horizonDays);
+    const daily = await coastTransit("daily", days, horizonDays, routine, spare);
+    const live = await coastTransit("live", days, horizonDays, routine, spare);
+    const micro = await coastTransit("micro", days, horizonDays, routine, spare);
+    expect(daily.spared).toBeCloseTo(1, 4);
+    expect(daily.bare).toBeCloseTo(1 - SHIP_TRANSIT_WEAR_PER_DAY * days, 4);
+    expect(live.bare).toBeCloseTo(daily.bare, 4);
+    expect(live.spared).toBeCloseTo(daily.spared, 4);
+    expect(live.bareParts).toBeCloseTo(daily.bareParts, 4);
+    expect(live.spareParts).toBeCloseTo(daily.spareParts, 4);
+    expect(micro.bareParts).toBeCloseTo(live.bareParts, 4);
+    expect(micro.spareParts).toBeCloseTo(live.spareParts, 4);
+    expect(micro.bare).toBeCloseTo(live.bare, 4);
+    expect(micro.spared).toBeCloseTo(live.spared, 4);
+  }, 120_000);
 });
+
+/** Drop the seeded economy so a long coast is not paying for every legacy plant. */
+function stripWorld(ctx: AppContext): void {
+  for (const table of [
+    "orders",
+    "reservations",
+    "standing_orders",
+    "constructions",
+    "sites",
+    "facilities",
+    "leases",
+    "offers",
+    "space_bids",
+    "lots",
+    "ships",
+    "containers",
+    "warehouses",
+  ]) {
+    ctx.sim.db.exec(`DELETE FROM ${table}`);
+  }
+}
+
+function routineFor(days: number): number {
+  return PARTS_PER_SHIP_DAY * days;
+}
+
+/**
+ * Two tugs on one coast. `ship_bare` carries routine machinery_parts for the filed
+ * horizon and no spare. `ship_spare` also carries enough spare to cancel `spare`
+ * tonnes of wear. `micro` steps the transit draw at 96 game-seconds, which is the
+ * live tick, without also ticking the rest of the economy.
+ */
+async function coastTransit(
+  mode: "daily" | "live" | "micro",
+  transitDays: number,
+  horizonDays: number,
+  routine: number,
+  spare: number,
+): Promise<{ bare: number; spared: number; bareParts: number; spareParts: number }> {
+  const ctx = await boot(76);
+  stripWorld(ctx);
+  const corp = await register(ctx, `Coast ${mode}`);
+  const spec = SHIP_CLASSES.tug!;
+  const life = spec.crew * LIFE_PER_PERSON_DAY * (horizonDays + 2);
+  const elec = spec.crew * ELEC_PER_PERSON_DAY * (horizonDays + 2);
+  const plant = (id: string, parts: number) => {
+    const flight = JSON.stringify({
+      toBodyId: "mars",
+      fromBodyId: "vesta",
+      departAt: ctx.sim.simTime - 100,
+      arriveAt: ctx.sim.simTime + horizonDays * 86400,
+      deltaV: 1,
+      deltaVDepart: 0.5,
+      deltaVArrive: 0.5,
+      burnedTons: 1,
+      frameId: "sun",
+      mu: 1.327e11,
+      r0: [2.2e8, 0, 0],
+      v0: [0, 22, 0],
+      preference: "min_delta_v",
+      propellantPerTonneDry: 0.1,
+      coastRate: 1,
+      conditionAtDeparture: 1,
+    });
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO ships (id, owner_corp_id, name, class, state, body_id, dry_mass_tons, isp_s, tank_tons, tank_capacity, cargo_capacity, crew, ask_price, flight_json, condition, created_sim_time) VALUES (?, ?, ?, 'tug', 'in_transit', 'vesta', ?, ?, 0, ?, ?, ?, NULL, ?, 1, ?)",
+      )
+      .run(id, corp.id, id, spec.dry, spec.isp, spec.tank, spec.cargo, spec.crew, flight, ctx.sim.simTime);
+    ctx.sim.db
+      .prepare("INSERT INTO containers (id, kind, body_id, owner_corp_id, capacity_tons, warehouse_id, lease_id, ship_id) VALUES (?, 'hold', 'vesta', ?, ?, NULL, NULL, ?)")
+      .run(`box_${id}`, corp.id, spec.cargo, id);
+    for (const [commodity, qty] of [
+      ["life_support", life],
+      ["electronics", elec],
+      ["machinery_parts", parts],
+    ] as const) {
+      ctx.sim.db
+        .prepare("INSERT INTO lots (id, container_id, commodity, tons, reserved_tons) VALUES (?, ?, ?, ?, 0)")
+        .run(`lot_${id}_${commodity}`, `box_${id}`, commodity, qty);
+    }
+  };
+  plant("ship_bare", routine);
+  plant("ship_spare", routine + spare);
+  if (mode === "daily") ctx.sim.advance(transitDays * 86400);
+  else if (mode === "live") advanceLive(ctx.sim, transitDays * 86400);
+  else {
+    const ships = ctx.sim.db.prepare("SELECT * FROM ships WHERE id IN ('ship_bare', 'ship_spare')").all();
+    const draw = ctx.sim as unknown as { drawTransitUpkeep(ship: unknown, days: number): void };
+    const steps = Math.round((transitDays * 86400) / 96);
+    const dt = 96 / 86400;
+    ctx.sim.db.exec("BEGIN");
+    for (let i = 0; i < steps; i++) {
+      ctx.sim.simTime += 96;
+      for (const ship of ships) draw.drawTransitUpkeep(ship, dt);
+      if (i % 900 === 899) {
+        ctx.sim.db.exec("COMMIT");
+        ctx.sim.db.exec("BEGIN");
+      }
+    }
+    ctx.sim.db.exec("COMMIT");
+  }
+  return {
+    bare: conditionOf(ctx, "ships", "ship_bare"),
+    spared: conditionOf(ctx, "ships", "ship_spare"),
+    bareParts: lotTons(ctx, "box_ship_bare", "machinery_parts"),
+    spareParts: lotTons(ctx, "box_ship_spare", "machinery_parts"),
+  };
+}
 
 describe("exchange import on live steps", () => {
   function prepareWater(ctx: AppContext): void {

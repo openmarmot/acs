@@ -22,6 +22,7 @@ import {
   SHIP_CONDITION_DROP_PER_DAY,
   SHIP_CONDITION_FLOOR,
   SHIP_RECOVER_PER_DAY,
+  SHIP_REPAIR_PARTS_PER_CONDITION,
   SHIP_REPAIR_PARTS_PER_DAY,
   SHIP_TRANSIT_WEAR_PER_DAY,
   SHIPYARD_REPAIR_FACTOR,
@@ -142,7 +143,7 @@ const routes: ApiRoute[] = [
     path: "/api/world/recipes",
     authRequired: false,
     summary:
-      "Build recipes, production, upkeep, facility condition (machinery_parts degradation, repair draw, city upkeep, luxury recovery bonus, and legacy seed), ship condition (transit wear, port and shipyard repair, legacy hulls, and Isp and acceleration scaling), ship classes, exchange fee, reference prices, local exchange spread, clamp, daily drift, daily noise, consumption, opening stock, import trickle, taste range, and demand-event rates, and purse mint (mintPerWorkerDay, mintPerResidentDay, luxury mint bonus, mintPurseCapPerSite), city facilities and luxury_goods consumption, per-kind scrappable (false only for city), facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
+      "Build recipes, production, upkeep, facility condition (machinery_parts degradation, repair draw, city upkeep, luxury recovery bonus, and legacy seed), ship condition (transit wear, in-transit spare parts, port and shipyard repair, legacy hulls, and Isp and acceleration scaling), ship classes, exchange fee, reference prices, local exchange spread, clamp, daily drift, daily noise, consumption, opening stock, import trickle, taste range, and demand-event rates, and purse mint (mintPerWorkerDay, mintPerResidentDay, luxury mint bonus, mintPurseCapPerSite), city facilities and luxury_goods consumption, per-kind scrappable (false only for city), facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
     exampleRequest: null,
     exampleResponse: {
       commodities: [...COMMODITIES],
@@ -246,6 +247,7 @@ const routes: ApiRoute[] = [
         shipyardRecoveryPerDay: SHIP_RECOVER_PER_DAY * SHIPYARD_REPAIR_FACTOR,
         repairPartsTonnesPerDay: SHIP_REPAIR_PARTS_PER_DAY,
         shipyardRepairPartsTonnesPerDay: SHIP_REPAIR_PARTS_PER_DAY * SHIPYARD_REPAIR_FACTOR,
+        repairPartsTonnesPerCondition: SHIP_REPAIR_PARTS_PER_CONDITION,
         effectiveIsp: "shipClass.isp * (0.6 + 0.4 * condition)",
         effectiveAccel: "shipClass.accel * (0.5 + 0.5 * condition)",
         transitTime: "lambertTimeOfFlight / (0.5 + 0.5 * condition)",
@@ -425,7 +427,8 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/ships/:id/quote",
     authRequired: true,
-    summary: "Price a flight for this hull. Does not burn or file a plan.",
+    summary:
+      "Price a flight for this hull. Does not burn or file a plan. Each leg includes arrivalConditionWithParts and arrivalConditionWithoutParts.",
     exampleRequest: { path: { id: "ship_x" }, query: { to: "moon", preference: "min_delta_v" }, headers: token },
     exampleResponse: {
       dryRun: true,
@@ -434,7 +437,18 @@ const routes: ApiRoute[] = [
       ispS: 900,
       effectiveIspS: 720,
       effectiveAccel: 0.03,
-      selected: { kind: "min_delta_v", propellantBurn: 40, tankAfter: 120, shortfall: 0, effectiveIspS: 720, coastRate: 0.75, departIso: "2026-01-02T00:00:00.000Z", arriveIso: "2026-01-05T00:00:00.000Z" },
+      selected: {
+        kind: "min_delta_v",
+        propellantBurn: 40,
+        tankAfter: 120,
+        shortfall: 0,
+        effectiveIspS: 720,
+        coastRate: 0.75,
+        departIso: "2026-01-02T00:00:00.000Z",
+        arriveIso: "2026-01-05T00:00:00.000Z",
+        arrivalConditionWithParts: 0.5,
+        arrivalConditionWithoutParts: 0.497,
+      },
       options: [],
     },
   },
@@ -746,7 +760,8 @@ const routes: ApiRoute[] = [
     method: "POST",
     path: "/api/ships/:id/launch",
     authRequired: true,
-    summary: "File a flight and burn propellant, including leftover tank mass. Clears askPrice. dryRun quotes instead.",
+    summary:
+      "File a flight and burn propellant, including leftover tank mass. Clears askPrice. dryRun quotes instead. The response includes arrivalConditionWithParts and arrivalConditionWithoutParts for the filed coast.",
     exampleRequest: { path: { id: "ship_x" }, headers: json, body: { toBodyId: "moon", preference: "min_delta_v" } },
     exampleResponse: {
       dryRun: false,
@@ -760,6 +775,8 @@ const routes: ApiRoute[] = [
       arriveIso: "2026-01-05T00:00:00.000Z",
       feasible: true,
       shortfall: 0,
+      arrivalConditionWithParts: 0.5,
+      arrivalConditionWithoutParts: 0.497,
     },
   },
   {

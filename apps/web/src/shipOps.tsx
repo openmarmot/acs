@@ -71,6 +71,18 @@ function RouteLines(props: { route: { commodity: string; quantity: string; sourc
   );
 }
 
+/** One decimal, so a short coast's spare-parts offset does not round away. */
+function arrivalPercent(condition: number): string {
+  if (!Number.isFinite(condition)) return "0.0";
+  const pct = Math.min(100, Math.max(0, condition * 100));
+  return (Math.round(pct * 10) / 10).toFixed(1);
+}
+
+function arrivalNote(leg: FlightLegView): string {
+  if (leg.arrivalConditionWithParts == null || leg.arrivalConditionWithoutParts == null) return "";
+  return ` Arrival condition ${arrivalPercent(leg.arrivalConditionWithParts)}% with the parts aboard, ${arrivalPercent(leg.arrivalConditionWithoutParts)}% without spare parts.`;
+}
+
 function LegFigures(props: { leg: FlightLegView }) {
   const leg = props.leg;
   return (
@@ -93,6 +105,14 @@ function LegFigures(props: { leg: FlightLegView }) {
         <>
           <dt>Shortfall</dt>
           <dd>{formatAmount(leg.shortfall)} t</dd>
+        </>
+      )}
+      {leg.arrivalConditionWithParts != null && leg.arrivalConditionWithoutParts != null && (
+        <>
+          <dt>Arrival with parts</dt>
+          <dd data-arrival="with-parts">{arrivalPercent(leg.arrivalConditionWithParts)}%</dd>
+          <dt>Arrival without spare parts</dt>
+          <dd data-arrival="without-parts">{arrivalPercent(leg.arrivalConditionWithoutParts)}%</dd>
         </>
       )}
     </dl>
@@ -331,7 +351,7 @@ function QuoteTicket(props: {
       const result = await launchShip(token, props.ship.id, filed.toBodyId, filed.selected.kind);
       const dest = result.toBodyId ? bodyLabel(result.toBodyId) : bodyLabel(filed.toBodyId);
       props.onDone(
-        `Filed the ${flightKindLabel(result.kind)} flight to ${dest}. Burn ${formatAmount(result.propellantBurn)} t. Tank after ${formatAmount(result.tankAfter)} t. Departs ${formatWhen(result.departIso)}. Arrives ${formatWhen(result.arriveIso)}.`,
+        `Filed the ${flightKindLabel(result.kind)} flight to ${dest}. Burn ${formatAmount(result.propellantBurn)} t. Tank after ${formatAmount(result.tankAfter)} t. Departs ${formatWhen(result.departIso)}. Arrives ${formatWhen(result.arriveIso)}.${arrivalNote(result)}`,
       );
     });
   };
