@@ -83,7 +83,9 @@ import {
   WORKERS,
   dailySiteFee,
   depositOf,
+  OUTPUT_FLOOR,
   outputEfficiency,
+  outputFactor,
   payrollPerPersonDay,
   driftExchangeMid,
   exchangeAskPrice,
@@ -5816,6 +5818,122 @@ describe("residents, biotech upkeep, and payroll", () => {
     ctx.sim.advance(6 * 3600);
     expect(condition("fac_heal")).toBeCloseTo(0.4 + CONDITION_RECOVER_PER_DAY * 0.25, 5);
     expect(ctx.sim.residentCount(healing.id, "pallas")).toBe(cityResidentCount(CITY_RESIDENT_CAPACITY, condition("fac_heal")));
+  });
+});
+
+describe("output floor", () => {
+  function conditionOf(ctx: AppContext, id: string): number {
+    return (ctx.sim.db.prepare("SELECT condition FROM facilities WHERE id = ?").get(id) as { condition: number }).condition;
+  }
+
+  function plant(
+    ctx: AppContext,
+    id: string,
+    corpId: string,
+    bodyId: string,
+    kind: string,
+    capacity: number,
+    condition: number,
+  ): void {
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES (?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)",
+      )
+      .run(id, bodyId, corpId, kind, id, capacity, condition, ctx.sim.simTime);
+  }
+
+  it("floors a worn plant at 25% of capacity and leaves a healthy plant unchanged", async () => {
+    expect(OUTPUT_FLOOR).toBe(0.25);
+    expect(outputFactor(0.25, outputEfficiency(0, 0))).toBe(0.25);
+    expect(outputFactor(0.25, 0.85)).toBe(0.25);
+    expect(outputFactor(1, 1)).toBe(1);
+    expect(outputFactor(1, 1.25)).toBe(1.25);
+    expect(outputFactor(0.5, 0.85)).toBeCloseTo(0.425, 8);
+    expect(outputFactor(0.1, 1)).toBe(0.25);
+
+    const ctx = await boot();
+    const days = 0.25;
+    const wornMine = await register(ctx, "Worn Pit");
+    const wornRefinery = await register(ctx, "Worn Mill");
+    const healthyMine = await register(ctx, "Healthy Pit");
+    const healthyRefinery = await register(ctx, "Healthy Mill");
+    const shortInput = await register(ctx, "Short Ore");
+    const mid = await register(ctx, "Mid Pit");
+    const hab = await register(ctx, "Floor Hab");
+
+    plant(ctx, "fac_floor_mine", wornMine.id, "ceres", "mine_metal", 10, OUTPUT_FLOOR);
+    plant(ctx, "fac_floor_refinery", wornRefinery.id, "psyche", "refinery_metals", 8, OUTPUT_FLOOR);
+    plant(ctx, "fac_healthy_mine", healthyMine.id, "vesta", "mine_metal", 10, 1);
+    plant(ctx, "fac_healthy_refinery", healthyRefinery.id, "pallas", "refinery_metals", 8, 1);
+    plant(ctx, "fac_short_ore", shortInput.id, "eros", "refinery_metals", 8, OUTPUT_FLOOR);
+    plant(ctx, "fac_mid_mine", mid.id, "deimos", "mine_metal", 10, 0.5);
+    insertCity(ctx, "fac_floor_hab", hab.id, "ganymede", CITY_RESIDENT_CAPACITY, OUTPUT_FLOOR);
+
+    stockAt(ctx, wornMine.id, "ceres", {});
+    stockAt(ctx, wornRefinery.id, "psyche", { metal_ore: 20 });
+    stockAt(ctx, healthyMine.id, "vesta", { life_support: 5, machinery_parts: 1, electronics: 1, biotech: 1 });
+    stockAt(ctx, healthyRefinery.id, "pallas", { metal_ore: 20, life_support: 5, machinery_parts: 1, electronics: 1, biotech: 1 });
+    stockAt(ctx, shortInput.id, "eros", { metal_ore: 0.4 });
+    stockAt(ctx, mid.id, "deimos", { life_support: 1, machinery_parts: PARTS_PER_FACILITY_DAY * days });
+    stockAt(ctx, hab.id, "ganymede", {});
+
+    ctx.sim.advance(6 * 3600);
+
+    const wornFactor = outputFactor(OUTPUT_FLOOR, outputEfficiency(0, 0));
+    expect(wornFactor).toBe(OUTPUT_FLOOR);
+    expect(conditionOf(ctx, "fac_floor_mine")).toBeCloseTo(OUTPUT_FLOOR, 6);
+    expect(conditionOf(ctx, "fac_floor_refinery")).toBeCloseTo(OUTPUT_FLOOR, 6);
+    expect(conditionOf(ctx, "fac_healthy_mine")).toBeCloseTo(1, 6);
+    expect(conditionOf(ctx, "fac_healthy_refinery")).toBeCloseTo(1, 6);
+    expect(conditionOf(ctx, "fac_mid_mine")).toBeCloseTo(0.5, 6);
+    expect(conditionOf(ctx, "fac_floor_hab")).toBeCloseTo(OUTPUT_FLOOR, 6);
+    expect(ctx.sim.residentCount(hab.id, "ganymede")).toBe(cityResidentCount(CITY_RESIDENT_CAPACITY, OUTPUT_FLOOR));
+
+    const ceresRich = depositOf("ceres", "metal_ore");
+    const vestaRich = depositOf("vesta", "metal_ore");
+    const deimosRich = depositOf("deimos", "metal_ore");
+    expect(heldTons(ctx, "Worn Pit", "ceres", "metal_ore")).toBeCloseTo(10 * ceresRich * OUTPUT_FLOOR * days, 4);
+    expect(heldTons(ctx, "Worn Pit", "ceres", "metal_ore")).not.toBeCloseTo(10 * ceresRich * OUTPUT_FLOOR * outputEfficiency(0, 0) * days, 4);
+    expect(heldTons(ctx, "Worn Mill", "psyche", "refined_metals")).toBeCloseTo(8 * OUTPUT_FLOOR * days, 4);
+    expect(heldTons(ctx, "Worn Mill", "psyche", "metal_ore")).toBeCloseTo(20 - 8 * OUTPUT_FLOOR * days * 2, 4);
+    expect(heldTons(ctx, "Healthy Pit", "vesta", "metal_ore")).toBeCloseTo(10 * vestaRich * outputFactor(1, 1) * days, 4);
+    expect(heldTons(ctx, "Healthy Mill", "pallas", "refined_metals")).toBeCloseTo(8 * days, 4);
+    expect(heldTons(ctx, "Healthy Mill", "pallas", "metal_ore")).toBeCloseTo(20 - 8 * days * 2, 4);
+    expect(heldTons(ctx, "Short Ore", "eros", "refined_metals")).toBeCloseTo(0.2, 4);
+    expect(heldTons(ctx, "Short Ore", "eros", "metal_ore")).toBeCloseTo(0, 4);
+    expect(heldTons(ctx, "Mid Pit", "deimos", "metal_ore")).toBeCloseTo(10 * deimosRich * outputFactor(0.5, outputEfficiency(0, 0)) * days, 4);
+
+    const mineDetail = await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_floor_mine" });
+    expect(mineDetail.json().tonnesPerDay).toBeCloseTo(10 * ceresRich * OUTPUT_FLOOR, 4);
+    expect(mineDetail.json().productionNote).toMatch(/max\(0\.25, condition × efficiency\)/);
+    expect(mineDetail.json().productionNote).toMatch(/richness/);
+    const refineryDetail = await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_healthy_refinery" });
+    expect(refineryDetail.json().productionNote).toMatch(/max\(0\.25, condition × efficiency\)/);
+    expect(refineryDetail.json().productionNote).toMatch(/inputs and free storage/i);
+    const cityDetail = await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_floor_hab" });
+    expect(cityDetail.json().productionNote).toMatch(/does not produce a commodity/i);
+    expect(cityDetail.json().productionNote).not.toMatch(/max\(0\.25/);
+    expect(cityDetail.json().tonnesPerDay).toBeNull();
+
+    const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    const efficiency = rules.json().population.efficiency;
+    expect(efficiency.outputFloor).toBe(0.25);
+    expect(efficiency.outputFormula).toBe("max(outputFloor, condition * efficiency)");
+    expect(efficiency.formula).toContain("electronicsFulfillment");
+    expect(efficiency.note).toMatch(/outputFloor/);
+    expect(efficiency.note).toMatch(/does not use outputFloor/);
+    expect(rules.json().condition.note).toMatch(/outputFloor/);
+    expect(rules.json().condition.note).toMatch(/not the city resident mint/);
+    expect(rules.json().depositsNote).toMatch(/outputFloor/);
+    const bodies = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
+    const ceres = bodies.json().find((body: { id: string }) => body.id === "ceres");
+    expect(ceres.depositNote).toMatch(/max\(0\.25, condition × efficiency\)/);
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
+    expect(recipes.exampleResponse.population.efficiency.outputFloor).toBe(OUTPUT_FLOOR);
+    const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
+    expect(play.body).toMatch(/population\.efficiency\.outputFloor/);
+    expect(play.body).toMatch(/max\(0\.25, condition × efficiency\)/);
   });
 });
 

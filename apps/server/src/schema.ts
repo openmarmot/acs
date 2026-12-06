@@ -16,6 +16,7 @@ import {
   CONDITION_REPAIR_THRESHOLD,
   DEFAULT_SPEED,
   ELEC_OUTPUT_PENALTY,
+  OUTPUT_FLOOR,
   FACILITY_REPAIR_PARTS_PER_DAY,
   LEGACY_FACILITY_CONDITION,
   LEGACY_SHIP_CONDITION,
@@ -149,7 +150,7 @@ const routes: ApiRoute[] = [
     path: "/api/world/recipes",
     authRequired: false,
     summary:
-      "Build recipes, production, upkeep, facility condition (machinery_parts degradation, repair draw, city upkeep, luxury recovery bonus, and legacy seed), ship condition (transit wear, in-transit spare parts, port and shipyard repair, legacy hulls, and Isp and acceleration scaling), ship classes, exchange fee, reference prices, local exchange spread, rich bid factor, surplus bid factor, surplus bid share, surplus stock cap, clamp, daily drift, daily noise, consumption, opening stock, import trickle, taste range, and demand-event rates, and purse mint (mintPerWorkerDay, mintPerResidentDay, luxury mint bonus, city amenity scale, mintPurseCapPerSite), city facilities and luxury_goods consumption, per-kind scrappable (false only for city), facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
+      "Build recipes, production, the output floor on condition times efficiency (population.efficiency.outputFloor), upkeep, facility condition (machinery_parts degradation, repair draw, city upkeep, luxury recovery bonus, and legacy seed), ship condition (transit wear, in-transit spare parts, port and shipyard repair, legacy hulls, and Isp and acceleration scaling), ship classes, exchange fee, reference prices, local exchange spread, rich bid factor, surplus bid factor, surplus bid share, surplus stock cap, clamp, daily drift, daily noise, consumption, opening stock, import trickle, taste range, and demand-event rates, and purse mint (mintPerWorkerDay, mintPerResidentDay, luxury mint bonus, city amenity scale, mintPurseCapPerSite), city facilities and luxury_goods consumption, per-kind scrappable (false only for city), facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
     exampleRequest: null,
     exampleResponse: {
       commodities: [...COMMODITIES],
@@ -217,6 +218,8 @@ const routes: ApiRoute[] = [
           biotechPenaltyAtZeroFulfillment: BIOTECH_OUTPUT_PENALTY,
           min: 0.85,
           max: 1,
+          outputFloor: OUTPUT_FLOOR,
+          outputFormula: "max(outputFloor, condition * efficiency)",
         },
         payroll: { baseCreditsPerPersonPerDay: BASE_PAYROLL_PER_PERSON_DAY, scalePopulation: PAYROLL_SCALE_POP },
         cities: {
@@ -510,7 +513,7 @@ const routes: ApiRoute[] = [
     path: "/api/facilities/:id",
     authRequired: false,
     summary:
-      "One facility. capacity is this plant's stored rate at condition 1, not the build recipe. tonnesPerDay multiplies by condition. Legacy seeded plants start below 1. A newly built plant starts at 1. refinery_propellant output is stored in the owner's warehouse, then a rented bay, and stops when that ground room is full. It does not enter a ship tank or a dry hold. A city includes residents, luxuryNeedPerDay, and luxuryFulfillment.",
+      "One facility. capacity is this plant's stored rate at condition 1, not the build recipe. tonnesPerDay multiplies by condition, and by deposit richness for a mine, before population efficiency. The sim uses max(outputFloor, condition × efficiency) in place of condition × efficiency. outputFloor is 0.25 on population.efficiency. Richness stays outside that floor. Inputs and free storage can still limit a transform. An efficiency above 1 is kept. The city resident mint does not use this floor. Legacy seeded plants start below 1. A newly built plant starts at 1. refinery_propellant output is stored in the owner's warehouse, then a rented bay, and stops when that ground room is full. It does not enter a ship tank or a dry hold. A city includes residents, luxuryNeedPerDay, and luxuryFulfillment.",
     exampleRequest: { path: { id: "fac_x" } },
     exampleResponse: { id: "fac_x", name: "Peak Electrolysis", kind: "refinery_propellant", capacity: 6, tonnesPerDay: 3, condition: 0.5, output: "propellant", inputs: { water_ice: 1.6 } },
   },
