@@ -60,6 +60,7 @@ import {
   REFERENCE_PRICES,
   SCRAPPABLE,
   SEEDED_CITIES,
+  SEEDED_HOPPERS,
   SITE_FEE_ADDON,
   CITY_AMENITY_MIN,
   cityAmenityScale,
@@ -673,6 +674,8 @@ describe("acs world", () => {
       "Authority Hauler:hauler",
       "Compact Tanker:tanker",
       "Directorate Runner:hauler",
+      "Kourou Hopper:hopper",
+      "Shackleton Hopper:hopper",
       "Surplus Hauler:hauler",
       "Tharsis Tug:tug",
     ]);
@@ -682,6 +685,8 @@ describe("acs world", () => {
       "Authority Hauler:hauler",
       "Compact Tanker:tanker",
       "Directorate Runner:hauler",
+      "Kourou Hopper:hopper",
+      "Shackleton Hopper:hopper",
       "Surplus Hauler:hauler",
       "Tharsis Tug:tug",
     ]);
@@ -700,7 +705,7 @@ describe("acs world", () => {
     const terraBody = profile.json();
     expect(terraBody.credits).toBe(5_000_000);
     expect(terraBody.population).toBeGreaterThan(0);
-    expect(terraBody.shipCount).toBe(2);
+    expect(terraBody.shipCount).toBe(3);
     expect(terraBody.facilityCount).toBe(19);
     const earth = terraBody.locations.find((location: { bodyId: string | null }) => location.bodyId === "earth");
     expect(earth.name).toBe("Earth");
@@ -708,7 +713,7 @@ describe("acs world", () => {
     expect(earth.warehouses[0].inventory.propellant).toBeGreaterThan(0);
     expect(earth.inventory.metal_ore).toBeGreaterThan(0);
     expect(earth.facilities.some((facility: { kind: string }) => facility.kind === "shipyard")).toBe(true);
-    expect(earth.ships.map((ship: { name: string }) => ship.name).sort()).toEqual(["Directorate Runner", "Surplus Hauler"]);
+    expect(earth.ships.map((ship: { name: string }) => ship.name).sort()).toEqual(["Directorate Runner", "Kourou Hopper", "Surplus Hauler"]);
     expect(terraBody.locations.some((location: { kind: string }) => location.kind === "in_transit")).toBe(false);
     expect(profile.body).not.toContain("token");
 
@@ -5189,7 +5194,9 @@ describe("shipyard prices and build costs", () => {
     ]);
     expect(ctx.sim.speed).toBe(DEFAULT_SPEED);
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
-    expect(play.body).not.toMatch(/Luna/);
+    expect(play.body).toMatch(/The Moon has no seeded shipyard/);
+    expect(play.body).not.toMatch(/Luna Yard/);
+    expect(play.body).not.toMatch(/Luna shipyard/i);
     expect(play.body).toMatch(/not refunded/);
     expect(play.body).not.toContain("/api/sim/clock");
   });
@@ -6199,6 +6206,210 @@ describe("facility maintenance and legacy condition", () => {
     const detail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${built.id}` });
     expect(detail.json().condition).toBeCloseTo(1, 6);
     expect(detail.json().tonnesPerDay).toBeCloseTo(8, 4);
+  });
+});
+
+describe("seeded cislunar hoppers", () => {
+  function round6(n: number): number {
+    return Math.round(n * 1e6) / 1e6;
+  }
+
+  it("places full hoppers at Earth and the Moon and quotes a 20 t load", async () => {
+    const ctx = await boot();
+    const list = await ctx.app.inject({ method: "GET", url: "/api/ships" });
+    expect(list.statusCode).toBe(200);
+    const ships = list.json().ships as Array<{
+      id: string;
+      name: string;
+      class: string;
+      ownerName: string;
+      status: string;
+      bodyId: string;
+      condition: number;
+      tankTons: number;
+      tankCapacity: number;
+      cargoCapacity: number;
+      askPrice: number | null;
+      forSale: { askPrice: number } | null;
+    }>;
+    const hoppers = ships.filter((ship) => ship.class === "hopper");
+    expect(hoppers.map((ship) => ship.name).sort()).toEqual([...SEEDED_HOPPERS.map((row) => row.name)].sort());
+    for (const row of SEEDED_HOPPERS) {
+      const ship = hoppers.find((candidate) => candidate.name === row.name);
+      expect(ship, row.name).toBeTruthy();
+      expect(ship!.ownerName).toBe(row.corp);
+      expect(ship!.bodyId).toBe(row.bodyId);
+      expect(ship!.status).toBe("orbiting");
+      expect(ship!.askPrice).toBeNull();
+      expect(ship!.forSale).toBeNull();
+      expect(ship!.condition).toBeCloseTo(LEGACY_SHIP_CONDITION[row.corp] ?? 0, 6);
+      expect(ship!.tankCapacity).toBe(SHIP_CLASSES.hopper!.tank);
+      expect(ship!.tankTons).toBeCloseTo(SHIP_CLASSES.hopper!.tank, 6);
+      expect(ship!.cargoCapacity).toBe(SHIP_CLASSES.hopper!.cargo);
+      const stored = ctx.sim.db
+        .prepare("SELECT class, state, body_id, ask_price, condition, tank_tons, tank_capacity FROM ships WHERE name = ?")
+        .get(row.name) as {
+        class: string;
+        state: string;
+        body_id: string;
+        ask_price: number | null;
+        condition: number;
+        tank_tons: number;
+        tank_capacity: number;
+      };
+      expect(stored.class).toBe("hopper");
+      expect(stored.state).toBe("orbiting");
+      expect(stored.body_id).toBe(row.bodyId);
+      expect(stored.ask_price).toBeNull();
+      expect(stored.condition).toBeCloseTo(LEGACY_SHIP_CONDITION[row.corp] ?? 0, 6);
+      expect(stored.tank_tons).toBeCloseTo(stored.tank_capacity, 6);
+    }
+    expect(ships.some((ship) => ship.ownerName === "Mars Authority" && ship.class === "hopper")).toBe(false);
+    expect(ships.filter((ship) => ship.ownerName === "Mars Authority").map((ship) => ship.class).sort()).toEqual(["hauler", "tug"]);
+
+    const terra = await legacyToken(ctx, "Terra Directorate");
+    const luna = await legacyToken(ctx, "Luna Compact");
+    const kourou = hoppers.find((ship) => ship.name === "Kourou Hopper")!;
+    const shackleton = hoppers.find((ship) => ship.name === "Shackleton Hopper")!;
+
+    const loadCargo = async (token: string, shipId: string) => {
+      const loaded = await ctx.app.inject({
+        method: "POST",
+        url: `/api/ships/${shipId}/load`,
+        headers: auth(token),
+        payload: { commodity: "refined_metals", tons: 20 },
+      });
+      expect(loaded.statusCode, loaded.body).toBe(200);
+    };
+    const quoteLeg = async (token: string, shipId: string, to: string) => {
+      const res = await ctx.app.inject({
+        method: "GET",
+        url: `/api/ships/${shipId}/quote?to=${encodeURIComponent(to)}&preference=min_delta_v`,
+        headers: auth(token),
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json() as {
+        fromBodyId: string;
+        toBodyId: string;
+        condition: number;
+        cargoTons: number;
+        tankTons: number;
+        tankCapacity: number;
+        feasible: boolean;
+        selected: {
+          kind: string;
+          propellantBurn: number;
+          tankAfter: number;
+          shortfall: number;
+          feasible: boolean;
+          tofSeconds: number;
+          departIso: string;
+          arriveIso: string;
+          deltaV: number;
+          arrivalConditionWithParts: number;
+          arrivalConditionWithoutParts: number;
+        };
+        options: Array<{ kind: string; propellantBurn: number; tofSeconds: number; feasible: boolean; tankAfter: number; deltaV: number }>;
+      };
+    };
+    type Quote = Awaited<ReturnType<typeof quoteLeg>>;
+    const expectCargoQuote = (body: Quote, condition: number) => {
+      expect(body.cargoTons).toBeCloseTo(20, 6);
+      expect(body.condition).toBeCloseTo(condition, 6);
+      expect(body.tankTons).toBeCloseTo(SHIP_CLASSES.hopper!.tank, 6);
+      expect(body.tankCapacity).toBe(SHIP_CLASSES.hopper!.tank);
+      expect(body.selected.kind).toBe("min_delta_v");
+      expect(body.selected.propellantBurn).toBeGreaterThan(0);
+      expect(body.selected.tofSeconds).toBeGreaterThan(0);
+    };
+    const expectOverTank = (body: Quote, condition: number) => {
+      expectCargoQuote(body, condition);
+      expect(body.selected.feasible).toBe(false);
+      expect(body.feasible).toBe(false);
+      expect(body.selected.propellantBurn).toBeGreaterThan(body.tankTons);
+      expect(body.selected.shortfall).toBeCloseTo(body.selected.propellantBurn - body.tankTons, 4);
+      expect(body.selected.tofSeconds).toBeLessThan(30 * 86400);
+    };
+
+    await loadCargo(terra, kourou.id);
+    const earthMoon = await quoteLeg(terra, kourou.id, "moon");
+    const earthL5 = await quoteLeg(terra, kourou.id, "earth_l5");
+    expectOverTank(earthMoon, LEGACY_SHIP_CONDITION["Terra Directorate"] ?? 0);
+    expectOverTank(earthL5, LEGACY_SHIP_CONDITION["Terra Directorate"] ?? 0);
+
+    await loadCargo(luna, shackleton.id);
+    const moonEarth = await quoteLeg(luna, shackleton.id, "earth");
+    expectOverTank(moonEarth, LEGACY_SHIP_CONDITION["Luna Compact"] ?? 0);
+    const moonL5 = await quoteLeg(luna, shackleton.id, "earth_l5");
+    expectCargoQuote(moonL5, LEGACY_SHIP_CONDITION["Luna Compact"] ?? 0);
+    expect(moonL5.selected.feasible).toBe(true);
+    expect(moonL5.selected.shortfall).toBe(0);
+    expect(moonL5.selected.propellantBurn).toBeLessThanOrEqual(moonL5.tankTons);
+    expect(moonL5.selected.tankAfter).toBeGreaterThan(0);
+
+    const coastDays = moonL5.selected.tofSeconds / 86400;
+    const coast = projectTransitArrival({
+      condition: moonL5.condition,
+      days: coastDays,
+      crew: SHIP_CLASSES.hopper!.crew,
+      lifeSupportTons: 10,
+      machineryPartsTons: PARTS_PER_SHIP_DAY * coastDays + SHIP_TRANSIT_WEAR_PER_DAY * coastDays * SHIP_REPAIR_PARTS_PER_CONDITION + 1,
+    });
+    expect(coast.withParts).toBeCloseTo(moonL5.condition, 6);
+    expect(coast.withoutParts).toBeCloseTo(moonL5.condition - SHIP_TRANSIT_WEAR_PER_DAY * coastDays, 6);
+
+    const park = (condition: number) => {
+      ctx.sim.db
+        .prepare("UPDATE ships SET body_id = 'earth_l5', tank_tons = ?, condition = ?, state = 'orbiting', flight_json = NULL WHERE id = ?")
+        .run(moonL5.selected.tankAfter, condition, shackleton.id);
+      ctx.sim.db.prepare("UPDATE containers SET body_id = 'earth_l5' WHERE ship_id = ? AND kind = 'hold'").run(shackleton.id);
+    };
+    park(coast.withoutParts);
+    const wornReturn = await quoteLeg(luna, shackleton.id, "moon");
+    expect(wornReturn.cargoTons).toBeCloseTo(20, 6);
+    expect(wornReturn.condition).toBeCloseTo(coast.withoutParts, 6);
+    expect(wornReturn.tankTons).toBeCloseTo(moonL5.selected.tankAfter, 4);
+    expect(wornReturn.selected.feasible).toBe(true);
+    expect(wornReturn.selected.propellantBurn).toBeLessThanOrEqual(moonL5.selected.tankAfter);
+    park(coast.withParts);
+    const heldReturn = await quoteLeg(luna, shackleton.id, "moon");
+    expect(heldReturn.condition).toBeCloseTo(moonL5.condition, 6);
+    expect(heldReturn.selected.feasible).toBe(true);
+    expect(heldReturn.selected.propellantBurn).toBeLessThanOrEqual(moonL5.selected.tankAfter);
+    expect(heldReturn.selected.propellantBurn).toBeLessThan(wornReturn.selected.propellantBurn);
+
+    const feesOf = (name: string) =>
+      (
+        ctx.sim.db.prepare("SELECT f.kind AS kind FROM facilities f JOIN corporations c ON c.id = f.owner_corp_id WHERE c.name = ?").all(name) as Array<{
+          kind: string;
+        }>
+      ).reduce((sum, row) => sum + dailySiteFee(row.kind), 0);
+    const board = (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json() as Array<{
+      name: string;
+      credits: number;
+      population: number;
+      payrollPerDay: number;
+      payrollBodies: Array<{ bodyId: string; people: number; laborPoolCovered: number; perDay: number }>;
+    }>;
+    const runwayChange = (name: string, crew: number, bodyId: string) => {
+      const corp = board.find((row) => row.name === name);
+      if (!corp) throw new Error(name);
+      const fees = feesOf(name);
+      const nowDays = corp.credits / (corp.payrollPerDay + fees);
+      const oldRate = payrollPerPersonDay(corp.population - crew);
+      let oldSum = 0;
+      for (const place of corp.payrollBodies) {
+        const people = place.bodyId === bodyId ? place.people - crew : place.people;
+        const bill = people - place.laborPoolCovered * LABOR_POOL_PAYROLL_RELIEF;
+        oldSum += round6(oldRate * bill);
+      }
+      const oldDays = corp.credits / (round6(oldSum) + fees);
+      expect(nowDays).toBeGreaterThan(90);
+      return nowDays - oldDays;
+    };
+    expect(runwayChange("Terra Directorate", SHIP_CLASSES.hopper!.crew, "earth")).toBeLessThan(0);
+    expect(runwayChange("Luna Compact", SHIP_CLASSES.hopper!.crew, "moon")).toBeLessThan(0);
+    expect(runwayChange("Mars Authority", 0, "mars")).toBe(0);
   });
 });
 

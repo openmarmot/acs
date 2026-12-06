@@ -583,6 +583,16 @@ export const LEGACY_SHIP_CONDITION: Record<string, number> = {
   "Mars Authority": 0.55,
 };
 
+/**
+ * Short-hop hulls placed with the legacy fleet.
+ * Each is a hopper with a full tank, not listed for sale, at that corporation's legacy ship condition.
+ * Mars Authority is absent: it has no short-hop neighbor.
+ */
+export const SEEDED_HOPPERS: ReadonlyArray<{ corp: string; bodyId: string; name: string }> = [
+  { corp: "Terra Directorate", bodyId: "earth", name: "Kourou Hopper" },
+  { corp: "Luna Compact", bodyId: "moon", name: "Shackleton Hopper" },
+];
+
 /** Condition clamped to the ship floor and to 1. */
 export function clampShipCondition(condition: number): number {
   if (!Number.isFinite(condition)) return SHIP_CONDITION_FLOOR;
