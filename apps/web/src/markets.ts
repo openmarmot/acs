@@ -91,6 +91,7 @@ export interface BookLevel {
   corpId: string | null;
   marketMaker: boolean;
   ownerName: string | null;
+  surplus: boolean;
 }
 
 export interface CommodityBook {
@@ -438,7 +439,7 @@ function parseLevels(value: unknown): BookLevel[] {
     const marketMaker = row.marketMaker === true;
     const corpId = marketMaker ? null : text(row.corpId);
     const ownerName = marketMaker ? EXCHANGE_NAME : text(row.ownerName) ?? corpId;
-    levels.push({ price, qty, id: text(row.id), corpId, marketMaker, ownerName });
+    levels.push({ price, qty, id: text(row.id), corpId, marketMaker, ownerName, surplus: row.surplus === true });
   }
   return levels;
 }

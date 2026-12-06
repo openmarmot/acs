@@ -39,3 +39,13 @@ export function OwnerChip(props: {
     </span>
   );
 }
+
+/** Small mark on an exchange bid that is buying a good already at target. */
+export function SurplusMark(props: { surplus?: boolean }) {
+  if (props.surplus !== true) return null;
+  return (
+    <span className="surplus-tag" data-surplus-bid="true">
+      surplus
+    </span>
+  );
+}

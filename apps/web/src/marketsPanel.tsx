@@ -41,7 +41,7 @@ import {
   type OrderBook,
   type TradePrint,
 } from "./markets";
-import { OwnerChip } from "./ownerChip";
+import { OwnerChip, SurplusMark } from "./ownerChip";
 
 const REFRESH_MS = 4000;
 const TAPE_SHOWN = 15;
@@ -490,7 +490,7 @@ function LadderSide(props: {
       ) : (
         <ol>
           {props.levels.map((level, index) => (
-            <li key={level.id ?? `${props.side}:${index}:${level.price}`} data-order-id={level.id ?? ""}>
+            <li key={level.id ?? `${props.side}:${index}:${level.price}`} data-order-id={level.id ?? ""} data-surplus-bid={level.surplus ? "true" : "false"}>
               <span className="num">{formatCredits(level.price)}</span>
               <span className="num">{formatCredits(level.qty)} t</span>
               <OwnerChip
@@ -500,6 +500,7 @@ function LadderSide(props: {
                 color={level.corpId ? props.colors[level.corpId] : null}
                 onOpen={props.onOpenCorp}
               />
+              <SurplusMark surplus={level.surplus} />
             </li>
           ))}
         </ol>
@@ -558,7 +559,7 @@ function Detail(props: {
   bodyId: string | null;
   bodyName: string | null;
   cell: MatrixCell | null;
-  levels: { bids: Array<{ price: number; qty: number }>; asks: Array<{ price: number; qty: number }> } | null;
+  levels: { bids: Array<{ price: number; qty: number; surplus?: boolean }>; asks: Array<{ price: number; qty: number; surplus?: boolean }> } | null;
   bookError: boolean;
   series: LineSeries[];
   chartNote: string;
