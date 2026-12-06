@@ -445,6 +445,12 @@ export const ELEC_OUTPUT_PENALTY = 0.1;
 export const BIOTECH_OUTPUT_PENALTY = 0.05;
 export const OUTPUT_EFFICIENCY_MIN = 0.85;
 export const OUTPUT_EFFICIENCY_MAX = 1;
+/**
+ * Lowest combined condition × population-efficiency factor for mine and transform output.
+ * Richness, inputs, and storage still apply outside this. A factor above 1 is kept.
+ * Distinct from CONDITION_FLOOR. The city resident mint does not use it.
+ */
+export const OUTPUT_FLOOR = 0.25;
 /** Credits per person per game-day before the population scale. */
 export const BASE_PAYROLL_PER_PERSON_DAY = 2;
 /** Population at which the per-person rate has doubled. */
@@ -512,12 +518,17 @@ export const RETIRED_LEGACY_BACKSTORIES: Readonly<Record<string, string>> = {
     "You are the syndicalist-corporate frontier machine that turned the red planet's domes, ice mines, and Mariner Yard into the gateway to the Belt. Your infrastructure is dusty and worn and your 1,800 residents keep your greenhouses running near capacity, but you have cheap `water_ice`, `propellant`, and a fierce chip on your shoulder about Earth's old-world decay. Play like an ambitious industrial pioneer: repair and expand your Martian base fast, undercut Terra on `life_support` and cis-Martian shipping, push early claims into the Near-Earth Asteroids and Main Belt (`Ceres`, `Vesta`, `Psyche`) before the inner-system bankers lock them up, and back bold long-haul expansion whenever your fuel margins allow.",
 };
 
-/** Output multiplier from electronics and biotech fulfillment. Clamped to 0.85–1. */
+/** Output multiplier from electronics and biotech fulfillment. Clamped to 0.85–1. Combined with condition in outputFactor. */
 export function outputEfficiency(electronicsFulfillment: number, biotechFulfillment: number): number {
   const electronics = Math.min(1, Math.max(0, electronicsFulfillment));
   const biotech = Math.min(1, Math.max(0, biotechFulfillment));
   const raw = 1 - ELEC_OUTPUT_PENALTY * (1 - electronics) - BIOTECH_OUTPUT_PENALTY * (1 - biotech);
   return Math.min(OUTPUT_EFFICIENCY_MAX, Math.max(OUTPUT_EFFICIENCY_MIN, raw));
+}
+
+/** condition × efficiency, not below OUTPUT_FLOOR. Does not cap a factor above 1. */
+export function outputFactor(condition: number, efficiency: number): number {
+  return Math.max(OUTPUT_FLOOR, condition * efficiency);
 }
 
 /** Credits per person per game-day. Total burn is this times total population, so the bill scales super-linearly. */
@@ -1128,9 +1139,11 @@ export function worldRules(): Record<string, unknown> {
         biotechPenaltyAtZeroFulfillment: BIOTECH_OUTPUT_PENALTY,
         min: OUTPUT_EFFICIENCY_MIN,
         max: OUTPUT_EFFICIENCY_MAX,
+        outputFloor: OUTPUT_FLOOR,
         formula:
           "1 - electronicsPenaltyAtZeroFulfillment * (1 - electronicsFulfillment) - biotechPenaltyAtZeroFulfillment * (1 - biotechFulfillment)",
-        note: "Multiplies mine and transform output along with condition. Fulfillment is the fraction of that commodity drawn for the people at the facility's body this step. Missing electronics or biotech does not change condition. It lowers this efficiency for every producing plant on the body. A city's resident mint is scaled separately by city amenity, on cities. Ships in transit do not draw biotech.",
+        outputFormula: "max(outputFloor, condition * efficiency)",
+        note: "Mine and transform output uses max(outputFloor, condition * efficiency) in place of condition * efficiency. outputFloor is 0.25, so a plant at condition 0.25 with no electronics and no biotech still produces 25% of capacity, times richness for a mine. A plant at condition 1 with full fulfillment is unchanged. An efficiency above 1 is kept. Inputs and free storage can still limit a transform. Fulfillment is the fraction of that commodity drawn for the people at the facility's body this step. Missing electronics or biotech does not change condition. It lowers this efficiency for every producing plant on the body. A city's resident mint is scaled separately by city amenity, on cities, and does not use outputFloor. Ships in transit do not draw biotech.",
       },
       payroll: {
         baseCreditsPerPersonPerDay: BASE_PAYROLL_PER_PERSON_DAY,
@@ -1158,7 +1171,7 @@ export function worldRules(): Record<string, unknown> {
         { owner: "Luna Compact", bodyId: "moon", condition: LEGACY_FACILITY_CONDITION["Luna Compact"] },
         { owner: "Mars Authority", bodyId: "mars", condition: LEGACY_FACILITY_CONDITION["Mars Authority"] },
       ],
-      note: "Facility output scales with condition and with population.efficiency. Maintenance fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. A city uses that same gate. Biotech and electronics are drawn and do not move city condition. When maintenance is below repairThreshold, every active facility there loses condition by dropPerDayAtZeroMaintenance * days * (1 - maintenance fulfillment), and not below floor, and it does not recover. At or above repairThreshold there is no decay. A facility below 1 draws extra machinery_parts up to repairPartsTonnesPerFacilityPerDay * days * (maintenance - repairThreshold) / (1 - repairThreshold), and condition rises by recoveryPerDay * days * that same factor * (repair drawn / repair needed), up to 1. At repairThreshold the factor is 0, so condition holds and no repair parts are drawn. At maintenance 1 the factor is 1, which is the full recovery rate. If that extra draw is 0, condition holds. A facility already at 1 does not draw repair parts. A maintenance fulfillment within 1e-6 of 1, including a shortfall that is only tons() rounding, uses factor 1. Electronics and biotech shortages do not move condition. On a city they set city amenity to the minimum of those two fulfillments, and the resident mint base is multiplied by population.cities.amenityMin + (1 - population.cities.amenityMin) * city amenity before the luxury bonus. Amenity 0 leaves amenityMin of that base. Amenity 1 leaves it unchanged. Output efficiency is a separate multiplier and is not that scale. A newly built facility starts at 1. legacySeed is the condition of plants placed at the start of a world, including seeded cities. A city at or above repairThreshold multiplies recoveryPerDay by (1 + cityLuxuryRecoveryBonus * luxury fulfillment) and then by the maintenance factor. Fulfillment 0 uses recoveryPerDay unchanged before that factor. Luxury goods are not part of maintenance, and a shortage of them never lowers condition.",
+      note: "Facility output is capacity times max(population.efficiency.outputFloor, condition * population.efficiency). Richness multiplies that factor for a mine. Inputs and free storage can still limit a transform. An efficiency above 1 is kept. This floor is not the city resident mint. Maintenance fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. A city uses that same gate. Biotech and electronics are drawn and do not move city condition. When maintenance is below repairThreshold, every active facility there loses condition by dropPerDayAtZeroMaintenance * days * (1 - maintenance fulfillment), and not below floor, and it does not recover. At or above repairThreshold there is no decay. A facility below 1 draws extra machinery_parts up to repairPartsTonnesPerFacilityPerDay * days * (maintenance - repairThreshold) / (1 - repairThreshold), and condition rises by recoveryPerDay * days * that same factor * (repair drawn / repair needed), up to 1. At repairThreshold the factor is 0, so condition holds and no repair parts are drawn. At maintenance 1 the factor is 1, which is the full recovery rate. If that extra draw is 0, condition holds. A facility already at 1 does not draw repair parts. A maintenance fulfillment within 1e-6 of 1, including a shortfall that is only tons() rounding, uses factor 1. Electronics and biotech shortages do not move condition. On a city they set city amenity to the minimum of those two fulfillments, and the resident mint base is multiplied by population.cities.amenityMin + (1 - population.cities.amenityMin) * city amenity before the luxury bonus. Amenity 0 leaves amenityMin of that base. Amenity 1 leaves it unchanged. Output efficiency is a separate multiplier and is not that scale. A newly built facility starts at 1. legacySeed is the condition of plants placed at the start of a world, including seeded cities. A city at or above repairThreshold multiplies recoveryPerDay by (1 + cityLuxuryRecoveryBonus * luxury fulfillment) and then by the maintenance factor. Fulfillment 0 uses recoveryPerDay unchanged before that factor. Luxury goods are not part of maintenance, and a shortage of them never lowers condition.",
     },
     shipCondition: {
       floor: SHIP_CONDITION_FLOOR,
@@ -1182,7 +1195,7 @@ export function worldRules(): Record<string, unknown> {
       note: "Ship condition stays in [floor, 1]. A ship built later starts at 1. legacySeed is the condition of hulls placed at the start of a world. While orbiting, upkeep fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. Below condition.repairThreshold, the ship loses condition by dropPerDayAtZeroUpkeep * days * (1 - upkeep fulfillment), and not below floor, with no recovery. At or above repairThreshold there is no decay. The pace is (upkeep - repairThreshold) / (1 - repairThreshold): 0 at the threshold, 1 at full upkeep. A fulfillment within 1e-6 of 1 counts as full. While in transit, each tick wears the hull by transitWearPerDay * days. After that tick's routine life_support and machinery_parts hold draws are met, the ship draws spare machinery_parts from its own hold to cancel the wear, at repairPartsTonnesPerCondition tonnes per 1.0 condition. Machinery_parts still required for routine upkeep through the rest of the filed coast are not spare and are not spent on this draw. If the spare runs short, the uncovered fraction of that tick's wear applies. The draw does not raise condition above the condition at departure. The same upkeep drop applies when a routine life_support or machinery_parts hold draw is short. In-transit wear does not use repairThreshold. Electronics shortages do not move ship condition, and ships in transit do not draw biotech. A hull already at floor does not draw transit repair parts. Recovery that raises condition runs only while orbiting, condition is below 1, and upkeep is above repairThreshold. The ship then draws up to repairPartsTonnesPerDay * pace extra machinery_parts from local storage (shipyardRepairPartsTonnesPerDay * pace when any active shipyard stands on that body, any owner). Both daily rates are repairPartsTonnesPerCondition times the matching recovery rate, and the shipyard factor doubles recovery and the parts draw together. The pace scales both. Condition rises by recoveryPerDay * pace * days * (repair drawn / repair needed), or shipyardRecoveryPerDay * pace when that yard is present, up to 1. If that extra draw is 0, condition holds. A ship already at 1 does not draw port repair parts. Low condition never blocks departure. effectiveIsp and effectiveAccel scale the nameplate ratings. Quote and launch both burn with effectiveIsp and stretch the Lambert coast by 1 / accelFactor, so a worn hull burns more propellant and takes longer than a fresh hull of the same class on the same leg. Each quoted leg and the launch response also report arrivalConditionWithParts and arrivalConditionWithoutParts for that coast. The first spends the hold's current spare machinery_parts on transit wear. The second does not. At condition 1 both thrust factors are 1.",
     },
     depositsNote:
-      "Deposits do not deplete. Mine output in tonnes per day is capacity * richness * condition * population.efficiency. Richness 0, or a missing deposit, means that mine cannot be built on that body. GET /api/world/bodies lists richness and depositsDeplete: false.",
+      "Deposits do not deplete. Mine output in tonnes per day is capacity * richness * max(population.efficiency.outputFloor, condition * population.efficiency). Richness 0, or a missing deposit, means that mine cannot be built on that body. GET /api/world/bodies lists richness and depositsDeplete: false.",
     shipClasses,
     scrappable: { ...SCRAPPABLE },
     production,

@@ -92,7 +92,9 @@ import {
   maintenanceRepairPace,
   residentMintScale,
   laborPoolCoveredWorkers,
+  OUTPUT_FLOOR,
   outputEfficiency,
+  outputFactor,
   payrollBillPeople,
   payrollPerPersonDay,
   shipCoastRate,
@@ -4229,17 +4231,19 @@ export class Simulation {
     const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ? AND active = 1", corpId);
     for (const fac of facilities) {
       const scale = efficiency.get(fac.body_id) ?? 1;
+      // Cities and shipyards are not mines or transforms, so this floor does not change the resident mint.
+      const factor = outputFactor(fac.condition, scale);
       const mine = MINE_OUTPUT[fac.kind];
       if (mine) {
         const rich = depositOf(fac.body_id, mine);
-        const desired = fac.capacity * rich * fac.condition * scale * days;
+        const desired = fac.capacity * rich * factor * days;
         const emit = this.meteredAmount(`prod:${fac.id}`, desired);
         if (emit > 0) this.storeOutput(corpId, fac.body_id, mine, emit);
         continue;
       }
       const recipe = TRANSFORMS[fac.kind];
       if (!recipe) continue;
-      let out = fac.capacity * fac.condition * scale * days;
+      let out = fac.capacity * factor * days;
       for (const [input, per] of Object.entries(recipe.inputs)) {
         if (!per) continue;
         out = Math.min(out, this.available(corpId, fac.body_id, input) / per);
@@ -5568,7 +5572,7 @@ export class Simulation {
       deposits: DEPOSITS[b.id] ?? {},
       depositsDeplete: false,
       facilitySites: this.bodyFacilitySites(b.id),
-      depositNote: "Deposits do not deplete. Richness multiplies mine capacity: tonnes per day ≈ capacity × richness × condition. Richness 0 means that mine cannot be built here.",
+      depositNote: `Deposits do not deplete. Richness multiplies mine capacity: tonnes per day ≈ capacity × richness × max(${OUTPUT_FLOOR}, condition × efficiency). Richness 0 means that mine cannot be built here.`,
     }));
   }
 
@@ -6045,7 +6049,7 @@ export class Simulation {
         output: mine,
         inputs: {},
         tonnesPerDay: rate,
-        note: `Mine output before the population efficiency multiplier is capacity × richness × condition (${fac.capacity} × ${richness} × ${fac.condition}), ${rate} t/day of ${mine}. The sim then multiplies by efficiency from electronics and biotech fulfillment. Deposits do not deplete.`,
+        note: `Mine output before population efficiency is capacity × richness × condition (${fac.capacity} × ${richness} × ${fac.condition}), ${rate} t/day of ${mine}. The sim uses capacity × richness × max(${OUTPUT_FLOOR}, condition × efficiency). That floor is ${OUTPUT_FLOOR} of capacity × richness. An efficiency above 1 is kept. Deposits do not deplete.`,
       };
     }
     const recipe = TRANSFORMS[fac.kind];
@@ -6059,7 +6063,7 @@ export class Simulation {
         output: recipe.out,
         inputs,
         tonnesPerDay: rate,
-        note: `Nominal output before the population efficiency multiplier is capacity × condition (${fac.capacity} × ${fac.condition}), ${rate} t/day of ${recipe.out}. The sim multiplies by efficiency from electronics and biotech fulfillment, then inputs and free storage can limit it.`,
+        note: `Nominal output before population efficiency is capacity × condition (${fac.capacity} × ${fac.condition}), ${rate} t/day of ${recipe.out}. The sim uses capacity × max(${OUTPUT_FLOOR}, condition × efficiency). Inputs and free storage can still limit it. An efficiency above 1 is kept.`,
       };
     }
     if (fac.kind === "city") {
