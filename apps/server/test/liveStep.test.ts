@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  BIOTECH_PER_PERSON_DAY,
   CITY_RESIDENT_CAPACITY,
   CONDITION_DROP_PER_DAY,
   CONDITION_RECOVER_PER_DAY,
@@ -760,16 +759,17 @@ describe("partial maintenance recovery", () => {
     const residents = cityResidentCount(CITY_RESIDENT_CAPACITY, condition);
     const pace = maintenanceRepairPace(0.7);
     const stepDays = 0.25;
-    const bio = residents * BIOTECH_PER_PERSON_DAY * stepDays * 0.7;
+    const life = residents * LIFE_PER_PERSON_DAY * stepDays * 0.7;
     const upkeep = {
-      life_support: 5,
+      life_support: life,
       electronics: 2,
+      biotech: 2,
       machinery_parts: pile,
     };
     insertFacility(ctx, "fac_city_dry", corp.id, "europa", "city", CITY_RESIDENT_CAPACITY, condition);
     insertFacility(ctx, "fac_city_full", corp.id, "callisto", "city", CITY_RESIDENT_CAPACITY, condition);
-    const dryBox = stockWarehouse(ctx, corp.id, "europa", { ...upkeep, biotech: bio });
-    const fullBox = stockWarehouse(ctx, corp.id, "callisto", { ...upkeep, biotech: bio, luxury_goods: 1 });
+    const dryBox = stockWarehouse(ctx, corp.id, "europa", upkeep);
+    const fullBox = stockWarehouse(ctx, corp.id, "callisto", { ...upkeep, luxury_goods: 1 });
     ctx.sim.advance(6 * 3600);
     expect(conditionOf(ctx, "facilities", "fac_city_dry")).toBeCloseTo(condition + CONDITION_RECOVER_PER_DAY * pace * stepDays, 5);
     expect(conditionOf(ctx, "facilities", "fac_city_full")).toBeCloseTo(condition + cityRecoveryPerDay(1) * pace * stepDays, 5);

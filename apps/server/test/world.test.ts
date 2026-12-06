@@ -61,6 +61,8 @@ import {
   SCRAPPABLE,
   SEEDED_CITIES,
   SITE_FEE_ADDON,
+  CITY_AMENITY_MIN,
+  cityAmenityScale,
   cityResidentCount,
   cityRecoveryPerDay,
   luxuryFulfillment,
@@ -5803,8 +5805,10 @@ describe("residents, biotech upkeep, and payroll", () => {
     stockAt(ctx, worn.id, "psyche", { life_support: 20, electronics: 2, machinery_parts: 5 });
     ctx.sim.advance(86400);
     const condition = (id: string) => (ctx.sim.db.prepare("SELECT condition FROM facilities WHERE id = ?").get(id) as { condition: number }).condition;
-    expect(condition("fac_worn")).toBeCloseTo(1 - CONDITION_DROP_PER_DAY, 4);
+    expect(condition("fac_worn")).toBeCloseTo(1, 6);
     expect(condition("fac_worn_mine")).toBeCloseTo(1, 6);
+    expect(heldTons(ctx, "Worn City", "psyche", "electronics")).toBeLessThan(2);
+    expect(heldTons(ctx, "Worn City", "psyche", "biotech")).toBe(0);
 
     const healing = await register(ctx, "Healing City");
     insertCity(ctx, "fac_heal", healing.id, "pallas", CITY_RESIDENT_CAPACITY, 0.4);
@@ -5812,6 +5816,134 @@ describe("residents, biotech upkeep, and payroll", () => {
     ctx.sim.advance(6 * 3600);
     expect(condition("fac_heal")).toBeCloseTo(0.4 + CONDITION_RECOVER_PER_DAY * 0.25, 5);
     expect(ctx.sim.residentCount(healing.id, "pallas")).toBe(cityResidentCount(CITY_RESIDENT_CAPACITY, condition("fac_heal")));
+  });
+});
+
+describe("city amenity", () => {
+  function conditionOf(ctx: AppContext, id: string): number {
+    return (ctx.sim.db.prepare("SELECT condition FROM facilities WHERE id = ?").get(id) as { condition: number }).condition;
+  }
+
+  function purseDelta(before: number, pop: number, days: number, residentBase: number, sites: number): number {
+    const payroll = payrollPerPersonDay(pop) * pop * days;
+    const mint = exchangeMintCredits(0, days, before + payroll, sites, residentBase);
+    return payroll + mint;
+  }
+
+  it("holds or recovers on life support and parts alone, and mints at 25%", async () => {
+    const ctx = await boot();
+    expect(CITY_AMENITY_MIN).toBe(0.25);
+    expect(cityAmenityScale(0)).toBe(0.25);
+    expect(cityAmenityScale(1)).toBe(1);
+    expect(cityAmenityScale(0.5)).toBeCloseTo(0.625, 8);
+    const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    expect(rules.json().population.cities.amenityMin).toBe(0.25);
+    expect(rules.json().population.cities.note).toMatch(/amenityMin/);
+    expect(rules.json().population.cities.note).toMatch(/same maintenance gate/);
+    expect(rules.json().condition.note).toMatch(/same gate/);
+    expect(rules.json().condition.note).toMatch(/do not move condition/);
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
+    expect(recipes.exampleResponse.population.cities.amenityMin).toBe(CITY_AMENITY_MIN);
+
+    const days = 0.25;
+    const bare = await register(ctx, "Bare Hab");
+    const recovering = await register(ctx, "Mending Hab");
+    const supplied = await register(ctx, "Supplied Hab");
+    const jeweled = await register(ctx, "Jeweled Hab");
+    insertCity(ctx, "fac_bare_a", bare.id, "ganymede", CITY_RESIDENT_CAPACITY, 1);
+    insertCity(ctx, "fac_bare_b", bare.id, "ganymede", CITY_RESIDENT_CAPACITY, 1);
+    insertCity(ctx, "fac_mend", recovering.id, "ceres", CITY_RESIDENT_CAPACITY, 0.8);
+    insertCity(ctx, "fac_supplied", supplied.id, "pallas", CITY_RESIDENT_CAPACITY, 0.4);
+    insertCity(ctx, "fac_jeweled", jeweled.id, "vesta", CITY_RESIDENT_CAPACITY, 0.4);
+    const pile = { life_support: 20, machinery_parts: 5 };
+    stockAt(ctx, bare.id, "ganymede", pile);
+    stockAt(ctx, recovering.id, "ceres", pile);
+    stockAt(ctx, supplied.id, "pallas", { ...pile, electronics: 2, biotech: 2 });
+    const jewelResidents = cityResidentCount(CITY_RESIDENT_CAPACITY, 0.4);
+    stockAt(ctx, jeweled.id, "vesta", { ...pile, electronics: 2, biotech: 2, luxury_goods: jewelResidents * LUXURY_PER_RESIDENT_DAY * days });
+
+    const short = await register(ctx, "Short Pit");
+    const fed = await register(ctx, "Fed Pit");
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES ('fac_short_pit', 'psyche', ?, 'mine_metal', 'Short Pit', 10, 1, NULL, 1, ?)",
+      )
+      .run(short.id, ctx.sim.simTime);
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES ('fac_fed_pit', 'eros', ?, 'mine_metal', 'Fed Pit', 10, 1, NULL, 1, ?)",
+      )
+      .run(fed.id, ctx.sim.simTime);
+    stockAt(ctx, short.id, "psyche", { life_support: 5, machinery_parts: 2 });
+    stockAt(ctx, fed.id, "eros", { life_support: 5, machinery_parts: 2, electronics: 1, biotech: 1 });
+
+    const bareBefore = purseOf(ctx, "ganymede").credits;
+    const mendBefore = purseOf(ctx, "ceres").credits;
+    const suppliedBefore = purseOf(ctx, "pallas").credits;
+    const jewelBefore = purseOf(ctx, "vesta").credits;
+    const ordersBefore = (ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM orders WHERE corp_id = ?").get(bare.id) as { n: number }).n;
+    ctx.sim.advance(6 * 3600);
+
+    expect(conditionOf(ctx, "fac_bare_a")).toBeCloseTo(1, 6);
+    expect(conditionOf(ctx, "fac_bare_b")).toBeCloseTo(1, 6);
+    expect(conditionOf(ctx, "fac_mend")).toBeCloseTo(0.8 + CONDITION_RECOVER_PER_DAY * days, 5);
+    expect(conditionOf(ctx, "fac_mend")).toBeGreaterThan(0.8);
+    expect(conditionOf(ctx, "fac_supplied")).toBeCloseTo(0.4 + CONDITION_RECOVER_PER_DAY * days, 5);
+    expect(conditionOf(ctx, "fac_jeweled")).toBeCloseTo(0.4 + cityRecoveryPerDay(1) * days, 5);
+    expect(heldTons(ctx, "Bare Hab", "ganymede", "biotech")).toBe(0);
+    expect(heldTons(ctx, "Bare Hab", "ganymede", "electronics")).toBe(0);
+    expect(heldTons(ctx, "Bare Hab", "ganymede", "life_support")).toBeLessThan(20);
+    expect(heldTons(ctx, "Mending Hab", "ceres", "biotech")).toBe(0);
+    expect(heldTons(ctx, "Supplied Hab", "pallas", "biotech")).toBeLessThan(2);
+    expect(heldTons(ctx, "Supplied Hab", "pallas", "electronics")).toBeLessThan(2);
+    expect(heldTons(ctx, "Jeweled Hab", "vesta", "luxury_goods")).toBeCloseTo(0, 5);
+
+    const barePop = 2000;
+    const bareBase = 2000 * CITY_AMENITY_MIN;
+    const mendPop = cityResidentCount(CITY_RESIDENT_CAPACITY, 0.8);
+    const mendBase = 800 * CITY_AMENITY_MIN;
+    const suppliedPop = cityResidentCount(CITY_RESIDENT_CAPACITY, 0.4);
+    const suppliedBase = 400 * residentMintScale(0);
+    const jewelBase = 400 * residentMintScale(1);
+    expect(purseOf(ctx, "ganymede").credits - bareBefore).toBeCloseTo(
+      purseDelta(bareBefore, barePop, days, bareBase, siteCapsFor("ganymede").sites),
+      4,
+    );
+    expect(purseOf(ctx, "ceres").credits - mendBefore).toBeCloseTo(
+      purseDelta(mendBefore, mendPop, days, mendBase, siteCapsFor("ceres").sites),
+      4,
+    );
+    expect(purseOf(ctx, "pallas").credits - suppliedBefore).toBeCloseTo(
+      purseDelta(suppliedBefore, suppliedPop, days, suppliedBase, siteCapsFor("pallas").sites),
+      4,
+    );
+    expect(purseOf(ctx, "vesta").credits - jewelBefore).toBeCloseTo(
+      purseDelta(jewelBefore, suppliedPop, days, jewelBase, siteCapsFor("vesta").sites),
+      4,
+    );
+    expect(bareBase).toBeCloseTo(2000 * 0.25, 8);
+    expect(jewelBase).toBeCloseTo(400 * 1.25, 8);
+
+    const standing = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM standing_orders WHERE corp_id = ?").get(bare.id) as { n: number };
+    const orders = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM orders WHERE corp_id = ?").get(bare.id) as { n: number };
+    expect(standing.n).toBe(0);
+    expect(orders.n).toBe(ordersBefore);
+    const events = (await ctx.app.inject({ method: "GET", url: "/api/me/events?since=0", headers: auth(bare.token) })).json().events as Array<{
+      type: string;
+      message: string;
+    }>;
+    const amenityNotes = events.filter((event) => event.type === "shortage" && event.message.includes("City amenities"));
+    expect(amenityNotes.map((event) => event.message).sort()).toEqual([
+      "Bare Hab is short on biotech at ganymede. City amenities are unmet, so the resident mint is reduced. Stock biotech in local storage.",
+      "Bare Hab is short on electronics at ganymede. City amenities are unmet, so the resident mint is reduced. Stock electronics in local storage.",
+    ]);
+    expect(amenityNotes.every((event) => !event.message.includes("condition is falling"))).toBe(true);
+
+    expect(conditionOf(ctx, "fac_short_pit")).toBeCloseTo(1, 6);
+    expect(conditionOf(ctx, "fac_fed_pit")).toBeCloseTo(1, 6);
+    expect(heldTons(ctx, "Short Pit", "psyche", "metal_ore")).toBeCloseTo(10 * depositOf("psyche", "metal_ore") * outputEfficiency(0, 0) * days, 4);
+    expect(heldTons(ctx, "Fed Pit", "eros", "metal_ore")).toBeCloseTo(10 * depositOf("eros", "metal_ore") * outputEfficiency(1, 1) * days, 4);
   });
 });
 
@@ -7310,7 +7442,7 @@ describe("luxury goods", () => {
     expect(conditionOf(ctx, "fac_mint_full")).toBeCloseTo(1, 6);
   });
 
-  it("keeps the purse cap and still drops a city that is short of biotech", async () => {
+  it("keeps the purse cap and recovers a city that is short of biotech", async () => {
     const ctx = await boot();
     const capped = await register(ctx, "Capped Jewels");
     insertCity(ctx, "fac_cap_city", capped.id, "vesta", 1000, 1);
@@ -7331,11 +7463,12 @@ describe("luxury goods", () => {
     insertCity(ctx, "fac_spare", spared.id, "psyche", 1000, 0.8);
     stockAt(ctx, rotting.id, "ceres", { life_support: 20, electronics: 2, machinery_parts: 5, luxury_goods: 1 });
     stockAt(ctx, spared.id, "psyche", { life_support: 20, electronics: 2, machinery_parts: 5 });
-    ctx.sim.advance(86400);
-    expect(conditionOf(ctx, "fac_rot")).toBeCloseTo(0.8 - CONDITION_DROP_PER_DAY, 4);
-    expect(conditionOf(ctx, "fac_spare")).toBeCloseTo(0.8 - CONDITION_DROP_PER_DAY, 4);
+    ctx.sim.advance(6 * 3600);
+    const residents = cityResidentCount(1000, 0.8);
+    expect(conditionOf(ctx, "fac_rot")).toBeCloseTo(0.8 + cityRecoveryPerDay(1) * 0.25, 5);
+    expect(conditionOf(ctx, "fac_spare")).toBeCloseTo(0.8 + CONDITION_RECOVER_PER_DAY * 0.25, 5);
     expect(heldTons(ctx, "Rotting Hab", "ceres", "biotech")).toBe(0);
-    expect(heldTons(ctx, "Rotting Hab", "ceres", "luxury_goods")).toBeLessThan(1);
+    expect(heldTons(ctx, "Rotting Hab", "ceres", "luxury_goods")).toBeCloseTo(1 - residents * LUXURY_PER_RESIDENT_DAY * 0.25, 5);
   });
 
   it("produces luxury_goods from rare minerals, organics, and electronics", async () => {

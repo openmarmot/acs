@@ -85,6 +85,7 @@ import {
   clampShipCondition,
   effectiveAccel,
   effectiveIsp,
+  cityAmenityScale,
   cityResidentCount,
   cityRecoveryPerDay,
   luxuryFulfillment,
@@ -4059,9 +4060,27 @@ export class Simulation {
   }
 
   /**
+   * min(biotech fulfillment, electronics fulfillment) from unreserved stock on hand.
+   * Mint runs before the upkeep draw, so this is the fraction that draw will cover.
+   * A need of 0 is fulfillment 1. The same people counts as the later upkeep draw.
+   */
+  private cityAmenityFulfillment(corpId: string, bodyId: string, days: number): number {
+    const people = this.people(corpId, bodyId);
+    const residents = this.residentCount(corpId, bodyId);
+    const others = Math.max(0, people - residents);
+    const elecNeed = (others * ELEC_PER_PERSON_DAY + residents * ELECTRONICS_PER_RESIDENT_DAY) * days;
+    const bioNeed = people * BIOTECH_PER_PERSON_DAY * days;
+    const elecGot = elecNeed > 0 ? Math.min(elecNeed, this.available(corpId, bodyId, "electronics")) : 0;
+    const bioGot = bioNeed > 0 ? Math.min(bioNeed, this.available(corpId, bodyId, "biotech")) : 0;
+    return Math.min(quantumFraction(bioNeed, bioGot), quantumFraction(elecNeed, elecGot));
+  }
+
+  /**
    * Capped mint for this economy step. Workers: WORKERS[kind] * condition on active facilities.
-   * Cities add capacity * condition at the resident rate, scaled by luxury fulfillment of the owner's stock on that body.
-   * Fulfillment 0 leaves the resident rate unchanged. Ship crews are not in either sum.
+   * Cities add capacity * condition at the resident rate. City amenity, the minimum of biotech and
+   * electronics fulfillment from stock on hand, scales that base first. Luxury fulfillment of the
+   * owner's stock on that body scales the result. Amenity 1 and luxury fulfillment 0 leave the
+   * resident rate unchanged. Ship crews are not in either sum.
    * A missing WORKERS entry contributes nothing. The 20-person fallback in population() is payroll headcount, not a mint base.
    * WORKERS.city is 0, so a city does not mint as staff and as residents.
    */
@@ -4088,7 +4107,8 @@ export class Simulation {
     for (const group of luxuryGroups.values()) {
       const stepNeed = group.dailyNeed * days;
       const onHand = stepNeed > 0 ? this.available(group.corpId, group.bodyId, "luxury_goods") : 0;
-      const scaled = group.base * residentMintScale(luxuryFulfillment(onHand, stepNeed));
+      const amenity = cityAmenityScale(this.cityAmenityFulfillment(group.corpId, group.bodyId, days));
+      const scaled = group.base * amenity * residentMintScale(luxuryFulfillment(onHand, stepNeed));
       residents.set(group.bodyId, (residents.get(group.bodyId) ?? 0) + scaled);
     }
     for (const bodyId of exchangeBodyIds()) {
@@ -4147,9 +4167,8 @@ export class Simulation {
         const elecFulfill = quantumFraction(elecNeed, elecGot);
         const bioFulfill = quantumFraction(bioNeed, bioGot);
         efficiency.set(bodyId, outputEfficiency(elecFulfill, bioFulfill));
-        const cityMaint = Math.min(maintFulfill, bioFulfill, elecFulfill);
         for (const fac of facilities) {
-          const gate = fac.kind === "city" ? cityMaint : maintFulfill;
+          const gate = maintFulfill;
           const pace = maintenanceRepairPace(gate);
           let condition = fac.condition;
           if (pace <= 0) {
@@ -4187,14 +4206,14 @@ export class Simulation {
           this.noteShortage(
             corp.id,
             bodyId,
-            `${corp.name} is short on biotech at ${bodyId}. City upkeep is unmet, so city condition is falling. Stock biotech in local storage.`,
+            `${corp.name} is short on biotech at ${bodyId}. City amenities are unmet, so the resident mint is reduced. Stock biotech in local storage.`,
           );
         }
         if (facilities.some((fac) => fac.kind === "city") && elecNeed > 0.01 && elecGot < elecNeed * 0.5) {
           this.noteShortage(
             corp.id,
             bodyId,
-            `${corp.name} is short on electronics at ${bodyId}. City upkeep is unmet, so city condition is falling. Stock electronics in local storage.`,
+            `${corp.name} is short on electronics at ${bodyId}. City amenities are unmet, so the resident mint is reduced. Stock electronics in local storage.`,
           );
         }
       }
@@ -6049,7 +6068,7 @@ export class Simulation {
         output: null,
         inputs: {},
         tonnesPerDay: null,
-        note: `A city does not produce a commodity. Effective residents are round(capacity × condition) = round(${fac.capacity} × ${fac.condition}) = ${residents}. Those residents are on the payroll and consume life_support, biotech, and electronics. Condition falls when that upkeep, or machinery_parts, runs short, and is repaired with machinery_parts. They also draw luxury_goods. A shortage of luxury goods does not change condition. luxuryNeedPerDay and luxuryFulfillment are on this facility.`,
+        note: `A city does not produce a commodity. Effective residents are round(capacity × condition) = round(${fac.capacity} × ${fac.condition}) = ${residents}. Those residents are on the payroll and consume life_support, biotech, and electronics. Condition follows life_support and machinery_parts, the same gate as any other plant, and is repaired with machinery_parts. A shortage of biotech or electronics does not change condition. It scales the resident mint. They also draw luxury_goods. A shortage of luxury goods does not change condition. luxuryNeedPerDay and luxuryFulfillment are on this facility.`,
       };
     }
     return {
