@@ -3,6 +3,7 @@ import {
   BASE_PAYROLL_PER_PERSON_DAY,
   BIOTECH_OUTPUT_PENALTY,
   BIOTECH_PER_PERSON_DAY,
+  CITY_AMENITY_MIN,
   CITY_RESIDENT_CAPACITY,
   ELECTRONICS_PER_RESIDENT_DAY,
   LUXURY_MINT_BONUS,
@@ -148,7 +149,7 @@ const routes: ApiRoute[] = [
     path: "/api/world/recipes",
     authRequired: false,
     summary:
-      "Build recipes, production, upkeep, facility condition (machinery_parts degradation, repair draw, city upkeep, luxury recovery bonus, and legacy seed), ship condition (transit wear, in-transit spare parts, port and shipyard repair, legacy hulls, and Isp and acceleration scaling), ship classes, exchange fee, reference prices, local exchange spread, rich bid factor, surplus bid factor, surplus bid share, surplus stock cap, clamp, daily drift, daily noise, consumption, opening stock, import trickle, taste range, and demand-event rates, and purse mint (mintPerWorkerDay, mintPerResidentDay, luxury mint bonus, mintPurseCapPerSite), city facilities and luxury_goods consumption, per-kind scrappable (false only for city), facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
+      "Build recipes, production, upkeep, facility condition (machinery_parts degradation, repair draw, city upkeep, luxury recovery bonus, and legacy seed), ship condition (transit wear, in-transit spare parts, port and shipyard repair, legacy hulls, and Isp and acceleration scaling), ship classes, exchange fee, reference prices, local exchange spread, rich bid factor, surplus bid factor, surplus bid share, surplus stock cap, clamp, daily drift, daily noise, consumption, opening stock, import trickle, taste range, and demand-event rates, and purse mint (mintPerWorkerDay, mintPerResidentDay, luxury mint bonus, city amenity scale, mintPurseCapPerSite), city facilities and luxury_goods consumption, per-kind scrappable (false only for city), facilitySites caps and fees, and shipyard fixed build costs, posted prices, yardId, and one-ship concurrency.",
     exampleRequest: null,
     exampleResponse: {
       commodities: [...COMMODITIES],
@@ -225,6 +226,7 @@ const routes: ApiRoute[] = [
           luxuryTonnesPerResidentPerDay: LUXURY_PER_RESIDENT_DAY,
           luxuryRecoveryBonus: LUXURY_RECOVERY_BONUS,
           luxuryMintBonus: LUXURY_MINT_BONUS,
+          amenityMin: CITY_AMENITY_MIN,
           seeded: [
             { corp: "Terra Directorate", bodyId: "earth", name: "Quito Hab", residents: 450 },
             { corp: "Mars Authority", bodyId: "mars", name: "Hellas Domes", residents: 500 },
