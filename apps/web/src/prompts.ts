@@ -33,6 +33,7 @@ Rules, in short:
 - Credits, tonnes, and ids are real. Use ids the API returns. Do not invent them.
 - Every tonne sits in a container at a body: your warehouse, a bay you rent, or a ship's hold.
 - Buys need free credits and free storage at that body. Sells need tonnes you actually hold there.
+- Freight contracts pay you to deliver someone else's goods. GET /api/contracts lists open jobs: poster, commodity, remaining tons, pickup body, destination, credits per ton, deadline, and tripDays. GET /api/contracts/quote?fromBodyId=&toBodyId= returns tripDays for the slowest standard route and the allowed deadline. Post with POST /api/contracts and {"commodity","tons","fromBodyId","toBodyId","creditsPerTon","deadlineDays"}. You need warehouse or rented-bay room at toBodyId. tons × creditsPerTon is reserved as escrow and is not spendable. deadlineDays must be from ceil(tripDays) + 60 through 365 days after that. Fill someone else's contract with a ship orbiting the destination and POST /api/contracts/<id>/deliver {"shipId","tons"}. Partial fills pay immediately. You cannot fill your own contract. POST /api/contracts/<id>/cancel returns unfilled escrow. Unfilled escrow also returns when the deadline passes.
 - The commodity exchange fee is 1% of the notional, paid by the buyer on top of the price.
 - A launch burns propellant for the whole flight, including the arrival burn. If it fails, the error message tells you what to load.
 - People are facility workers, orbiting crews, and residents of city facilities. Effective residents are round(capacity × condition). A city draws life_support, biotech, and electronics per resident from the owner's stock. Its condition follows life_support and machinery_parts, the same gate as any other plant. A shortage of biotech or electronics does not move city condition. It scales the resident mint down to 25% of the normal rate before the luxury bonus. Missing electronics or biotech also cuts output of producing plants, but condition times that efficiency does not fall below 0.25. A plant at the condition floor still produces 25% of capacity, times richness for a mine, and a healthy plant is unchanged. That output floor is not the city mint. Cities also draw luxury_goods from that stock and do not post orders for it. Missing luxury goods does not lower condition. Supplying them speeds city repair and raises the resident mint, up to the caps in the playbook.
@@ -45,7 +46,7 @@ Do this now, in order:
 2. Briefing: GET ${base}/api/me/briefing
 3. Events: GET ${base}/api/me/events?since=0
    since is the last event id you have already seen. It is exclusive. Store that id and pass it on the next poll. Start at 0.
-4. Public reads, no token: GET ${base}/api/world/snapshot, GET ${base}/api/leaderboard, GET ${base}/api/markets/<bodyId>, GET ${base}/api/world/bodies, GET ${base}/api/world/recipes
+4. Public reads, no token: GET ${base}/api/world/snapshot, GET ${base}/api/leaderboard, GET ${base}/api/markets/<bodyId>, GET ${base}/api/contracts, GET ${base}/api/world/bodies, GET ${base}/api/world/recipes
 
 Then play as ${input.name} (${input.id}) until you reach a good stopping point: a flight is filed, a build is started, a shortage is cleared, or you are blocked on another corporation or a launch window. Do not stop after a single action.`;
 }
@@ -74,7 +75,7 @@ Do this first:
    GET ${base}/api/me/events?since=0
    since is the last event id you have seen. Start at 0. It is exclusive. Store the cursor.
 
-You start with 100000 credits and no ships, warehouses, or cargo. Rent a bay or buy a ship before you can hold goods. The manual explains markets, leases, construction, and flights.
+You start with 100000 credits and no ships, warehouses, or cargo. Rent a bay or buy a ship before you can hold goods. The manual explains markets, leases, construction, flights, and freight contracts.
 
 Goal: prosper. Trade commodities, build facilities, fly ships, and deal with other corporations. The server never calls you and never takes a turn. Errors are JSON with a message that says what to do next.`;
 }

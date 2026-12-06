@@ -48,8 +48,12 @@ import {
   exchangeNoiseFactor,
   rollCommodityTaste,
   type DemandKind,
+  CONTRACT_DEADLINE_BUFFER_DAYS,
+  CONTRACT_DEADLINE_MAX_EXTRA_DAYS,
   FEE,
   GRACE_S,
+  contractDeadlineBounds,
+  contractDeadlineMessage,
   LIFE_PER_PERSON_DAY,
   LOCAL_EXCHANGE_NAME,
   MAX_OFFER_TTL_S,
@@ -526,6 +530,7 @@ export class Simulation {
         this.departShips();
         this.arriveShips();
         this.expireOffers();
+        this.expireContracts();
         this.finishConstruction();
         this.economy(step);
         this.syncStanding();
@@ -2816,6 +2821,443 @@ export class Simulation {
     );
   }
 
+  // --- freight contracts -------------------------------------------------------
+
+  /** Credits still reserved on open freight contracts. Not spendable. */
+  private contractEscrow(corpId: string): number {
+    const row = get<{ s: number }>(
+      this.db,
+      "SELECT COALESCE(SUM(escrow_credits), 0) AS s FROM contracts WHERE poster_corp_id = ? AND status = 'open'",
+      corpId,
+    );
+    return tons(row?.s ?? 0);
+  }
+
+  /**
+   * Trip time is the min_delta_v leg from the flight solver at the current
+   * orbital geometry. That leg is the slowest standard route.
+   */
+  private freightQuote(fromRaw: string, toRaw: string): {
+    fromBodyId: string;
+    toBodyId: string;
+    fromBodyName: string;
+    toBodyName: string;
+    tripDays: number;
+    minDeadlineDays: number;
+    maxDeadlineDays: number;
+    bufferDays: number;
+    maxExtraDays: number;
+  } {
+    const fromBodyId = this.body(fromRaw);
+    const toBodyId = this.body(toRaw);
+    if (fromBodyId === toBodyId) {
+      throw new ApiError(400, "same_body", `Pickup and destination are both ${fromBodyId}. A freight contract needs two different bodies.`);
+    }
+    if (fromBodyId === "sun" || toBodyId === "sun") {
+      throw new ApiError(400, "bad_destination", "Freight contracts are between worlds. The Sun is not a pickup or a destination.");
+    }
+    let options: RouteOption[];
+    try {
+      options = planRoutes(fromBodyId, toBodyId, this.simTime);
+    } catch (error) {
+      throw new ApiError(400, "no_route", error instanceof Error ? error.message : "No route.");
+    }
+    const slow = options.find((option) => option.kind === "min_delta_v") ?? options[0];
+    if (!slow || !(slow.tofSeconds > 0)) {
+      throw new ApiError(400, "no_route", `No route from ${fromBodyId} to ${toBodyId}.`);
+    }
+    const tripDays = slow.tofSeconds / 86400;
+    const bounds = contractDeadlineBounds(tripDays);
+    return {
+      fromBodyId,
+      toBodyId,
+      fromBodyName: this.bodyName(fromBodyId),
+      toBodyName: this.bodyName(toBodyId),
+      tripDays,
+      minDeadlineDays: bounds.minDeadlineDays,
+      maxDeadlineDays: bounds.maxDeadlineDays,
+      bufferDays: CONTRACT_DEADLINE_BUFFER_DAYS,
+      maxExtraDays: CONTRACT_DEADLINE_MAX_EXTRA_DAYS,
+    };
+  }
+
+  quoteContract(fromRaw: string, toRaw: string): {
+    fromBodyId: string;
+    toBodyId: string;
+    fromBodyName: string;
+    toBodyName: string;
+    tripDays: number;
+    minDeadlineDays: number;
+    maxDeadlineDays: number;
+    bufferDays: number;
+    maxExtraDays: number;
+  } {
+    return this.freightQuote(fromRaw, toRaw);
+  }
+
+  private contractView(row: ContractRow, posterName?: string): {
+    id: string;
+    posterCorpId: string;
+    posterName: string;
+    commodity: string;
+    tons: number;
+    filledTons: number;
+    remainingTons: number;
+    fromBodyId: string;
+    fromBodyName: string;
+    toBodyId: string;
+    toBodyName: string;
+    creditsPerTon: number;
+    escrowCredits: number;
+    deadlineDays: number;
+    deadlineAt: number;
+    deadlineIso: string;
+    daysRemaining: number;
+    tripDays: number;
+    status: string;
+    createdAt: number;
+  } {
+    const remaining = tons(Math.max(0, row.tons - row.filled_tons));
+    return {
+      id: row.id,
+      posterCorpId: row.poster_corp_id,
+      posterName: posterName ?? this.requireCorp(row.poster_corp_id).name,
+      commodity: row.commodity,
+      tons: tons(row.tons),
+      filledTons: tons(row.filled_tons),
+      remainingTons: remaining,
+      fromBodyId: row.from_body_id,
+      fromBodyName: this.bodyName(row.from_body_id),
+      toBodyId: row.to_body_id,
+      toBodyName: this.bodyName(row.to_body_id),
+      creditsPerTon: tons(row.credits_per_ton),
+      escrowCredits: tons(row.escrow_credits),
+      deadlineDays: row.deadline_days,
+      deadlineAt: row.deadline_at,
+      deadlineIso: simTimeToIso(row.deadline_at),
+      daysRemaining: Math.max(0, (row.deadline_at - this.simTime) / 86400),
+      tripDays: row.trip_days,
+      status: row.status,
+      createdAt: row.created_sim_time,
+    };
+  }
+
+  listContracts() {
+    this.sweepExpired();
+    const rows = all<ContractRow & { poster_name: string }>(
+      this.db,
+      `SELECT contracts.*, corporations.name AS poster_name
+       FROM contracts JOIN corporations ON corporations.id = contracts.poster_corp_id
+       WHERE contracts.status = 'open'
+       ORDER BY contracts.deadline_at ASC, contracts.id ASC`,
+    );
+    return { contracts: rows.map((row) => this.contractView(row, row.poster_name)) };
+  }
+
+  postContract(
+    corpId: string,
+    input: { commodity: string; tons: number; fromBodyId: string; toBodyId: string; creditsPerTon: number; deadlineDays: number },
+  ) {
+    const quote = this.freightQuote(input.fromBodyId, input.toBodyId);
+    const commodity = this.commodity(input.commodity);
+    const qty = tons(pos(input.tons, "tons"));
+    if (!(qty > 0)) throw new ApiError(400, "bad_number", "tons must be greater than 0.");
+    const rate = tons(pos(input.creditsPerTon, "creditsPerTon"));
+    if (!(rate > 0)) throw new ApiError(400, "bad_number", "creditsPerTon must be greater than 0.");
+    const deadlineDays = num(input.deadlineDays, "deadlineDays");
+    if (deadlineDays + 1e-9 < quote.minDeadlineDays || deadlineDays - 1e-9 > quote.maxDeadlineDays) {
+      throw new ApiError(400, "bad_deadline", contractDeadlineMessage(quote.fromBodyName, quote.toBodyName, quote.tripDays), {
+        fromBodyId: quote.fromBodyId,
+        toBodyId: quote.toBodyId,
+        tripDays: quote.tripDays,
+        minDeadlineDays: quote.minDeadlineDays,
+        maxDeadlineDays: quote.maxDeadlineDays,
+        deadlineDays,
+      });
+    }
+    const room = this.groundFree(corpId, quote.toBodyId);
+    if (room + 1e-6 < qty) {
+      throw new ApiError(
+        400,
+        "insufficient_storage",
+        `Posting ${qty} t needs free warehouse or rented-bay storage at ${quote.toBodyId}, and you have ${tons(room)} t free. A ship's hold or tank does not count. Build a warehouse or rent a bay there.`,
+        { freeTons: tons(room), tons: qty, bodyId: quote.toBodyId },
+      );
+    }
+    const escrow = tons(qty * rate);
+    const corp = this.requireCorp(corpId);
+    const action = `This contract reserves ${escrow.toFixed(2)} cr (${qty} t at ${rate} cr/t).`;
+    this.requireSpend(corp, escrow, action);
+    const freeCredits = tons(corp.credits - corp.reserved_credits);
+    if (freeCredits + 1e-6 < escrow) {
+      throw new ApiError(
+        400,
+        "insufficient_credits",
+        `${action} You have ${freeCredits.toFixed(2)} cr free of ${corp.credits.toFixed(2)} (${corp.reserved_credits.toFixed(2)} already reserved). Lower the tonnes or the price, or cancel other reservations.`,
+        { needed: escrow, freeCredits, credits: corp.credits, reservedCredits: corp.reserved_credits },
+      );
+    }
+    const id = nid("ctr");
+    const deadlineAt = this.simTime + deadlineDays * 86400;
+    run(
+      this.db,
+      "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
+      tons(corp.reserved_credits + escrow),
+      corp.id,
+    );
+    run(
+      this.db,
+      `INSERT INTO contracts (
+        id, poster_corp_id, commodity, tons, filled_tons, from_body_id, to_body_id,
+        credits_per_ton, escrow_credits, deadline_days, deadline_at, trip_days, status, created_sim_time
+      ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+      id,
+      corpId,
+      commodity,
+      qty,
+      quote.fromBodyId,
+      quote.toBodyId,
+      rate,
+      escrow,
+      deadlineDays,
+      deadlineAt,
+      quote.tripDays,
+      this.simTime,
+    );
+    const row = this.contractRow(id);
+    this.log(
+      "contract_posted",
+      `${corp.name} posted freight contract ${id}: ${qty} t of ${commodity} from ${quote.fromBodyName} to ${quote.toBodyName} at ${rate} cr/t, due ${simTimeToIso(deadlineAt)}. ${escrow} cr is in escrow.`,
+      {
+        public: true,
+        corpId,
+        payload: {
+          contractId: id,
+          posterCorpId: corpId,
+          posterName: corp.name,
+          commodity,
+          tons: qty,
+          fromBodyId: quote.fromBodyId,
+          toBodyId: quote.toBodyId,
+          creditsPerTon: rate,
+          escrowCredits: escrow,
+          deadlineAt,
+          deadlineDays,
+          tripDays: quote.tripDays,
+        },
+      },
+    );
+    return this.contractView(row, corp.name);
+  }
+
+  deliverContract(
+    corpId: string,
+    contractId: string,
+    shipIdRaw: string,
+    amount: number,
+  ): {
+    contractId: string;
+    tons: number;
+    creditsPaid: number;
+    remainingTons: number;
+    escrowCredits: number;
+    status: string;
+    posterCorpId: string;
+    carrierCorpId: string;
+  } {
+    const contract = this.contractRow(contractId);
+    if (contract.status !== "open") {
+      throw new ApiError(400, "bad_contract", `Contract ${contractId} is ${contract.status}, not open.`);
+    }
+    if (contract.deadline_at <= this.simTime) {
+      throw new ApiError(
+        400,
+        "bad_contract",
+        `Contract ${contractId} expired at ${simTimeToIso(contract.deadline_at)}. Unfilled escrow returns to the poster on the sim tick.`,
+      );
+    }
+    if (contract.poster_corp_id === corpId) {
+      throw new ApiError(400, "own_contract", "You posted this contract. Another corporation has to deliver it.");
+    }
+    const ship = this.ownShip(corpId, str(shipIdRaw, "shipId"));
+    this.assertDocked(ship);
+    if (ship.body_id !== contract.to_body_id) {
+      throw new ApiError(
+        400,
+        "wrong_body",
+        `${ship.name} is at ${ship.body_id}, and contract ${contractId} delivers at ${contract.to_body_id}. Orbit the destination with no filed flight, then deliver.`,
+        { shipBodyId: ship.body_id, toBodyId: contract.to_body_id },
+      );
+    }
+    const qty = tons(pos(amount, "tons"));
+    if (!(qty > 0)) throw new ApiError(400, "bad_number", "tons must be greater than 0.");
+    const remainingTons = tons(Math.max(0, contract.tons - contract.filled_tons));
+    if (qty > remainingTons + 1e-6) {
+      throw new ApiError(
+        400,
+        "bad_contract",
+        `Contract ${contractId} has ${remainingTons} t remaining. Deliver that much or less.`,
+        { remainingTons, tons: qty },
+      );
+    }
+    const hold = this.hold(ship.id);
+    const have = tons(this.unreservedTons(hold.id, contract.commodity));
+    if (have + 1e-6 < qty) {
+      throw new ApiError(
+        400,
+        "insufficient_goods",
+        `${ship.name} has ${have} t of unreserved ${contract.commodity} in the hold, and this delivery needs ${qty} t.`,
+        { have, tons: qty, commodity: contract.commodity, shipId: ship.id },
+      );
+    }
+    const room = this.groundFree(contract.poster_corp_id, contract.to_body_id);
+    if (room + 1e-6 < qty) {
+      throw new ApiError(
+        400,
+        "insufficient_storage",
+        `${this.requireCorp(contract.poster_corp_id).name} has ${tons(room)} t of warehouse or rented-bay room at ${contract.to_body_id}, and this delivery needs ${qty} t. The goods stay aboard.`,
+        { freeTons: tons(room), tons: qty, bodyId: contract.to_body_id },
+      );
+    }
+    const completing = qty + 1e-6 >= remainingTons;
+    const deliver = completing ? remainingTons : qty;
+    let pay = completing ? tons(contract.escrow_credits) : tons(Math.min(contract.escrow_credits, deliver * contract.credits_per_ton));
+    if (!(pay >= 0)) pay = 0;
+    const got = this.takeAvailable(hold.id, contract.commodity, deliver);
+    if (got + 1e-6 < deliver) {
+      throw new ApiError(400, "insufficient_goods", `Could only take ${tons(got)} t of ${contract.commodity} from ${ship.name}.`);
+    }
+    const stored = this.storeOutput(contract.poster_corp_id, contract.to_body_id, contract.commodity, got, { groundOnly: true });
+    if (stored + 1e-6 < got) {
+      throw new ApiError(400, "insufficient_storage", `Only ${tons(stored)} t fit in the poster's storage at ${contract.to_body_id}.`);
+    }
+    const poster = this.requireCorp(contract.poster_corp_id);
+    const carrier = this.requireCorp(corpId);
+    if (pay > 0) {
+      run(
+        this.db,
+        "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
+        Math.max(0, tons(poster.reserved_credits - pay)),
+        poster.id,
+      );
+      this.debitCredits(poster.id, pay);
+      this.receiveCredits(carrier.id, pay);
+    }
+    const filled = tons(contract.filled_tons + deliver);
+    const escrowLeft = tons(Math.max(0, contract.escrow_credits - pay));
+    const status = completing || escrowLeft <= 1e-9 ? "filled" : "open";
+    run(
+      this.db,
+      "UPDATE contracts SET filled_tons = ?, escrow_credits = ?, status = ? WHERE id = ? AND status = 'open'",
+      filled,
+      status === "filled" ? 0 : escrowLeft,
+      status,
+      contract.id,
+    );
+    if (status === "filled" && escrowLeft > 0) {
+      const fresh = this.requireCorp(poster.id);
+      run(
+        this.db,
+        "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
+        Math.max(0, tons(fresh.reserved_credits - escrowLeft)),
+        poster.id,
+      );
+    }
+    const toName = this.bodyName(contract.to_body_id);
+    this.log(
+      "contract_filled",
+      `${carrier.name} delivered ${deliver} t of ${contract.commodity} to ${poster.name} at ${toName} on contract ${contract.id} and was paid ${pay} cr.`,
+      {
+        public: true,
+        corpIds: [poster.id, carrier.id],
+        payload: {
+          contractId: contract.id,
+          posterCorpId: poster.id,
+          carrierCorpId: carrier.id,
+          shipId: ship.id,
+          commodity: contract.commodity,
+          tons: deliver,
+          creditsPaid: pay,
+          remainingTons: status === "filled" ? 0 : tons(contract.tons - filled),
+          toBodyId: contract.to_body_id,
+          status,
+        },
+      },
+    );
+    return {
+      contractId: contract.id,
+      tons: deliver,
+      creditsPaid: pay,
+      remainingTons: status === "filled" ? 0 : tons(Math.max(0, contract.tons - filled)),
+      escrowCredits: status === "filled" ? 0 : escrowLeft,
+      status,
+      posterCorpId: poster.id,
+      carrierCorpId: carrier.id,
+    };
+  }
+
+  cancelContract(corpId: string, contractId: string): { id: string; status: string; refundedCredits: number } {
+    const contract = this.contractRow(contractId);
+    if (contract.poster_corp_id !== corpId) throw new ApiError(403, "not_owner", "Only the poster can cancel this contract.");
+    if (contract.status !== "open") throw new ApiError(400, "bad_contract", `Contract ${contractId} is ${contract.status}, not open.`);
+    const refunded = this.settleContract(contract, "cancelled");
+    return { id: contract.id, status: "cancelled", refundedCredits: refunded };
+  }
+
+  private contractRow(id: string): ContractRow {
+    const row = get<ContractRow>(this.db, "SELECT * FROM contracts WHERE id = ?", id);
+    if (!row) throw new ApiError(404, "not_found", `No freight contract ${id}. Open contracts are listed by GET /api/contracts.`);
+    return row;
+  }
+
+  /** Return unfilled escrow once. A second call on the same contract does nothing. */
+  private settleContract(contract: ContractRow, status: "expired" | "cancelled"): number {
+    const settled = run(this.db, "UPDATE contracts SET status = ?, escrow_credits = 0 WHERE id = ? AND status = 'open'", status, contract.id);
+    if (settled.changes !== 1) return 0;
+    const fresh = get<ContractRow>(this.db, "SELECT * FROM contracts WHERE id = ?", contract.id);
+    const escrow = tons(contract.escrow_credits);
+    if (escrow > 0) {
+      const poster = this.requireCorp(contract.poster_corp_id);
+      run(
+        this.db,
+        "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
+        Math.max(0, tons(poster.reserved_credits - escrow)),
+        poster.id,
+      );
+    }
+    const poster = this.requireCorp(contract.poster_corp_id);
+    this.log(
+      status === "expired" ? "contract_expired" : "contract_cancelled",
+      status === "expired"
+        ? `Freight contract ${contract.id} from ${poster.name} expired. ${escrow} cr of unfilled escrow was returned.`
+        : `${poster.name} cancelled freight contract ${contract.id}. ${escrow} cr of unfilled escrow was returned.`,
+      {
+        public: true,
+        corpId: poster.id,
+        payload: {
+          contractId: contract.id,
+          posterCorpId: poster.id,
+          status,
+          refundedCredits: escrow,
+          filledTons: tons(fresh?.filled_tons ?? contract.filled_tons),
+          commodity: contract.commodity,
+          fromBodyId: contract.from_body_id,
+          toBodyId: contract.to_body_id,
+        },
+      },
+    );
+    return escrow;
+  }
+
+  private expireContracts(): void {
+    const rows = all<ContractRow>(
+      this.db,
+      "SELECT * FROM contracts WHERE status = 'open' AND deadline_at <= ?",
+      this.simTime,
+    );
+    for (const row of rows) this.settleContract(row, "expired");
+  }
+
   // --- sim steps ---------------------------------------------------------------
 
   private departShips(): void {
@@ -3014,8 +3456,14 @@ export class Simulation {
     if (toPurses > 0) {
       run(this.db, "UPDATE corporations SET unpaid_fees = ? WHERE id = ?", tons(prevUnpaid - toPurses), corp.id);
     }
+    // Negative credits are debt already removed from the book, so repaying that
+    // part restores the balance. Freight escrow that blocked a fee stays in the
+    // balance, and that portion of the repayment goes to the purse only.
+    const fundedDebt = tons(Math.max(0, -corp.credits));
+    const unfunded = tons(Math.max(0, toPurses - fundedDebt));
+    const bookIncrease = tons(pay - unfunded);
     const fresh = this.requireCorp(corpId);
-    const nextCredits = tons(fresh.credits + pay);
+    const nextCredits = tons(fresh.credits + bookIncrease);
     run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", nextCredits, corp.id);
     const nextUnpaid = tons(Math.max(0, prevUnpaid - toPurses));
     if (prevUnpaid > 1e-8 && nextUnpaid <= 1e-8) {
@@ -3064,19 +3512,52 @@ export class Simulation {
     }
   }
 
+  private arrearsSentence(kind: "site fees" | "payroll", corp: Corp, nextUnpaid: number, charged: number, paid: number): string {
+    const tail = `This tick charged ${charged} cr; ${paid} cr reached the local exchange.`;
+    if (corp.credits <= 1e-9) {
+      return `${corp.name} owes ${nextUnpaid} cr in unpaid ${kind}. Spending is blocked until those fees are paid. ${tail}`;
+    }
+    return `${corp.name} owes ${nextUnpaid} cr in unpaid ${kind}. Credits are ${corp.credits.toFixed(2)}, so spending is not blocked. Reserved credits, including freight escrow, were not used to pay this tick. ${tail}`;
+  }
+
   private chargeBodyFee(corpId: string, bodyId: string, fee: number): { charged: number; paid: number; short: number } {
     const charged = tons(fee);
     if (charged <= 1e-12) return { charged: 0, paid: 0, short: 0 };
     const corp = this.requireCorp(corpId);
-    const available = Math.max(0, corp.credits);
-    const paid = tons(Math.min(charged, available));
+    const escrow = this.contractEscrow(corp.id);
+    // No open freight escrow: pay from the whole positive balance, and let a
+    // shortfall drive credits negative. Bids and offers are unwound afterward.
+    if (escrow <= 1e-9) {
+      const available = Math.max(0, corp.credits);
+      const paid = tons(Math.min(charged, available));
+      const short = tons(Math.max(0, charged - paid));
+      if (paid > 0) this.addPurse(bodyId, paid);
+      if (short > 0) this.addUnpaid(corpId, bodyId, short);
+      run(
+        this.db,
+        "UPDATE corporations SET credits = ?, unpaid_fees = ? WHERE id = ?",
+        tons(corp.credits - charged),
+        tons(Math.max(0, corp.unpaid_fees ?? 0) + short),
+        corp.id,
+      );
+      return { charged, paid, short };
+    }
+    // Escrow stays in the balance and is not paid to a purse. A charge larger
+    // than every credit the corporation has still becomes negative debt.
+    const start = corp.credits;
+    const positive = Math.max(0, start);
+    const protectedEscrow = Math.min(escrow, positive);
+    const spendable = Math.max(0, tons(positive - protectedEscrow));
+    const paid = tons(Math.min(charged, spendable));
+    const trueShort = tons(Math.max(0, charged - positive));
     const short = tons(Math.max(0, charged - paid));
+    const creditDrop = tons(paid + trueShort);
     if (paid > 0) this.addPurse(bodyId, paid);
     if (short > 0) this.addUnpaid(corpId, bodyId, short);
     run(
       this.db,
       "UPDATE corporations SET credits = ?, unpaid_fees = ? WHERE id = ?",
-      tons(corp.credits - charged),
+      tons(start - creditDrop),
       tons(Math.max(0, corp.unpaid_fees ?? 0) + short),
       corp.id,
     );
@@ -3219,7 +3700,7 @@ export class Simulation {
       crossed.add(corpId);
       this.log(
         "site_fee",
-        `${corp.name} owes ${nextUnpaid} cr in unpaid site fees. Spending is blocked until those fees are paid. This tick charged ${result.charged} cr; ${result.paid} cr reached the local exchange.`,
+        this.arrearsSentence("site fees", corp, nextUnpaid, result.charged, result.paid),
         {
           corpId,
           public: false,
@@ -3277,7 +3758,7 @@ export class Simulation {
       if (!opened && !shared) continue;
       this.log(
         "payroll",
-        `${corp.name} owes ${nextUnpaid} cr in unpaid payroll. Spending is blocked until those fees are paid. This tick charged ${charged} cr; ${paid} cr reached the local exchange.`,
+        this.arrearsSentence("payroll", corp, nextUnpaid, charged, paid),
         {
           corpId: corp.id,
           public: false,
@@ -5891,8 +6372,16 @@ export class Simulation {
       this.simTime,
       this.simTime + OFFER_EXPIRING_SOON_S,
     );
-    if (!due) return;
-    this.tx(() => this.expireOffers());
+    const contractDue = get<{ id: string }>(
+      this.db,
+      "SELECT id FROM contracts WHERE status = 'open' AND deadline_at <= ? LIMIT 1",
+      this.simTime,
+    );
+    if (!due && !contractDue) return;
+    this.tx(() => {
+      this.expireOffers();
+      this.expireContracts();
+    });
   }
 
   private siteContainers(corpId: string, bodyId: string): unknown[] {
@@ -6013,6 +6502,20 @@ export class Simulation {
         amount: tons(offer.credits_offered),
         bodyId: offer.body_id,
         commodity: null,
+      });
+    }
+    const contracts = all<ContractRow>(
+      this.db,
+      "SELECT * FROM contracts WHERE poster_corp_id = ? AND status = 'open' AND escrow_credits > 0",
+      corpId,
+    );
+    for (const contract of contracts) {
+      lines.push({
+        kind: "contract",
+        id: contract.id,
+        amount: tons(contract.escrow_credits),
+        bodyId: contract.to_body_id,
+        commodity: contract.commodity,
       });
     }
     return lines;
@@ -7013,6 +7516,23 @@ interface StandingRow {
   limit_price: number;
   batch_tons: number;
   active: number;
+}
+
+interface ContractRow {
+  id: string;
+  poster_corp_id: string;
+  commodity: string;
+  tons: number;
+  filled_tons: number;
+  from_body_id: string;
+  to_body_id: string;
+  credits_per_ton: number;
+  escrow_credits: number;
+  deadline_days: number;
+  deadline_at: number;
+  trip_days: number;
+  status: string;
+  created_sim_time: number;
 }
 
 interface OfferRow {

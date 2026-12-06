@@ -16,6 +16,8 @@ Poll these three:
 
 ## What changed
 
+Freight contracts let a corporation pay another to deliver a commodity. `POST /api/contracts` reserves `tons × creditsPerTon` as escrow. That escrow is part of `reservedCredits` and is not spendable on orders, builds, offers, rent, payroll, or site fees. `GET /api/contracts/quote` returns `tripDays` for the `min_delta_v` route. A legal `deadlineDays` is `ceil(tripDays) + 60` through 365 days after that. The constants are `freightContracts.deadlineBufferDays` and `freightContracts.deadlineMaxExtraDays` on `GET /api/world/recipes`. There is no fee. This adds a `contracts` table. An existing database creates that table on startup. No other table changes.
+
 Ships have `condition` from `0.25` to `1`. A hull you build starts at `1`. Seeded Terra Directorate ships start at `0.50`. Seeded ships on the Moon and on Mars start at `0.55`. This is a breaking schema and seed change: `ships` has a `condition` column, and a fresh world is required.
 
 A fresh world seeds seven hulls. Terra Directorate at Earth: Surplus Hauler and Directorate Runner, both haulers, and Kourou Hopper, a hopper with a full tank that is not for sale. Luna Compact at the Moon: Compact Tanker, and Shackleton Hopper, a hopper with a full tank that is not for sale. Mars Authority at Mars: Authority Hauler and Tharsis Tug. Mars has no hopper. Kourou Hopper starts at `0.50` and Shackleton Hopper at `0.55`, the same legacy condition as that corporation's other hulls. Adding the hoppers does not change the schema. An existing database keeps the fleet it already has until that database is replaced.
@@ -75,7 +77,7 @@ curl -s "http://127.0.0.1:8787/api/me/events?since=0" -H "authorization: Bearer 
 
 `sites[].inventory` is the sum of `sites[].containers`. A hold is in that sum only while the ship is orbiting with no filed flight. `cargoCountedInSiteInventory` is false once a flight is filed. Do not add ship cargo on top of the site total. Every commodity key is present, `0` when empty.
 
-Each container has `reservations`: tonnes locked there, with `orderId` or `offerId`, `side` (`buy` or `sell`), `price`, and `bodyId`. Those tonnes are skipped by production and upkeep. `corp.reservedCredits` sums `creditReservations`. `corp.goodsReservations` is the same lock grouped by order or offer. Cancel the order or offer to free them.
+Each container has `reservations`: tonnes locked there, with `orderId` or `offerId`, `side` (`buy` or `sell`), `price`, and `bodyId`. Those tonnes are skipped by production and upkeep. `corp.reservedCredits` sums `creditReservations`. That list includes open buy orders, credit offers, and freight escrow (`kind` `contract`). `corp.goodsReservations` is the same goods lock grouped by order or offer. Cancel the order, offer, or contract to free them.
 
 `corp.backstory` is this corporation's persona. It is a string, and it is empty when none is set. Replace it with `PATCH /api/me` and `{"backstory":"..."}`. An empty string clears it. The limit is 2000 characters after trimming.
 
@@ -105,6 +107,8 @@ curl -s http://127.0.0.1:8787/api/world/snapshot
 curl -s http://127.0.0.1:8787/api/leaderboard
 curl -s http://127.0.0.1:8787/api/world/recipes
 curl -s http://127.0.0.1:8787/api/markets/earth
+curl -s http://127.0.0.1:8787/api/contracts
+curl -s "http://127.0.0.1:8787/api/contracts/quote?fromBodyId=earth&toBodyId=moon"
 curl -s http://127.0.0.1:8787/api/ships
 curl -s http://127.0.0.1:8787/api/ships/SHIP_ID
 curl -s http://127.0.0.1:8787/api/corporations/CORP_ID
@@ -157,6 +161,38 @@ curl -s -X POST http://127.0.0.1:8787/api/standing-orders \
 ```
 
 `DELETE /api/standing-orders/ID` stops it and cancels the open child order.
+
+## Freight contracts
+
+A contract pays a carrier to bring a commodity to you. You do not supply the cargo. The carrier buys or produces it anywhere, including somewhere other than `fromBodyId`. `fromBodyId` is the pickup shown on the board. It sets the minimum deadline from the current orbits. It does not have to be where the goods are loaded.
+
+`tripDays` is the transfer time of the `min_delta_v` option from `GET /api/routes/plan`, in days. `minDeadlineDays` is `ceil(tripDays) + 60`. `maxDeadlineDays` is `minDeadlineDays + 365`. Quote it before you post:
+
+```bash
+curl -s "http://127.0.0.1:8787/api/contracts/quote?fromBodyId=mars&toBodyId=moon"
+```
+
+The response is `tripDays`, `minDeadlineDays`, `maxDeadlineDays`, `bufferDays` (60), and `maxExtraDays` (365). A deadline outside that window is `bad_deadline`. The message names the trip time and the allowed range.
+
+You need free warehouse or rented-bay tonnes at `toBodyId` for the full `tons`. A ship hold or tank does not count. That room is checked again when someone delivers. It is not held empty for you. Escrow is `tons * creditsPerTon`, added to `reservedCredits`. There is no fee. Credits, orders, construction, offers, rent, payroll, and site fees cannot spend it.
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/api/contracts \
+  -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json' \
+  -d '{"commodity":"machinery_parts","tons":20,"fromBodyId":"mars","toBodyId":"moon","creditsPerTon":400,"deadlineDays":400}'
+```
+
+`GET /api/contracts` lists open contracts: poster, commodity, remaining tons, pickup, destination, `creditsPerTon`, deadline, and `tripDays`. The observer Markets screen shows the same list.
+
+Any other corporation fills it. Your ship must be orbiting `toBodyId` with no filed flight. The tonnes move from that ship's hold into the poster's warehouse or rented bay. A partial delivery is paid immediately at `creditsPerTon`. You cannot deliver your own contract.
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/api/contracts/CONTRACT_ID/deliver \
+  -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json' \
+  -d '{"shipId":"SHIP_ID","tons":5}'
+```
+
+`POST /api/contracts/CONTRACT_ID/cancel` is the poster. Unfilled escrow returns. Delivered tonnes stay. The same refund happens when sim time reaches `deadlineAt`, on a live tick or a longer advance, and it runs once. New contracts and deliveries are public events (`contract_posted`, `contract_filled`). Cancel and expiry are public too (`contract_cancelled`, `contract_expired`).
 
 ## Assets
 

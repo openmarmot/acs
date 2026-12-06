@@ -294,6 +294,26 @@ export const DEFAULT_OFFER_TTL_S = 5 * 86400;
 export const MAX_OFFER_TTL_S = 2 * 365.25 * 86400;
 /** Both parties are told once when an open offer is this close to expiring. */
 export const OFFER_EXPIRING_SOON_S = 86400;
+/**
+ * Days added to ceil(tripDays) before a freight deadline is legal.
+ * The two months cover buying, loading, refueling, and waiting for a launch.
+ */
+export const CONTRACT_DEADLINE_BUFFER_DAYS = 60;
+/** How many days past the minimum deadline a freight poster may set. */
+export const CONTRACT_DEADLINE_MAX_EXTRA_DAYS = 365;
+
+/** Inclusive deadline window for a transfer of `tripDays`, using the slowest standard route. */
+export function contractDeadlineBounds(tripDays: number): { minDeadlineDays: number; maxDeadlineDays: number } {
+  const minDeadlineDays = Math.ceil(tripDays) + CONTRACT_DEADLINE_BUFFER_DAYS;
+  return { minDeadlineDays, maxDeadlineDays: minDeadlineDays + CONTRACT_DEADLINE_MAX_EXTRA_DAYS };
+}
+
+/** Rejection text. The "about" figure is ceil(tripDays), which is what the window is built from. */
+export function contractDeadlineMessage(fromName: string, toName: string, tripDays: number): string {
+  const { minDeadlineDays, maxDeadlineDays } = contractDeadlineBounds(tripDays);
+  const about = Math.ceil(tripDays);
+  return `${fromName}→${toName} is about ${about} days by the slowest route; deadlineDays must be ${minDeadlineDays}–${maxDeadlineDays}.`;
+}
 /** Facility condition never falls below this. Output scales with condition. */
 export const CONDITION_FLOOR = 0.25;
 /**
@@ -1084,6 +1104,12 @@ export function worldRules(): Record<string, unknown> {
     exchangeFee: FEE,
     exchangeFeeNote:
       "On a commodity trade the buyer pays the notional plus this fraction of the notional. The fee is destroyed. The resting order sets the price. Buying a listed ship, facility, warehouse, or empty site uses the same fraction on the ask price, paid by the buyer on top of the price. The fee is destroyed. It is not a site fee.",
+    freightContracts: {
+      deadlineBufferDays: CONTRACT_DEADLINE_BUFFER_DAYS,
+      deadlineMaxExtraDays: CONTRACT_DEADLINE_MAX_EXTRA_DAYS,
+      fee: 0,
+      note: "POST /api/contracts reserves tons × creditsPerTon from the poster. That escrow is reservedCredits, not spendable, on orders, builds, offers, rent, payroll, and site fees. GET /api/contracts/quote returns tripDays for the min_delta_v route and the deadline window: minDeadlineDays is ceil(tripDays) + deadlineBufferDays, and maxDeadlineDays is that plus deadlineMaxExtraDays. The poster needs free warehouse or rented-bay tonnes at the destination. A ship hold does not count, and the room is checked again on delivery rather than held empty. Any other corporation delivers with POST /api/contracts/:id/deliver from a ship orbiting the destination. Partial fills pay immediately from escrow. The poster cannot fill its own contract. Unfilled escrow returns when the poster cancels or when sim time reaches the deadline. There is no fee.",
+    },
     referencePrices: { ...REFERENCE_PRICES },
     localExchange: {
       name: LOCAL_EXCHANGE_NAME,

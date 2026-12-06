@@ -536,6 +536,35 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     return { ok: true };
   });
 
+  app.get("/api/contracts/quote", async (req) => {
+    const query = req.query as { fromBodyId?: string; toBodyId?: string };
+    return sim.quoteContract(str(query.fromBodyId, "fromBodyId"), str(query.toBodyId, "toBodyId"));
+  });
+  app.get("/api/contracts", async () => sim.listContracts());
+  app.post("/api/contracts", async (req) => {
+    const corp = auth(req.headers.authorization);
+    const body = jsonBody(req.body);
+    return sim.mutate(() =>
+      sim.postContract(corp.id, {
+        commodity: String(body.commodity ?? ""),
+        tons: Number(body.tons),
+        fromBodyId: String(body.fromBodyId ?? ""),
+        toBodyId: String(body.toBodyId ?? ""),
+        creditsPerTon: Number(body.creditsPerTon),
+        deadlineDays: Number(body.deadlineDays),
+      }),
+    );
+  });
+  app.post("/api/contracts/:id/deliver", async (req) => {
+    const corp = auth(req.headers.authorization);
+    const body = jsonBody(req.body);
+    return sim.mutate(() => sim.deliverContract(corp.id, (req.params as { id: string }).id, String(body.shipId ?? ""), Number(body.tons)));
+  });
+  app.post("/api/contracts/:id/cancel", async (req) => {
+    const corp = auth(req.headers.authorization);
+    return sim.mutate(() => sim.cancelContract(corp.id, (req.params as { id: string }).id));
+  });
+
   app.get("/ws", { websocket: true }, (socket: SocketLike) => {
     sockets.add(socket);
     socket.send(JSON.stringify({ type: "world", snapshot: sim.snapshot() }));

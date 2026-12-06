@@ -250,6 +250,22 @@ CREATE TABLE IF NOT EXISTS market_history (
   purse_credits REAL NOT NULL,
   PRIMARY KEY (sim_time, body_id, commodity)
 );
+CREATE TABLE IF NOT EXISTS contracts (
+  id TEXT PRIMARY KEY,
+  poster_corp_id TEXT NOT NULL,
+  commodity TEXT NOT NULL,
+  tons REAL NOT NULL,
+  filled_tons REAL NOT NULL DEFAULT 0,
+  from_body_id TEXT NOT NULL,
+  to_body_id TEXT NOT NULL,
+  credits_per_ton REAL NOT NULL,
+  escrow_credits REAL NOT NULL,
+  deadline_days REAL NOT NULL,
+  deadline_at REAL NOT NULL,
+  trip_days REAL NOT NULL,
+  status TEXT NOT NULL,
+  created_sim_time REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS corp_history (
   sim_time REAL NOT NULL,
   corp_id TEXT NOT NULL,
@@ -270,6 +286,8 @@ CREATE INDEX IF NOT EXISTS idx_events_corp ON events(corp_id, id);
 CREATE INDEX IF NOT EXISTS idx_events_type_time ON events (type, sim_time, id);
 CREATE INDEX IF NOT EXISTS idx_market_history_lookup ON market_history (body_id, commodity, sim_time);
 CREATE INDEX IF NOT EXISTS idx_corp_history_lookup ON corp_history (corp_id, sim_time);
+CREATE INDEX IF NOT EXISTS idx_contracts_open ON contracts (status, deadline_at);
+CREATE INDEX IF NOT EXISTS idx_contracts_poster ON contracts (poster_corp_id, status);
 `;
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
