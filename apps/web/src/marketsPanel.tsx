@@ -4,6 +4,7 @@ import { KindBadge, kindOf } from "./kindBadge";
 import { useEffect, useMemo, useState } from "react";
 import { BarChart, ChartFrame, DepthChart, LineChart, Sparkline, type LineSeries } from "./charts";
 import { commodityLabel, formatCredits } from "./control";
+import { parseContracts, type FreightContract } from "./contracts";
 import { FullPanel } from "./FullPanel";
 import {
   OPEN_MATRIX_QUERY,
@@ -90,6 +91,63 @@ function useLive<T>(url: string | null, parse: (body: unknown) => T | null): { d
     data: url != null && slot?.url === url ? slot.data : null,
     error: url != null && failure?.url === url ? failure.message : null,
   };
+}
+
+function days(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  const rounded = Math.abs(value) >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
+  return `${rounded} d`;
+}
+
+function FreightBoard(props: { contracts: FreightContract[] | null; error: string | null; onOpenCorp: (corpId: string) => void }) {
+  return (
+    <section className="freight-contracts" data-freight-contracts data-contract-count={props.contracts?.length ?? 0}>
+      <p className="kicker">Freight contracts</p>
+      <p className="muted">Open delivery jobs. Escrow stays reserved until a ship delivers or the deadline passes.</p>
+      {props.error && <p className="warn">Could not load freight contracts.</p>}
+      {!props.error && props.contracts == null && <p className="muted">Loading contracts.</p>}
+      {props.contracts && props.contracts.length === 0 && <p className="muted">No open freight contracts.</p>}
+      {props.contracts && props.contracts.length > 0 && (
+        <div className="markets-wrap">
+          <table className="summary-table freight-table" aria-label="Open freight contracts">
+            <thead>
+              <tr>
+                <th>Poster</th>
+                <th>Commodity</th>
+                <th>Remaining</th>
+                <th>Pickup</th>
+                <th>Destination</th>
+                <th>Price</th>
+                <th>Deadline</th>
+                <th>Trip</th>
+              </tr>
+            </thead>
+            <tbody>
+              {props.contracts.map((contract) => (
+                <tr key={contract.id} data-contract={contract.id}>
+                  <td>
+                    <button type="button" className="textbtn namebtn" onClick={() => props.onOpenCorp(contract.posterCorpId)}>
+                      {contract.posterName}
+                    </button>
+                  </td>
+                  <td>{commodityLabel(contract.commodity)}</td>
+                  <td className="num">{contract.remainingTons.toLocaleString(undefined, { maximumFractionDigits: 2 })} t</td>
+                  <td>{contract.fromBodyName}</td>
+                  <td>{contract.toBodyName}</td>
+                  <td className="num">{formatCredits(contract.creditsPerTon)} cr/t</td>
+                  <td>
+                    {contract.deadlineIso ? contract.deadlineIso.slice(0, 10) : "—"}
+                    <span className="muted"> {days(contract.daysRemaining)} left</span>
+                  </td>
+                  <td className="num">{days(contract.tripDays)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
 }
 
 function money(value: number | null): string {
@@ -671,6 +729,7 @@ export function MarketsOverview(props: {
   const [focusCommodity, setFocusCommodity] = useState("water_ice");
   const [selectedBodyId, setSelectedBodyId] = useState<string | null>(null);
   const markets = useLive<MarketsSnapshot>("/api/markets", parseMarketsOverview);
+  const contracts = useLive<FreightContract[]>("/api/contracts", parseContracts);
   const history = useLive<HistoryPoint[]>("/api/history/markets?limit=5000", parseMarketHistory);
   const choices = useMemo(() => commodityChoices(buildMatrix(markets.data?.markets ?? [])), [markets.data]);
   const commodityFilter = query.commodity !== "all" && !choices.includes(query.commodity) ? "all" : query.commodity;
@@ -744,6 +803,7 @@ export function MarketsOverview(props: {
       onClose={props.onClose}
     >
       <div data-screen="markets">
+        <FreightBoard contracts={contracts.data} error={contracts.error} onOpenCorp={props.onOpenCorp} />
         {markets.error && <p className="warn">Could not load markets.</p>}
         {!markets.error && history.error && <p className="warn">Price history did not refresh.</p>}
         {markets.data && detailWarning && <p className="warn">Some live detail did not refresh.</p>}

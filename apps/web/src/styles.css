@@ -417,6 +417,9 @@ th { color: var(--dim); font-weight: 500; }
 .summary-table td, .summary-table th { padding: 7px 8px; vertical-align: middle; }
 .summary-table tr.on td { background: rgba(230, 177, 90, 0.08); }
 .summary-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(280px, 0.9fr); gap: 8px 22px; align-items: start; }
+.freight-contracts { margin: 0 0 18px; }
+.freight-contracts .kicker { margin-top: 0; }
+.freight-table { min-width: 760px; }
 .markets-layout {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.9fr);

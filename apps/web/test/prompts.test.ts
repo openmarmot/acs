@@ -17,6 +17,9 @@ test("connectPrompt names this corporation and does not tell the agent to regist
   assert.equal(prompt.includes("POST /api/corporations"), false);
   assert.equal(/register/i.test(prompt), false);
   assert.match(prompt, /Do not stop after a single action\./);
+  assert.match(prompt, /POST \/api\/contracts/);
+  assert.match(prompt, /freight contracts/i);
+  assert.match(prompt, /\/api\/contracts/);
   assert.match(prompt, /does not fall below 0\.25/);
   assert.match(prompt, /That output floor is not the city mint/);
   assert.equal(prompt.includes("Persona and backstory"), false);
