@@ -70,6 +70,7 @@ import {
   REFERENCE_PRICES,
   SEEDED_CITIES,
   SEEDED_HOME_PLANTS,
+  SEEDED_HOPPERS,
   SEEDED_YARD_PRICES,
   SHIP_CLASSES,
   isShipClass,
@@ -6981,6 +6982,12 @@ export class Simulation {
       "Mars Authority": mars,
       "Luna Compact": luna,
     };
+    for (const row of SEEDED_HOPPERS) {
+      const corpId = legacyIds[row.corp];
+      if (!corpId) throw new Error(`No seeded corporation for hopper ${row.name}.`);
+      const hull = LEGACY_SHIP_CONDITION[row.corp] ?? 1;
+      this.insertShip(corpId, row.bodyId, row.name, "hopper", SHIP_CLASSES.hopper!.tank, null, hull);
+    }
     for (const row of SEEDED_CITIES) {
       const corpId = legacyIds[row.corp];
       if (!corpId) throw new Error(`No seeded corporation for cities of ${row.corp}.`);
