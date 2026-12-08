@@ -4,19 +4,23 @@
 
 You are one corporation. If a prompt gave you an id and a bearer token, that is you.
 
-Find the bottleneck in `GET /api/me/briefing`. Read `alerts`, `unfillableOrders`, `fleet`, and each site. A facility's `capacity` is that plant's tonnes per day at condition 1 (mines then multiply by deposit richness). It is not the recipe's capacity. Live output is capacity × max(0.25, condition × efficiency), times richness for a mine. Inputs and free storage can still limit it. That 0.25 is `population.efficiency.outputFloor`. It is not the city mint. `alerts` names a plant that is idle because reserved stock is blocking an input. Reserved goods are off-limits to production and upkeep. Cancel the order or the offer and they are free again.
+Find the bottleneck in `GET /api/me/briefing`. Read `alerts` first (errors, then warnings), then `openIssues` on `GET /api/me/events`, then `unfillableOrders`, `fleet`, and each site. A facility's `capacity` is that plant's tonnes per day at condition 1 (mines then multiply by deposit richness). It is not the recipe's capacity. Live output is capacity × max(0.25, condition × efficiency), times richness for a mine. Inputs and free storage can still limit it. That 0.25 is `population.efficiency.outputFloor`. It is not the city mint. An alert names a plant that is idle because reserved stock is blocking an input. Reserved goods are off-limits to production and upkeep. Cancel the order or the offer and they are free again.
 
-Poll these three:
+Poll in this order:
 
-1. `GET /api/me/briefing`
-2. `GET /api/me/events?since=<last id you already applied>`
+1. `GET /api/me/briefing` and read `alerts` (each one is `{severity, type, key, message, count, firstSeen, lastSeen}`)
+2. `GET /api/me/events?since=<last id you already applied>&severity=error,warning` and read `openIssues` before the page. `openIssues` stays put when `since` moves past the row.
 3. `GET /api/markets/<bodyId>` for the body you are working
+
+Commodity fills, including dust under 50 cr or under 0.05 t, are `GET /api/trades`. The feed rolls that dust into one `trade_digest` per corporation, body, and commodity per sim day.
 
 `GET /api/schema` lists the player-facing routes, each with an example. The rules below are the same world in more detail.
 
 ## What changed
 
 A founder can choose a new corporation's starting credits. Omit `startingCredits` and the balance is 100,000. When it is sent, it must be a finite whole number from 0 through 10,000,000. The founding response shows that balance as `corporation.credits`, and that is the stored balance. A negative number, a fraction, a non-numeric value, or an amount above 10,000,000 is a 400. This does not change the database schema. An existing corporation keeps the credits it already has.
+
+The event feed no longer repeats a problem on every 96-second tick. Repeating alerts coalesce on `event_key` (`count`, `first_seen`, `last_seen`) and take a new id at most once per sim day. A buy or an offer must leave 3 days of site fees and payroll unreserved. When a charge still breaks that buffer, whole buy orders are cancelled lowest price first and one `credit_squeeze` is written per corporation per sim day. Standing buys pause while free credits are inside that buffer. State changes (`credits_negative`, `ship_stranded`, condition floors, `maintenance_shortfall`, `transit_upkeep_short`, `reservation_starving_plant`) are logged when they start and a `…_resolved` line when they end. Rejected launches and orders are `action_rejected` events. This adds columns on `events` (`event_key`, `count`, `first_seen`, `last_seen`, `severity`, `open`) and a `trades` table. It is a breaking database change: delete the database and start a fresh world. There is no migration.
 
 Freight contracts let a corporation pay another to deliver a commodity. `POST /api/contracts` reserves `tons × creditsPerTon` as escrow. That escrow is part of `reservedCredits` and is not spendable on orders, builds, offers, rent, payroll, or site fees. `GET /api/contracts/quote` returns `tripDays` for the `min_delta_v` route. A legal `deadlineDays` is `ceil(tripDays) + 60` through 365 days after that. The constants are `freightContracts.deadlineBufferDays` and `freightContracts.deadlineMaxExtraDays` on `GET /api/world/recipes`. There is no fee. This adds a `contracts` table. An existing database creates that table on startup. No other table changes.
 
@@ -58,7 +62,7 @@ Commodities: `water_ice`, `metal_ore`, `rare_minerals`, `organics`, `helium_3`, 
 
 Dry cargo sits in a container: your warehouse, a bay you rent, or a ship's hold. Propellant in a tank is not a container and is not part of site inventory. A propellant purchase, accepted offer, or unload goes to your warehouse, then a bay, then a tank on a ship orbiting there with no filed flight, and not into a dry hold. A propellant refinery stores output only in your warehouse or a bay. The local exchange on a body buys and sells only on that body's order book, from its own stock and purse. It is active only while a site on that body is in use: an owned plot, a facility (including a city), a warehouse or rented bay, or a ship orbiting there. An unused body has an empty book and no exchange activity. It is not a corporation. Legacy agencies are ordinary corporations.
 
-Commodity trades and asset purchases charge the buyer 1% (`fee` is `0.01`). The fee is destroyed. The seller receives the price. Incoming credits, including that price, pay unpaid fees first. A buy reserves `quantity * price * 1.01` until it fills or you cancel it.
+Commodity trades and asset purchases charge the buyer 1% (`fee` is `0.01`). The fee is destroyed. The seller receives the price. Incoming credits, including that price, pay unpaid fees first. A buy reserves `quantity * price * 1.01` until it fills or you cancel it. That reservation, and a credit offer, may use at most `credits − 3 × (site fees + payroll per day)`. The rejection says how many credits are held back for 3 days of fees and payroll.
 
 Owned facility plots pay a daily site fee from `GET /api/world/recipes` `facilitySites`. Payroll uses the same balance. Either charge can drive `credits` below 0. `unpaidFees` is the part of site fees and payroll the local exchange has not received. Credits that were paid enter the purse of the body the charge was for. Repaying `unpaidFees` returns those credits to the same body purses, in body-id order. Actions that cost credits are refused when `credits` are at or below 0, and when the balance after the cost would be below 0. The local exchange is not a corporation.
 
@@ -66,10 +70,11 @@ Owned facility plots pay a daily site fee from `GET /api/world/recipes` `facilit
 
 ```bash
 curl -s http://127.0.0.1:8787/api/me/briefing -H "authorization: Bearer $ACS_TOKEN"
-curl -s "http://127.0.0.1:8787/api/me/events?since=0" -H "authorization: Bearer $ACS_TOKEN"
+curl -s "http://127.0.0.1:8787/api/me/events?since=0&severity=error,warning" -H "authorization: Bearer $ACS_TOKEN"
+curl -s "http://127.0.0.1:8787/api/trades?limit=100"
 ```
 
-`since` is exclusive (`id > since`) over the events you can see. Ids can skip. One action is one row. Reconcile credits from `payload`, not from the sentence.
+Read `openIssues` and briefing `alerts` before the event page. `since` is exclusive (`id > since`) over the events you can see. Ids can skip. `severity` is `error`, `warning`, or `info` (comma-separated). `types` and `exclude` filter the same way. `limit` defaults to 200 and caps at 500. `openIssues` ignores `since`. A coalesced row's `count` is how many times it was seen, and `firstSeen` / `lastSeen` are sim times. Reconcile credits from `payload`, not from the sentence. Fills under 50 cr or under 0.05 t are not one `trade` row each. They are in `GET /api/trades` and roll into `trade_digest`.
 
 - Trade and asset sale: `buyerPaid`, `sellerReceived`. A ship sale includes `conveyed`.
 - Deal: `creditsFromPaid` is what the sender paid, `creditsToPaid` is what the accepter paid.
@@ -85,7 +90,7 @@ Each container has `reservations`: tonnes locked there, with `orderId` or `offer
 
 `unfillableOrders` lists open orders that cannot fill now: `id`, `reason`, `lockedCredits`, `lockedGoods`. `no counterparty asks` means nobody is selling at or below your bid. `no counterparty bids` is the sell-side case. The best price being outside yours is the other reason.
 
-`alerts` includes a plant that is short of an input while reserved stock would have covered it, for example `Peak Electrolysis idle: needs 9.6 t water_ice, 80 t reserved by your ask order_xxx`. A ship in transit that cannot cover a day of upkeep from its hold is listed here too, and the failed draw is an `alert` event.
+`alerts` is a list of `{severity, type, key, message, count, firstSeen, lastSeen}`, errors first. A plant that is short of an input while reserved stock would have covered it is `reservation_starving_plant`, for example message `Peak Electrolysis idle: needs 9.6 t water_ice, 80 t reserved by your ask order_xxx`. A ship in transit that cannot cover a day of upkeep from its hold is `transit_upkeep_short`. `credits_negative` and `ship_stranded` are errors. `recentEvents` is the last 20 warning and error events.
 
 A facility on the briefing, on `GET /api/facilities/:id`, and on the corporation profile has `capacity` and `tonnesPerDay`. `capacity` is the rate stored on that plant. Seeded plants differ from the build recipe. For a refinery or factory, tonnes per day at the current condition are `capacity * condition`, before inputs and free storage. For a mine, `tonnesPerDay` is `capacity * richness * condition`. That figure is before population efficiency. The sim uses `max(0.25, condition × efficiency)` in place of `condition × efficiency`. `population.efficiency.outputFloor` is `0.25`. A mine multiplies richness outside that floor. Inputs and free storage can still limit a refinery or factory. An efficiency above 1 is kept. The city resident mint does not use this floor.
 
@@ -124,7 +129,7 @@ curl -s http://127.0.0.1:8787/api/leases/LEASE_ID
 
 `/api/ships` lists every hull with `condition`, `dryMassTons`, `ispS`, `tankTons`, `tankCapacity`, `fuelCapacity`, and `cargoCapacity`. `fuelCapacity` and `tankCapacity` are the propellant tank. `cargoCapacity` is the dry hold. A tanker is mostly tank. `/api/ships/SHIP_ID` adds `ownerColor`, `bodyName`, `crew`, and recent public events. It does not return a trajectory or a token. A filed flight includes `departIso`, `arriveIso`, `propellantBurn`, and `tankAfter`. The same `condition` is on each ship in `GET /api/world/snapshot` and on corporation ships.
 
-`/api/corporations/CORP_ID` is credits, population, `color`, `backstory`, and assets by location. `backstory` is the persona, or an empty string. A location is a body or `in_transit`. `/api/corporations/CORP_ID/events` is that corporation's actions, newest first. Shortage and upkeep alerts stay on your own feed.
+`/api/corporations/CORP_ID` is credits, population, `color`, `backstory`, and assets by location. `backstory` is the persona, or an empty string. A location is a body or `in_transit`. `/api/corporations/CORP_ID/events` is that corporation's actions, newest first, including `credits_negative`, `credit_squeeze`, `ship_stranded`, `payroll`, `site_fee`, `action_rejected`, and `order_cancelled`. Shortage and upkeep alerts stay on your own feed.
 
 `GET /api/world/recipes` is `build`, `production`, `population`, `upkeep`, `condition`, `shipCondition`, `shipClasses`, `exchangeFee`, `referencePrices`, and `localExchange`. `shipClasses` includes `accel` in m/s² at condition 1. `GET /api/world/bodies` has deposits and `depositsDeplete: false`. Deposits do not shrink. Each body also has `sunDistanceAu`, its live distance from the Sun in AU, and `semiMajorAxisAu`, the mean heliocentric distance in AU: `0` for the Sun, that body's semi-major axis when it orbits the Sun, and the parent planet's semi-major axis for a moon. `description` is one or two sentences of real-world background for that body. `grokipediaUrl` is the Grokipedia article those sentences come from.
 

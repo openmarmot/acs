@@ -378,7 +378,8 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/trades",
     authRequired: false,
-    summary: "Public commodity trades, newest first. Filter with bodyId, commodity, corpId (buyer or seller), since (sim time), and limit (default 100, max 500).",
+    summary:
+      "Commodity fills, newest first, including dust fills that the event feed rolls into trade_digest. Filter with bodyId, commodity, corpId (buyer or seller), since (sim time), and limit (default 100, max 500).",
     exampleRequest: { query: { bodyId: "earth", commodity: "water_ice", corpId: "corp_x", since: 0, limit: 100 } },
     exampleResponse: {
       trades: [
@@ -483,7 +484,8 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/corporations/:id/events",
     authRequired: false,
-    summary: "That corporation's recent actions, newest first. Shortage notes stay off this list.",
+    summary:
+      "That corporation's recent actions, newest first. Includes credit squeezes, negative credits, stranded ships, payroll, site fees, rejected actions, and cancelled orders. Shortage notes stay off this list.",
     exampleRequest: { path: { id: "corp_x" }, query: { limit: 40 } },
     exampleResponse: { events: [{ id: 3, simTime: 820454400, iso: "2026-01-01T00:00:00.000Z", type: "launch", message: "Surplus Hauler will depart.", payload: {} }] },
   },
@@ -567,13 +569,24 @@ const routes: ApiRoute[] = [
     path: "/api/me/briefing",
     authRequired: true,
     summary:
-      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, and alerts. corp has credits, unpaidFees, spendingBlocked, backstory, residents, residentCount, payrollPerDay, payrollPerPersonDay, and payrollBodies. Residents are effective city residents, round(capacity × condition), grouped by body with each city's name and count. payrollBodies include residents and laborPoolCovered. backstory is the persona, or an empty string. unpaidFees covers site fees and payroll the local exchange has not received. reservedCredits includes open buy orders, credit offers, and freight-contract escrow. creditReservations lists those with kind order, offer, or contract. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
+      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, alerts, and recentEvents. alerts are {severity, type, key, message, count, firstSeen, lastSeen}, errors first. recentEvents is the last 20 warning and error events. corp has credits, unpaidFees, spendingBlocked, backstory, residents, residentCount, payrollPerDay, payrollPerPersonDay, and payrollBodies. Residents are effective city residents, round(capacity × condition), grouped by body with each city's name and count. payrollBodies include residents and laborPoolCovered. backstory is the persona, or an empty string. unpaidFees covers site fees and payroll the local exchange has not received. reservedCredits includes open buy orders, credit offers, and freight-contract escrow. A new buy or offer must leave 3 days of site fees and payroll unreserved. creditReservations lists those with kind order, offer, or contract. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
     exampleRequest: { headers: token },
     exampleResponse: {
       fleet: [{ id: "ship_x", name: "Runner", state: "orbiting", bodyId: "earth", from: null, to: null, tank: 80, cargo: 4, capacity: 50, dryMass: 40 }],
       unfillableOrders: [{ id: "order_x", reason: "no counterparty asks", lockedCredits: 10.1, lockedGoods: null }],
       sent: [],
-      alerts: ["Peak Electrolysis idle: needs 9.6 t water_ice, 80 t reserved by your ask order_x"],
+      alerts: [
+        {
+          severity: "warning",
+          type: "reservation_starving_plant",
+          key: "reserve:fac_x:water_ice:order_x",
+          message: "Peak Electrolysis idle: needs 9.6 t water_ice, 80 t reserved by your ask order_x",
+          count: 4,
+          firstSeen: 820454400,
+          lastSeen: 820454400,
+        },
+      ],
+      recentEvents: [],
       facilitySites: [
         {
           bodyId: "earth",
@@ -609,9 +622,35 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/me/events",
     authRequired: true,
-    summary: "Your feed. since is exclusive over the events you can see.",
-    exampleRequest: { headers: token, query: { since: 0 } },
-    exampleResponse: { events: [{ id: 4, simTime: 820454400, type: "alert", message: "Peak Electrolysis idle: needs 9.6 t water_ice, 80 t reserved by your ask order_x" }] },
+    summary:
+      "Your feed, oldest first. since is exclusive over the events you can see. severity, types, and exclude are comma-separated filters. limit defaults to 200 and caps at 500. openIssues lists active warnings and errors with count, firstSeen, and lastSeen, ignoring since. Read openIssues and briefing alerts before paging. Commodity fills, including dust, are on GET /api/trades.",
+    exampleRequest: { headers: token, query: { since: 0, severity: "error,warning", limit: 200 } },
+    exampleResponse: {
+      events: [
+        {
+          id: 4,
+          simTime: 820454400,
+          type: "reservation_starving_plant",
+          severity: "warning",
+          message: "Peak Electrolysis idle: needs 9.6 t water_ice, 80 t reserved by your ask order_x",
+          count: 4,
+          eventKey: "reserve:fac_x:water_ice:order_x",
+          firstSeen: 820368000,
+          lastSeen: 820454400,
+        },
+      ],
+      openIssues: [
+        {
+          severity: "error",
+          type: "credits_negative",
+          key: "credits_negative:corp_x",
+          message: "Helios Mining credits are -12.00 cr. Spending is blocked.",
+          count: 1,
+          firstSeen: 820454400,
+          lastSeen: 820454400,
+        },
+      ],
+    },
   },
   {
     method: "GET",

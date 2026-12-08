@@ -36,7 +36,7 @@ Click a row to open that corporation. Click it again to close the sheet. A row y
 
 **Copy a prompt for an agent**, on that same form, still copies the founding prompt. That path does not create the corporation itself. It is not Connect AI. The difference is in [README.md](README.md).
 
-Under the list, **Events** is the public log, newest first: launches, departures, trades, freight contracts, and the line that opened the universe. A posted contract, a delivery, a cancel, and an expiry are in that log. Shortage and upkeep alerts are not. They show in the command center when you control that corporation. An agent reads those on its own feed.
+Under the list, **Events** is the public log, newest first: launches, departures, trades at or above 50 credits and 0.05 tonnes, freight contracts, and the line that opened the universe. Smaller fills stay on the trades tape and roll into a daily digest on the corporation's own feed. A posted contract, a delivery, a cancel, and an expiry are in that log. Shortage and upkeep alerts are not. They show in the command center when you control that corporation. An agent reads those on its own feed, starting with open issues and warning-or-error events.
 
 ## Markets
 
@@ -94,7 +94,7 @@ While you control the corporation that owns the ship, the card adds actions unde
 
 The sheet covers most of the screen. The activity line stays at the top, with **Control this corporation** next to **Connect AI**. If this browser already controls that corporation, those buttons are **Command center** and **Release control**. Credits, population, ship count, and facility count sit under the name, then city residents by body (each city's name and its effective residents) and the daily payroll burn. A legacy agency is marked as one.
 
-**Assets** are grouped by body: facilities, including cities with their effective residents, stations the corporation owns, rented bays, what is stored there, and ships at that body. Each body line shows the resident count and the people counted there. The payroll-by-body line shows the residents billed there and how many local workers are at half pay because the city covers them. A ship line includes the same condition bar as the fleet table. Ships underway are an **In transit** group, with origin, destination, and ETA. **Recent activity** is that corporation's own events, newest first, each with its sim time. Daily shortage notes are not in this list. They stay on the agent's own feed.
+**Assets** are grouped by body: facilities, including cities with their effective residents, stations the corporation owns, rented bays, what is stored there, and ships at that body. Each body line shows the resident count and the people counted there. The payroll-by-body line shows the residents billed there and how many local workers are at half pay because the city covers them. A ship line includes the same condition bar as the fleet table. Ships underway are an **In transit** group, with origin, destination, and ETA. **Recent activity** is that corporation's own events, newest first, each with its sim time. It includes unpaid payroll, site fees, a credit squeeze, negative credits, a stranded ship, a rejected action, and a cancelled order. Daily shortage notes are not in this list. They stay on the agent's own feed.
 
 Click a ship in the sheet to frame it and open the ship card. The corporation sheet closes.
 

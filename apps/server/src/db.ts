@@ -239,7 +239,28 @@ CREATE TABLE IF NOT EXISTS events (
   public INTEGER NOT NULL,
   message TEXT NOT NULL,
   payload_json TEXT NOT NULL,
-  participants_json TEXT NOT NULL DEFAULT '[]'
+  participants_json TEXT NOT NULL DEFAULT '[]',
+  event_key TEXT,
+  count INTEGER NOT NULL DEFAULT 1,
+  first_seen REAL,
+  last_seen REAL,
+  severity TEXT NOT NULL DEFAULT 'info',
+  open INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS trades (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sim_time REAL NOT NULL,
+  body_id TEXT NOT NULL,
+  commodity TEXT NOT NULL,
+  tons REAL NOT NULL,
+  price REAL NOT NULL,
+  notional REAL NOT NULL,
+  fee REAL NOT NULL,
+  buyer_id TEXT,
+  seller_id TEXT,
+  buyer_name TEXT NOT NULL,
+  seller_name TEXT NOT NULL,
+  message TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS market_history (
   sim_time REAL NOT NULL,
@@ -284,6 +305,8 @@ CREATE INDEX IF NOT EXISTS idx_orders_book ON orders(body_id, commodity, status)
 CREATE INDEX IF NOT EXISTS idx_lots_container ON lots(container_id);
 CREATE INDEX IF NOT EXISTS idx_events_corp ON events(corp_id, id);
 CREATE INDEX IF NOT EXISTS idx_events_type_time ON events (type, sim_time, id);
+CREATE INDEX IF NOT EXISTS idx_events_key ON events(event_key);
+CREATE INDEX IF NOT EXISTS idx_trades_time ON trades(sim_time, id);
 CREATE INDEX IF NOT EXISTS idx_market_history_lookup ON market_history (body_id, commodity, sim_time);
 CREATE INDEX IF NOT EXISTS idx_corp_history_lookup ON corp_history (corp_id, sim_time);
 CREATE INDEX IF NOT EXISTS idx_contracts_open ON contracts (status, deadline_at);
@@ -310,6 +333,13 @@ export function openDatabase(dbPath: string): DatabaseSync {
   if (!hasColumn(db, "corporations", "backstory")) db.exec("ALTER TABLE corporations ADD COLUMN backstory TEXT NOT NULL DEFAULT ''");
   if (!hasColumn(db, "events", "participants_json")) {
     db.exec("ALTER TABLE events ADD COLUMN participants_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  // Feed columns are not migrated. A world from before this schema has to be deleted.
+  if (!hasColumn(db, "events", "event_key") || !hasColumn(db, "events", "severity") || !hasColumn(db, "events", "open")) {
+    db.close();
+    throw new Error(
+      "This database's events table is missing event_key, count, first_seen, last_seen, severity, or open. Delete the database and start a fresh world.",
+    );
   }
   if (!hasColumn(db, "offers", "expires_at")) db.exec("ALTER TABLE offers ADD COLUMN expires_at REAL");
   if (!hasColumn(db, "offers", "expiry_warned")) db.exec("ALTER TABLE offers ADD COLUMN expiry_warned INTEGER NOT NULL DEFAULT 0");
@@ -339,12 +369,27 @@ export function openDatabase(dbPath: string): DatabaseSync {
     );
   }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_corporations_token ON corporations(token)");
+  installStatementCache(db);
   // Events written before participants existed still name one corporation in corp_id.
   db.exec(
     `UPDATE events SET participants_json = json_array(corp_id)
      WHERE corp_id IS NOT NULL AND (participants_json IS NULL OR participants_json = '[]')`,
   );
   return db;
+}
+
+/** Reuse prepared statements. Live ticks compile the same SQL hundreds of times otherwise. */
+function installStatementCache(db: DatabaseSync): void {
+  const cache = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
+  const original = db.prepare.bind(db);
+  db.prepare = ((sql: string) => {
+    let stmt = cache.get(sql);
+    if (!stmt) {
+      stmt = original(sql);
+      cache.set(sql, stmt);
+    }
+    return stmt;
+  }) as typeof db.prepare;
 }
 
 type SQLValue = string | number | bigint | null | Uint8Array;

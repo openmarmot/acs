@@ -397,6 +397,100 @@ function cleanBackstory(value: unknown): string {
  */
 const CONDITION_EPSILON = 1e-12;
 
+/** Credits a new buy or offer must leave untouched: this many days of site fees and payroll. */
+export const FEE_RUNWAY_DAYS = 3;
+/** A coalesced event gets a new id at most this often. */
+export const ALERT_REFRESH_DAYS = 1;
+/** Inserts of one event_key or type for one corp on one sim day. Further hits only bump count. */
+export const EVENT_TYPE_CAP_PER_DAY = 50;
+/** Fills below this notional, or below TRADE_EVENT_MIN_TONS, roll into trade_digest. */
+export const TRADE_EVENT_MIN_NOTIONAL = 50;
+export const TRADE_EVENT_MIN_TONS = 0.05;
+
+type Severity = "error" | "warning" | "info";
+
+const SEVERITY_BY_TYPE: Record<string, Severity> = {
+  credits_negative: "error",
+  ship_stranded: "error",
+  credit_squeeze: "warning",
+  standing_paused: "warning",
+  ship_condition_floor: "warning",
+  facility_condition_floor: "warning",
+  maintenance_shortfall: "warning",
+  transit_upkeep_short: "warning",
+  reservation_starving_plant: "warning",
+  action_rejected: "warning",
+  alert: "warning",
+  shortage: "warning",
+  site_fee: "warning",
+  payroll: "warning",
+  order_cancelled: "warning",
+  offer_cancelled: "warning",
+  seizure: "warning",
+};
+
+const REJECTION_CODES = new Set(["insufficient_propellant", "insufficient_credits", "credits_negative"]);
+
+const EVENT_SQL =
+  "id, sim_time, type, message, payload_json AS payload, public, participants_json, event_key, count, first_seen, last_seen, severity, open";
+
+interface EventSql {
+  id: number;
+  sim_time: number;
+  type: string;
+  message: string;
+  payload: string;
+  public: number;
+  participants_json: string;
+  event_key?: string | null;
+  count?: number | null;
+  first_seen?: number | null;
+  last_seen?: number | null;
+  severity?: string | null;
+  open?: number | null;
+}
+
+interface EventRow {
+  id: number;
+  sim_time: number;
+  type: string;
+  corp_id: string | null;
+  message: string;
+  payload_json: string;
+  count: number;
+  first_seen: number | null;
+  last_seen: number | null;
+  event_key: string | null;
+  open: number;
+}
+
+interface TradeTape {
+  id: number;
+  simTime: number;
+  iso: string;
+  message: string;
+  bodyId: string | null;
+  commodity: string | null;
+  tons: number | null;
+  price: number | null;
+  notional: number | null;
+  fee: number | null;
+  buyerId: string | null;
+  sellerId: string | null;
+  buyerName: string | null;
+  sellerName: string | null;
+}
+
+interface FeedAlert {
+  severity: Severity;
+  type: string;
+  key: string | null;
+  message: string;
+  count: number;
+  firstSeen: number | null;
+  lastSeen: number | null;
+}
+
 export class Simulation {
   readonly db: DatabaseSync;
   simTime: number;
@@ -406,7 +500,19 @@ export class Simulation {
   readonly nowMs: () => number;
   readonly listeners = new Set<Listener>();
   private depth = 0;
-  private shortageDays = new Set<string>();
+  /** dailyBurn for the current simTime, so a tick does not recompute payroll per order. */
+  private burnCacheTime = Number.NaN;
+  private burnCache = new Map<string, number>();
+  /** min_delta_v for a sim day, so stranded checks do not resolve Lambert every tick. */
+  private routeDeltaV = new Map<string, number | null>();
+  /** Hull, plant-floor, and stranded checks run once per sim day. */
+  private hullStateDay = Number.NaN;
+  /** Inactive bodies that already have no resting orders, so later ticks skip the scan. */
+  private inactiveQuiet = new Set<string>();
+  /** siteInUse answers reused for the current economy step. */
+  private siteUseCache: Map<string, boolean> | null = null;
+  /** Shortage and maintenance keys observed on this economy step, so the rest can resolve. */
+  private stepIssueKeys = new Set<string>();
   /** Wall time of the last last-active write, so a fast poll does not hit SQLite every call. */
   private activityWriteAt = new Map<string, number>();
   /** Fills recorded by the matcher so the order that caused them can quote the fee. */
@@ -1179,6 +1285,7 @@ export class Simulation {
           { needed: reserve, freeCredits, credits: corp.credits },
         );
       }
+      this.assertReserveRoom(corp, reserve, `This buy reserves ${reserve.toFixed(2)} cr.`);
       run(this.db, "UPDATE corporations SET reserved_credits = ? WHERE id = ?", tons(corp.reserved_credits + reserve), corp.id);
     } else {
       const have = this.available(corpId, bodyId, commodity);
@@ -1397,7 +1504,7 @@ export class Simulation {
       };
       this.pendingFills.push({ buyId: buy.id, sellId: sell.id, tons: tons(moved), price, notional, fee });
       const message = `${buyerName} bought ${tons(moved)} t of ${commodity} from ${sellerName} at ${bodyId}. Buyer paid ${buyerPaid} cr (${notional} cr plus ${fee} cr fee). Seller received ${notional} cr.`;
-      this.log("trade", message, { public: true, corpIds: [buyer?.id, seller?.id], payload });
+      this.recordFill(message, payload, buyer?.id ?? null, seller?.id ?? null);
     }
   }
 
@@ -1422,11 +1529,12 @@ export class Simulation {
     }
   }
 
-  private forceCancel(order: Order, message: string): void {
+  private forceCancel(order: Order, message: string, opts?: { silent?: boolean }): void {
     const fresh = get<Order>(this.db, "SELECT * FROM orders WHERE id = ?", order.id);
     if (!fresh || fresh.status !== "open") return;
     this.releaseOrderReservations(fresh);
     run(this.db, "UPDATE orders SET status = 'cancelled', qty_remaining = 0 WHERE id = ?", fresh.id);
+    if (opts?.silent) return;
     this.log("order_cancelled", message, { corpId: fresh.corp_id, public: false });
   }
 
@@ -1476,9 +1584,18 @@ export class Simulation {
       limit_price: number;
       batch_tons: number;
     }>(this.db, "SELECT * FROM standing_orders WHERE active = 1");
+    const buyCorps = new Set<string>();
+    const paused = new Set<string>();
     for (const row of rows) {
       const open = get<Order>(this.db, "SELECT * FROM orders WHERE standing_id = ? AND status = 'open'", row.id);
       if (open) continue;
+      if (row.side === "buy") {
+        buyCorps.add(row.corp_id);
+        if (this.belowRunway(row.corp_id)) {
+          paused.add(row.corp_id);
+          continue;
+        }
+      }
       const have = this.available(row.corp_id, row.body_id, row.commodity);
       try {
         this.savepoint("standing", () => {
@@ -1490,10 +1607,14 @@ export class Simulation {
             if (qty > 1e-6) this.placeOrder(row.corp_id, { bodyId: row.body_id, commodity: row.commodity, side: "sell", quantity: qty, price: row.limit_price, standingId: row.id });
           }
         });
-      } catch {
+      } catch (error) {
+        if (error instanceof ApiError && REJECTION_CODES.has(error.code)) {
+          this.recordActionRejected(row.corp_id, `standing-${row.side}`, error.code, error.message);
+        }
         /* unmet standing orders wait for storage, credits, or stock */
       }
     }
+    for (const corpId of buyCorps) this.syncStandingPause(corpId, paused.has(corpId));
   }
 
   // --- warehouses --------------------------------------------------------------
@@ -2609,6 +2730,7 @@ export class Simulation {
         { credits: corp.credits, unpaidFees: unpaid },
       );
     }
+    if (creditsOffered > 1e-9) this.assertReserveRoom(corp, creditsOffered, `Offering ${creditsOffered.toFixed(2)} cr.`);
     for (const line of goodsOffered) {
       const have = this.available(corpId, bodyId, line.commodity);
       if (have + 1e-6 < line.tons) {
@@ -3588,90 +3710,77 @@ export class Simulation {
     return { charged, paid, short };
   }
 
-  private overReserved(corpId: string): number {
+  /** Credits that must stay unreserved: FEE_RUNWAY_DAYS of site fees plus payroll. */
+  private dailyBurn(corpId: string): number {
+    if (this.burnCacheTime !== this.simTime) {
+      this.burnCache.clear();
+      this.burnCacheTime = this.simTime;
+    }
+    const cached = this.burnCache.get(corpId);
+    if (cached !== undefined) return cached;
+    let fees = 0;
+    for (const site of all<SiteRow>(this.db, "SELECT * FROM sites WHERE owner_corp_id = ?", corpId)) {
+      fees += dailySiteFee(this.sitePlantKind(site));
+    }
+    const burn = tons(fees + this.payrollView(corpId).payrollPerDay);
+    this.burnCache.set(corpId, burn);
+    return burn;
+  }
+
+  private runwayBuffer(corpId: string): number {
+    return tons(FEE_RUNWAY_DAYS * this.dailyBurn(corpId));
+  }
+
+  /** How much reserved credit must be released so free credits cover the runway. */
+  private reserveGap(corpId: string): number {
     const corp = this.requireCorp(corpId);
-    return tons(corp.reserved_credits - Math.max(0, corp.credits));
+    return tons(corp.reserved_credits - (corp.credits - this.runwayBuffer(corpId)));
   }
 
-  private releaseBuyCoverage(order: Order, excess: number): void {
-    if (!order.corp_id) return;
-    const unit = order.price * (1 + FEE);
-    const held = tons(order.qty_remaining * unit);
-    const message = "Buy cancelled: site fees left reserved credits above the credit balance.";
-    if (unit <= 1e-12 || held <= excess + 1e-6) {
-      this.forceCancel(order, message);
-      return;
-    }
-    let dropQty = excess / unit;
-    if (tons(dropQty * unit) + 1e-9 < excess) dropQty += 1e-6;
-    dropQty = Math.min(order.qty_remaining, dropQty);
-    const left = tons(order.qty_remaining - dropQty);
-    if (left <= 1e-6) {
-      this.forceCancel(order, message);
-      return;
-    }
-    const release = tons(Math.min(held, dropQty * unit));
-    const corp = this.requireCorp(order.corp_id);
-    run(this.db, "UPDATE orders SET qty_remaining = ? WHERE id = ?", left, order.id);
-    run(
-      this.db,
-      "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
-      Math.max(0, tons(corp.reserved_credits - release)),
-      corp.id,
+  private belowRunway(corpId: string): boolean {
+    const corp = this.requireCorp(corpId);
+    return corp.credits - corp.reserved_credits < this.runwayBuffer(corpId) - 1e-6;
+  }
+
+  private assertReserveRoom(corp: Corp, reserve: number, action: string): void {
+    if (reserve <= 1e-9) return;
+    const buffer = this.runwayBuffer(corp.id);
+    const room = corp.credits - buffer - corp.reserved_credits;
+    if (reserve <= room + 1e-6) return;
+    throw new ApiError(
+      400,
+      "insufficient_credits",
+      `${buffer.toFixed(2)} cr is held back for ${FEE_RUNWAY_DAYS} days of fees and payroll. ${action} ${Math.max(0, tons(room)).toFixed(2)} cr can still be reserved.`,
+      { heldBack: buffer, runwayDays: FEE_RUNWAY_DAYS, freeToReserve: Math.max(0, tons(room)), needed: reserve },
     );
-    this.log("order_shrunk", `Buy ${order.id} shrank to ${left} t because site fees left reserved credits above the credit balance.`, {
-      corpId: order.corp_id,
-      public: false,
-      payload: { orderId: order.id, qtyRemaining: left, releasedCredits: release },
-    });
   }
 
-  private releaseOfferCoverage(offer: OfferRow, excess: number): void {
-    const held = tons(offer.credits_offered);
-    if (held <= excess + 1e-6) {
-      this.releaseOffer(offer, "cancelled");
-      this.log(
-        "offer_cancelled",
-        `Offer ${offer.id} was cancelled because site fees left reserved credits above the credit balance. ${held} cr and the reserved goods were released.`,
-        {
-          public: false,
-          corpIds: [offer.from_corp_id, offer.to_corp_id],
-          payload: { offerId: offer.id, releasedCredits: held },
-        },
-      );
-      return;
-    }
-    const cut = tons(Math.min(held, excess));
-    const left = tons(held - cut);
-    const from = this.requireCorp(offer.from_corp_id);
-    run(this.db, "UPDATE offers SET credits_offered = ? WHERE id = ?", left, offer.id);
-    run(
-      this.db,
-      "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
-      Math.max(0, tons(from.reserved_credits - cut)),
-      from.id,
-    );
-    this.log("offer_shrunk", `Offer ${offer.id} now offers ${left} cr because site fees left reserved credits above the credit balance.`, {
-      public: false,
-      corpIds: [offer.from_corp_id, offer.to_corp_id],
-      payload: { offerId: offer.id, creditsOffered: left, releasedCredits: cut },
-    });
-  }
-
-  /** Buy orders, lowest price first, then credit-offering offers, oldest first. Sell orders stay. */
-  private releaseOverReserved(corpId: string): void {
-    if (this.overReserved(corpId) <= 1e-6) return;
+  /**
+   * Cancel whole buy orders, lowest price first, until free credits cover the runway.
+   * A leftover offer that is larger than the gap is cut once and folded into the same
+   * daily credit_squeeze. Nothing here writes order_shrunk or offer_shrunk.
+   */
+  private releaseOverReserved(corpId: string, charge: "site fees" | "payroll"): void {
+    if (this.requireCorp(corpId).reserved_credits <= 1e-6) return;
+    if (this.reserveGap(corpId) <= 1e-6) return;
+    const cancelled: string[] = [];
+    let released = 0;
+    let partial: { offerId: string; creditsOffered: number; releasedCredits: number } | null = null;
     const orders = all<Order>(
       this.db,
       "SELECT * FROM orders WHERE corp_id = ? AND side = 'buy' AND status = 'open' ORDER BY price ASC, created_sim_time ASC, id ASC",
       corpId,
     );
     for (const order of orders) {
-      const excess = this.overReserved(corpId);
-      if (excess <= 1e-6) return;
+      if (this.reserveGap(corpId) <= 1e-6) break;
       const fresh = get<Order>(this.db, "SELECT * FROM orders WHERE id = ?", order.id);
-      if (!fresh || fresh.status !== "open") continue;
-      this.releaseBuyCoverage(fresh, excess);
+      if (!fresh || fresh.status !== "open" || !fresh.corp_id) continue;
+      const held = tons(fresh.qty_remaining * fresh.price * (1 + FEE));
+      this.forceCancel(fresh, `Buy cancelled: ${charge} left reserved credits inside the ${FEE_RUNWAY_DAYS}-day fee and payroll buffer.`, {
+        silent: true,
+      });
+      cancelled.push(fresh.id);
+      released = tons(released + held);
     }
     const offers = all<OfferRow>(
       this.db,
@@ -3679,12 +3788,33 @@ export class Simulation {
       corpId,
     );
     for (const offer of offers) {
-      const excess = this.overReserved(corpId);
-      if (excess <= 1e-6) return;
+      const gap = this.reserveGap(corpId);
+      if (gap <= 1e-6) break;
       const fresh = get<OfferRow>(this.db, "SELECT * FROM offers WHERE id = ?", offer.id);
       if (!fresh || fresh.status !== "open" || fresh.credits_offered <= 1e-9) continue;
-      this.releaseOfferCoverage(fresh, excess);
+      const held = tons(fresh.credits_offered);
+      if (held <= gap + 1e-6) {
+        this.releaseOffer(fresh, "cancelled");
+        cancelled.push(fresh.id);
+        released = tons(released + held);
+        continue;
+      }
+      const cut = tons(Math.min(held, gap));
+      const left = tons(held - cut);
+      const from = this.requireCorp(fresh.from_corp_id);
+      run(this.db, "UPDATE offers SET credits_offered = ? WHERE id = ?", left, fresh.id);
+      run(
+        this.db,
+        "UPDATE corporations SET reserved_credits = ? WHERE id = ?",
+        Math.max(0, tons(from.reserved_credits - cut)),
+        from.id,
+      );
+      partial = { offerId: fresh.id, creditsOffered: left, releasedCredits: cut };
+      released = tons(released + cut);
+      break;
     }
+    if (cancelled.length === 0 && released <= 1e-8) return;
+    this.noteCreditSqueeze(corpId, charge, cancelled, released, partial);
   }
 
   private chargeSiteFees(days: number): Set<string> {
@@ -3738,7 +3868,7 @@ export class Simulation {
         },
       );
     }
-    for (const corp of all<{ id: string }>(this.db, "SELECT id FROM corporations")) this.releaseOverReserved(corp.id);
+    for (const corp of all<{ id: string }>(this.db, "SELECT id FROM corporations")) this.releaseOverReserved(corp.id, "site fees");
     return crossed;
   }
 
@@ -3799,7 +3929,7 @@ export class Simulation {
         },
       );
     }
-    for (const corp of all<{ id: string }>(this.db, "SELECT id FROM corporations")) this.releaseOverReserved(corp.id);
+    for (const corp of all<{ id: string }>(this.db, "SELECT id FROM corporations")) this.releaseOverReserved(corp.id, "payroll");
   }
 
   private sitePlantKind(site: SiteRow): string | null {
@@ -3990,6 +4120,14 @@ export class Simulation {
    * Population counts because a city is a facility.
    */
   private siteInUse(bodyId: string): boolean {
+    const cached = this.siteUseCache?.get(bodyId);
+    if (cached !== undefined) return cached;
+    const value = this.siteInUseNow(bodyId);
+    this.siteUseCache?.set(bodyId, value);
+    return value;
+  }
+
+  private siteInUseNow(bodyId: string): boolean {
     if (get<{ n: number }>(this.db, "SELECT 1 AS n FROM sites WHERE body_id = ? LIMIT 1", bodyId)) return true;
     if (get<{ n: number }>(this.db, "SELECT 1 AS n FROM facilities WHERE body_id = ? LIMIT 1", bodyId)) return true;
     if (get<{ n: number }>(this.db, "SELECT 1 AS n FROM warehouses WHERE body_id = ? LIMIT 1", bodyId)) return true;
@@ -4030,7 +4168,11 @@ export class Simulation {
    */
   private settleInactiveExchanges(): void {
     for (const bodyId of exchangeBodyIds()) {
-      if (this.siteInUse(bodyId)) continue;
+      if (this.siteInUse(bodyId)) {
+        this.inactiveQuiet.delete(bodyId);
+        continue;
+      }
+      if (this.inactiveQuiet.has(bodyId)) continue;
       const open = all<Order>(this.db, "SELECT * FROM orders WHERE body_id = ? AND status = 'open'", bodyId);
       for (const order of open) {
         const fresh = get<Order>(this.db, "SELECT * FROM orders WHERE id = ?", order.id);
@@ -4039,6 +4181,10 @@ export class Simulation {
         run(this.db, "UPDATE orders SET status = 'cancelled', qty_remaining = 0 WHERE id = ?", fresh.id);
       }
       if (this.demandRow(bodyId)) run(this.db, "DELETE FROM demand_events WHERE body_id = ?", bodyId);
+      if (open.length === 0) {
+        this.inactiveQuiet.add(bodyId);
+        continue;
+      }
       if (open.length > 0) {
         const name = tryBody(bodyId)?.name ?? bodyId;
         const noun = open.length === 1 ? "order was" : "orders were";
@@ -4643,9 +4789,12 @@ export class Simulation {
   private economy(step: number): void {
     const days = step / 86400;
     if (days <= 0) return;
+    this.stepIssueKeys.clear();
+    this.siteUseCache = new Map();
     this.settleInactiveExchanges();
     const siteFeeCrossed = this.chargeSiteFees(days);
     this.chargePayroll(days, siteFeeCrossed);
+    this.syncCreditStates();
     // Condition is whatever the plants have at the start of this step. Fees and payroll
     // have already entered the purse, so they can sit above the mint cap and they shrink
     // the room the mint may still fill. Quotes refresh afterward and can bid the new credits.
@@ -4707,13 +4856,21 @@ export class Simulation {
           }
         }
         this.applyOrbitingShipCondition(corp.id, bodyId, ships, days, maintFulfill);
-        if (lifeNeed > 0.01 && lifeGot < lifeNeed * 0.5) {
-          this.noteShortage(corp.id, bodyId, `${corp.name} is short on life_support at ${bodyId}. Population demand is unmet, so facility output is falling. Stock life_support in local storage.`);
-        }
-        if (partsNeed > 0.01 && partsGot < partsNeed * 0.5) {
+        const lifeShort = lifeNeed > 0.01 && lifeGot < lifeNeed * 0.5;
+        const partsShort = partsNeed > 0.01 && partsGot < partsNeed * 0.5;
+        if (lifeShort) {
           this.noteShortage(
             corp.id,
             bodyId,
+            "life_support",
+            `${corp.name} is short on life_support at ${bodyId}. Population demand is unmet, so facility output is falling. Stock life_support in local storage.`,
+          );
+        }
+        if (partsShort) {
+          this.noteShortage(
+            corp.id,
+            bodyId,
+            "machinery_parts",
             `${corp.name} is short on machinery_parts at ${bodyId}. Facility upkeep is unmet, so condition is falling. Stock machinery_parts in local storage.`,
           );
         }
@@ -4721,6 +4878,7 @@ export class Simulation {
           this.noteShortage(
             corp.id,
             bodyId,
+            "biotech",
             `${corp.name} is short on biotech at ${bodyId}. City amenities are unmet, so the resident mint is reduced. Stock biotech in local storage.`,
           );
         }
@@ -4728,16 +4886,38 @@ export class Simulation {
           this.noteShortage(
             corp.id,
             bodyId,
+            "electronics",
             `${corp.name} is short on electronics at ${bodyId}. City amenities are unmet, so the resident mint is reduced. Stock electronics in local storage.`,
           );
+        }
+        const maintShort = (lifeNeed > 0.01 || partsNeed > 0.01) && maintFulfill < CONDITION_REPAIR_THRESHOLD;
+        if (maintShort) {
+          const missing = [lifeFulfill < CONDITION_REPAIR_THRESHOLD ? "life support" : "", partsFulfill < CONDITION_REPAIR_THRESHOLD ? "machinery parts" : ""]
+            .filter((part) => part !== "")
+            .join(" and ");
+          this.observeIssue({
+            type: "maintenance_shortfall",
+            key: `maintenance_shortfall:${corp.id}:${bodyId}`,
+            corpId: corp.id,
+            active: true,
+            refresh: false,
+            severity: "warning",
+            message: `${corp.name} maintenance on ${this.bodyName(bodyId)} is short of ${missing || "life support and machinery parts"}. Condition is falling.`,
+            payload: { bodyId, lifeFulfill, partsFulfill, maintFulfill },
+          });
         }
       }
       const flying = all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ? AND state = 'in_transit'", corp.id);
       for (const ship of flying) this.drawTransitUpkeep(ship, days);
       this.produce(corp.id, days, efficiency);
-      for (const message of this.reservationAlerts(corp.id)) this.noteAlert(corp.id, message);
+      this.syncReservationIssues(corp.id);
     }
+    this.resolveStaleIssues("shortage");
+    this.resolveStaleIssues("maintenance_shortfall");
+    this.syncCreditStates();
+    this.syncHullAndPlantStates();
     this.accrueRent(days);
+    this.siteUseCache = null;
   }
 
   private produce(corpId: string, days: number, efficiency: Map<string, number>): void {
@@ -4810,19 +4990,17 @@ export class Simulation {
     }
   }
 
-  private noteShortage(corpId: string, bodyId: string, message: string): void {
-    this.noteOnce(corpId, bodyId, "shortage", message);
-  }
-
-  private noteAlert(corpId: string, message: string): void {
-    this.noteOnce(corpId, "alert", "alert", message);
-  }
-
-  private noteOnce(corpId: string, scope: string, type: string, message: string): void {
-    const key = `${type}:${corpId}:${scope}:${Math.floor(this.simTime / 86400)}:${message}`;
-    if (this.shortageDays.has(key)) return;
-    this.shortageDays.add(key);
-    this.log(type, message, { corpId, public: false });
+  private noteShortage(corpId: string, bodyId: string, commodity: string, message: string): void {
+    this.observeIssue({
+      type: "shortage",
+      key: `shortage:${corpId}:${bodyId}:${commodity}`,
+      corpId,
+      active: true,
+      refresh: true,
+      severity: "warning",
+      message,
+      payload: { bodyId, commodity },
+    });
   }
 
   // --- reads -------------------------------------------------------------------
@@ -5138,17 +5316,7 @@ export class Simulation {
       "SELECT id, body_id, recipe, completes_at, status, name, site_id, yard_id, credits_paid FROM constructions WHERE corp_id = ? AND status = 'building'",
       corpId,
     );
-    const alerts: string[] = [...this.reservationAlerts(corpId)];
-    for (const lease of leases) {
-      if (this.leaseSeizable(lease)) alerts.push(`Lease ${lease.id} is seizable by the landlord (unpaid ${lease.accrued_unpaid.toFixed(0)} cr).`);
-      else if (lease.accrued_unpaid > 1) alerts.push(`Lease ${lease.id} has unpaid rent of ${lease.accrued_unpaid.toFixed(0)} cr.`);
-    }
-    for (const ship of ships) {
-      if (ship.state === "in_transit") alerts.push(`${ship.name} is in transit to ${this.plan(ship)?.toBodyId}.`);
-      else if (ship.flight_json) alerts.push(`${ship.name} is waiting to depart for ${this.plan(ship)?.toBodyId}.`);
-      const upkeep = this.transitUpkeepAlert(ship);
-      if (upkeep) alerts.push(upkeep);
-    }
+    const alerts = this.briefingAlerts(corpId, leases, ships);
     const orderRows = orders.map((order) => this.orderFillView(order));
     const creditReservations = this.creditReservations(corpId);
     const goodsReservations = this.goodsReservations(corpId);
@@ -5204,6 +5372,7 @@ export class Simulation {
         status: job.status,
       })),
       alerts,
+      recentEvents: this.recentSevereEvents(corpId, 20),
     };
   }
 
@@ -5226,25 +5395,40 @@ export class Simulation {
     }));
   }
 
-  events(corpId: string, since: number): unknown[] {
+  events(
+    corpId: string,
+    query: { since: number; severity?: string[]; types?: string[]; exclude?: string[]; limit?: number },
+  ): { events: unknown[]; openIssues: unknown[] } {
     this.sweepExpired();
-    const rows = all<{ id: number; sim_time: number; type: string; message: string; payload: string; public: number; participants_json: string }>(
+    const limit = query.limit ?? 200;
+    const where = [
+      "id > ?",
+      "(public = 1 OR corp_id = ? OR EXISTS (SELECT 1 FROM json_each(participants_json) WHERE value = ?))",
+    ];
+    const params: Array<string | number> = [query.since, corpId, corpId];
+    if (query.severity && query.severity.length > 0) {
+      where.push(`severity IN (${query.severity.map(() => "?").join(", ")})`);
+      params.push(...query.severity);
+    }
+    if (query.types && query.types.length > 0) {
+      where.push(`type IN (${query.types.map(() => "?").join(", ")})`);
+      params.push(...query.types);
+    }
+    if (query.exclude && query.exclude.length > 0) {
+      where.push(`type NOT IN (${query.exclude.map(() => "?").join(", ")})`);
+      params.push(...query.exclude);
+    }
+    params.push(limit);
+    const rows = all<EventSql>(
       this.db,
-      `SELECT id, sim_time, type, message, payload_json AS payload, public, participants_json
+      `SELECT ${EVENT_SQL}
        FROM events
-       WHERE id > ?
-         AND (
-           public = 1
-           OR corp_id = ?
-           OR EXISTS (SELECT 1 FROM json_each(participants_json) WHERE value = ?)
-         )
+       WHERE ${where.join(" AND ")}
        ORDER BY id ASC
-       LIMIT 200`,
-      since,
-      corpId,
-      corpId,
+       LIMIT ?`,
+      ...params,
     ).map((row) => this.eventView(row));
-    return this.dedupeEvents(rows);
+    return { events: this.dedupeEvents(rows), openIssues: this.openIssues(corpId) };
   }
 
   /**
@@ -5572,7 +5756,7 @@ export class Simulation {
       params.push(filter.since);
     }
     params.push(filter.limit);
-    const rows = all<{ id: number; sim_time: number; message: string; payload_json: string }>(
+    const eventRows = all<{ id: number; sim_time: number; message: string; payload_json: string }>(
       this.db,
       `SELECT id, sim_time, message, payload_json
        FROM events
@@ -5580,8 +5764,59 @@ export class Simulation {
        ORDER BY sim_time DESC, id DESC
        LIMIT ?`,
       ...params,
-    );
-    return { trades: rows.map((row) => this.tradeView(row)) };
+    ).map((row) => this.tradeView(row) as TradeTape);
+    const tapeClauses = ["1 = 1"];
+    const tapeParams: Array<string | number> = [];
+    if (filter.bodyId) {
+      tapeClauses.push("body_id = ?");
+      tapeParams.push(filter.bodyId);
+    }
+    if (filter.commodity) {
+      tapeClauses.push("commodity = ?");
+      tapeParams.push(filter.commodity);
+    }
+    if (filter.corpId) {
+      tapeClauses.push("(buyer_id = ? OR seller_id = ?)");
+      tapeParams.push(filter.corpId, filter.corpId);
+    }
+    if (filter.since != null) {
+      tapeClauses.push("sim_time >= ?");
+      tapeParams.push(filter.since);
+    }
+    tapeParams.push(filter.limit);
+    const tapeRows = all<{
+      id: number;
+      sim_time: number;
+      message: string;
+      body_id: string;
+      commodity: string;
+      tons: number;
+      price: number;
+      notional: number;
+      fee: number;
+      buyer_id: string | null;
+      seller_id: string | null;
+      buyer_name: string;
+      seller_name: string;
+    }>(
+      this.db,
+      `SELECT id, sim_time, message, body_id, commodity, tons, price, notional, fee, buyer_id, seller_id, buyer_name, seller_name
+       FROM trades
+       WHERE ${tapeClauses.join(" AND ")}
+       ORDER BY sim_time DESC, id DESC
+       LIMIT ?`,
+      ...tapeParams,
+    ).map((row) => this.tradeTapeView(row));
+    const seen = new Set(tapeRows.map((row) => this.tradeKey(row)));
+    const merged = [...tapeRows];
+    for (const row of eventRows) {
+      const key = this.tradeKey(row);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(row);
+    }
+    merged.sort((a, b) => b.simTime - a.simTime || b.id - a.id);
+    return { trades: merged.slice(0, filter.limit) };
   }
 
   private tradeView(row: { id: number; sim_time: number; message: string; payload_json: string }): unknown {
@@ -5929,6 +6164,7 @@ export class Simulation {
     const types = [
       "corp_founded",
       "trade",
+      "trade_digest",
       "deal",
       "offer",
       "offer_expired",
@@ -5945,11 +6181,18 @@ export class Simulation {
       "shipyard_prices",
       "lease",
       "seizure",
+      "credits_negative",
+      "credit_squeeze",
+      "ship_stranded",
+      "payroll",
+      "site_fee",
+      "action_rejected",
+      "order_cancelled",
     ];
     const marks = types.map(() => "?").join(", ");
-    const rows = all<{ id: number; sim_time: number; type: string; message: string; payload: string; public: number; participants_json: string }>(
+    const rows = all<EventSql>(
       this.db,
-      `SELECT id, sim_time, type, message, payload_json AS payload, public, participants_json
+      `SELECT ${EVENT_SQL}
        FROM events
        WHERE (
          corp_id = ?
@@ -6648,7 +6891,7 @@ export class Simulation {
     });
   }
 
-  private eventView(row: { id: number; sim_time: number; type: string; message: string; payload: string; public: number; participants_json: string }): {
+  private eventView(row: EventSql): {
     id: number;
     simTime: number;
     iso: string;
@@ -6657,6 +6900,12 @@ export class Simulation {
     payload: unknown;
     public: boolean;
     participants: string[];
+    severity: Severity;
+    count: number;
+    eventKey: string | null;
+    firstSeen: number | null;
+    lastSeen: number | null;
+    open: boolean;
   } {
     let payload: unknown = {};
     try {
@@ -6671,6 +6920,7 @@ export class Simulation {
     } catch {
       participants = [];
     }
+    const severity = row.severity === "error" || row.severity === "warning" || row.severity === "info" ? row.severity : this.severityFor(row.type);
     return {
       id: row.id,
       simTime: row.sim_time,
@@ -6680,7 +6930,50 @@ export class Simulation {
       payload,
       public: row.public === 1,
       participants,
+      severity,
+      count: row.count ?? 1,
+      eventKey: row.event_key ?? null,
+      firstSeen: row.first_seen ?? null,
+      lastSeen: row.last_seen ?? null,
+      open: row.open === 1,
     };
+  }
+
+  private tradeTapeView(row: {
+    id: number;
+    sim_time: number;
+    message: string;
+    body_id: string;
+    commodity: string;
+    tons: number;
+    price: number;
+    notional: number;
+    fee: number;
+    buyer_id: string | null;
+    seller_id: string | null;
+    buyer_name: string;
+    seller_name: string;
+  }): TradeTape {
+    return {
+      id: row.id,
+      simTime: row.sim_time,
+      iso: simTimeToIso(row.sim_time),
+      message: row.message,
+      bodyId: row.body_id,
+      commodity: row.commodity,
+      tons: row.tons,
+      price: row.price,
+      notional: row.notional,
+      fee: row.fee,
+      buyerId: row.buyer_id,
+      sellerId: row.seller_id,
+      buyerName: row.buyer_name,
+      sellerName: row.seller_name,
+    };
+  }
+
+  private tradeKey(row: TradeTape): string {
+    return [row.simTime, row.bodyId, row.commodity, row.tons, row.price, row.buyerId, row.sellerId].join("|");
   }
 
   private dedupeEvents<T extends { id: number; type: string; simTime: number; message: string; payload: unknown }>(rows: T[]): T[] {
@@ -7026,9 +7319,20 @@ export class Simulation {
       run(this.db, "UPDATE ships SET condition = ? WHERE id = ?", condition, ship.id);
       ship.condition = condition;
     }
-    if (short.length === 0) return;
     const dest = this.plan(ship)?.toBodyId ?? "its destination";
-    this.noteOnce(ship.owner_corp_id, ship.id, "alert", `${ship.name} in transit to ${dest} failed an upkeep draw from its hold: short of ${short.join(", ")}.`);
+    const key = `transit_upkeep:${ship.id}:${[...short].sort().join(",")}`;
+    this.observeIssue({
+      type: "transit_upkeep_short",
+      key,
+      corpId: ship.owner_corp_id,
+      active: short.length > 0,
+      refresh: true,
+      severity: "warning",
+      message: `${ship.name} in transit to ${dest} failed an upkeep draw from its hold: short of ${short.join(", ")}.`,
+      payload: { shipId: ship.id, toBodyId: dest, short },
+      resolveKeys: this.openKeysLike(ship.owner_corp_id, "transit_upkeep_short", `transit_upkeep:${ship.id}:`),
+      resolvedMessage: `${ship.name} in transit to ${dest} covered its hold upkeep.`,
+    });
   }
 
   private transitUpkeepAlert(ship: Ship): string | null {
@@ -7152,8 +7456,8 @@ export class Simulation {
   }
 
   /** Plants that cannot run at their daily rate because reserved stock is what blocks an input. */
-  private reservationAlerts(corpId: string): string[] {
-    const alerts: string[] = [];
+  private reservationAlertDetails(corpId: string): Array<{ key: string; message: string; payload: Record<string, unknown> }> {
+    const alerts: Array<{ key: string; message: string; payload: Record<string, unknown> }> = [];
     const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ? AND active = 1", corpId);
     for (const fac of facilities) {
       const recipe = TRANSFORMS[fac.kind];
@@ -7169,16 +7473,17 @@ export class Simulation {
         const reserved = causes.reduce((sum, cause) => sum + cause.tons, 0);
         if (reserved <= 1e-6) continue;
         const verb = have <= 1e-4 ? "idle" : "short";
-        const causeText = causes
-          .map((cause) => {
-            if (cause.orderId) {
-              const book = cause.side === "sell" ? "ask" : "bid";
-              return `${tons(cause.tons)} t reserved by your ${book} ${cause.orderId}`;
-            }
-            return `${tons(cause.tons)} t reserved by your offer ${cause.offerId}`;
-          })
-          .join(", ");
-        alerts.push(`${fac.name} ${verb}: needs ${tons(need)} t ${input}, ${causeText}`);
+        for (const cause of causes) {
+          const ref = cause.orderId ?? cause.offerId ?? "none";
+          const causeText = cause.orderId
+            ? `${tons(cause.tons)} t reserved by your ${cause.side === "sell" ? "ask" : "bid"} ${cause.orderId}`
+            : `${tons(cause.tons)} t reserved by your offer ${cause.offerId}`;
+          alerts.push({
+            key: `reserve:${fac.id}:${input}:${ref}`,
+            message: `${fac.name} ${verb}: needs ${tons(need)} t ${input}, ${causeText}`,
+            payload: { facilityId: fac.id, bodyId: fac.body_id, input, orderId: cause.orderId, offerId: cause.offerId, tons: cause.tons },
+          });
+        }
       }
     }
     return alerts;
@@ -7197,19 +7502,733 @@ export class Simulation {
     return map;
   }
 
-  private log(type: string, message: string, opts: { corpId?: string | null; corpIds?: Array<string | null | undefined>; public?: boolean; payload?: unknown }): void {
+  private log(
+    type: string,
+    message: string,
+    opts: {
+      corpId?: string | null;
+      corpIds?: Array<string | null | undefined>;
+      public?: boolean;
+      payload?: unknown;
+      severity?: Severity;
+      eventKey?: string | null;
+      open?: boolean;
+      coalesce?: boolean;
+    },
+  ): void {
     const ids = [...new Set([...(opts.corpIds ?? []), opts.corpId].filter((id): id is string => typeof id === "string" && id !== ""))];
+    const severity = opts.severity ?? this.severityFor(type);
+    const key = opts.eventKey ?? null;
+    const coalesce = opts.coalesce ?? key != null;
+    const open = opts.open ? 1 : 0;
+    const now = this.simTime;
+    const payload = JSON.stringify(opts.payload ?? {});
+    const participants = JSON.stringify(ids);
+    const corpId = ids[0] ?? null;
+    const pub = opts.public ? 1 : 0;
+    if (coalesce && key) {
+      const existing = opts.open
+        ? get<EventRow>(this.db, "SELECT * FROM events WHERE event_key = ? AND open = 1 ORDER BY id DESC LIMIT 1", key)
+        : get<EventRow>(this.db, "SELECT * FROM events WHERE event_key = ? ORDER BY id DESC LIMIT 1", key);
+      if (existing) {
+        const refreshedDay = Math.floor(existing.sim_time / 86400);
+        const today = Math.floor(now / 86400);
+        const count = (existing.count ?? 1) + 1;
+        const firstSeen = existing.first_seen ?? existing.sim_time;
+        if (today - refreshedDay < ALERT_REFRESH_DAYS) {
+          run(
+            this.db,
+            "UPDATE events SET message = ?, payload_json = ?, count = ?, last_seen = ?, open = ?, severity = ? WHERE id = ?",
+            message,
+            payload,
+            count,
+            now,
+            open,
+            severity,
+            existing.id,
+          );
+          return;
+        }
+        run(this.db, "DELETE FROM events WHERE id = ?", existing.id);
+        this.insertEvent({
+          simTime: now,
+          type,
+          corpId,
+          pub,
+          message,
+          payload,
+          participants,
+          eventKey: key,
+          count,
+          firstSeen,
+          lastSeen: now,
+          severity,
+          open,
+        });
+        return;
+      }
+    }
+    if (this.eventCapHit(corpId, type, key)) {
+      this.bumpCappedEvent(corpId, type, key, message, payload, now);
+      return;
+    }
+    this.insertEvent({
+      simTime: now,
+      type,
+      corpId,
+      pub,
+      message,
+      payload,
+      participants,
+      eventKey: key,
+      count: 1,
+      firstSeen: now,
+      lastSeen: now,
+      severity,
+      open,
+    });
+  }
+
+  private severityFor(type: string): Severity {
+    if (type.endsWith("_resolved") || type === "standing_resumed" || type === "trade_digest") return "info";
+    return SEVERITY_BY_TYPE[type] ?? "info";
+  }
+
+  private insertEvent(row: {
+    simTime: number;
+    type: string;
+    corpId: string | null;
+    pub: number;
+    message: string;
+    payload: string;
+    participants: string;
+    eventKey: string | null;
+    count: number;
+    firstSeen: number;
+    lastSeen: number;
+    severity: Severity;
+    open: number;
+  }): void {
     run(
       this.db,
-      "INSERT INTO events (sim_time, type, corp_id, public, message, payload_json, participants_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      this.simTime,
-      type,
-      ids[0] ?? null,
-      opts.public ? 1 : 0,
-      message,
-      JSON.stringify(opts.payload ?? {}),
-      JSON.stringify(ids),
+      `INSERT INTO events (sim_time, type, corp_id, public, message, payload_json, participants_json, event_key, count, first_seen, last_seen, severity, open)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      row.simTime,
+      row.type,
+      row.corpId,
+      row.pub,
+      row.message,
+      row.payload,
+      row.participants,
+      row.eventKey,
+      row.count,
+      row.firstSeen,
+      row.lastSeen,
+      row.severity,
+      row.open,
     );
+  }
+
+  private dayWindow(): { start: number; end: number } {
+    const day = Math.floor(this.simTime / 86400);
+    return { start: day * 86400, end: (day + 1) * 86400 };
+  }
+
+  private eventCapHit(corpId: string | null, type: string, eventKey: string | null): boolean {
+    const { start, end } = this.dayWindow();
+    const corpClause = corpId
+      ? "(corp_id = ? OR EXISTS (SELECT 1 FROM json_each(participants_json) WHERE value = ?))"
+      : "corp_id IS NULL";
+    const params: Array<string | number> = [start, end];
+    if (corpId) params.push(corpId, corpId);
+    let bucket: string;
+    if (eventKey) {
+      bucket = "event_key = ?";
+      params.push(eventKey);
+    } else {
+      bucket = "type = ? AND event_key IS NULL";
+      params.push(type);
+    }
+    const row = get<{ n: number }>(
+      this.db,
+      `SELECT COUNT(*) AS n FROM events WHERE sim_time >= ? AND sim_time < ? AND ${corpClause} AND ${bucket}`,
+      ...params,
+    );
+    return (row?.n ?? 0) >= EVENT_TYPE_CAP_PER_DAY;
+  }
+
+  private bumpCappedEvent(corpId: string | null, type: string, eventKey: string | null, message: string, payload: string, now: number): void {
+    const { start, end } = this.dayWindow();
+    const corpClause = corpId
+      ? "(corp_id = ? OR EXISTS (SELECT 1 FROM json_each(participants_json) WHERE value = ?))"
+      : "corp_id IS NULL";
+    const params: Array<string | number> = [start, end];
+    if (corpId) params.push(corpId, corpId);
+    const bucket = eventKey ? "event_key = ?" : "type = ? AND event_key IS NULL";
+    params.push(eventKey ?? type);
+    const existing = get<EventRow>(
+      this.db,
+      `SELECT * FROM events WHERE sim_time >= ? AND sim_time < ? AND ${corpClause} AND ${bucket} ORDER BY id DESC LIMIT 1`,
+      ...params,
+    );
+    if (!existing) return;
+    run(
+      this.db,
+      "UPDATE events SET count = ?, last_seen = ?, message = ?, payload_json = ? WHERE id = ?",
+      (existing.count ?? 1) + 1,
+      now,
+      message,
+      payload,
+      existing.id,
+    );
+  }
+
+  /** Rejected launches and orders show up on the feed, not only as an HTTP error. */
+  recordActionRejected(corpId: string, kind: string, code: string, message: string): void {
+    if (!REJECTION_CODES.has(code)) return;
+    this.log("action_rejected", message, {
+      corpId,
+      eventKey: `action_rejected:${corpId}:${kind}:${code}`,
+      coalesce: true,
+      open: false,
+      severity: "warning",
+      payload: { code, kind },
+    });
+  }
+
+  private observeIssue(spec: {
+    type: string;
+    key: string;
+    corpId: string;
+    active: boolean;
+    refresh: boolean;
+    severity: Severity;
+    message: string;
+    payload?: unknown;
+    resolvedMessage?: string;
+    resolveKeys?: string[];
+  }): void {
+    if (spec.active) this.stepIssueKeys.add(spec.key);
+    const resolved = spec.resolvedMessage ?? `${spec.message} Resolved.`;
+    for (const key of spec.resolveKeys ?? []) {
+      if (key !== spec.key) this.resolveKey(spec.corpId, key, spec.type, resolved);
+    }
+    if (!spec.active) {
+      this.resolveKey(spec.corpId, spec.key, spec.type, resolved);
+      return;
+    }
+    if (!spec.refresh) {
+      const existing = get<EventRow>(this.db, "SELECT * FROM events WHERE event_key = ? AND open = 1 ORDER BY id DESC LIMIT 1", spec.key);
+      if (existing) {
+        if (existing.message !== spec.message) {
+          run(
+            this.db,
+            "UPDATE events SET message = ?, payload_json = ?, last_seen = ? WHERE id = ?",
+            spec.message,
+            JSON.stringify(spec.payload ?? {}),
+            this.simTime,
+            existing.id,
+          );
+        }
+        return;
+      }
+    }
+    this.log(spec.type, spec.message, {
+      corpId: spec.corpId,
+      eventKey: spec.key,
+      coalesce: spec.refresh,
+      open: true,
+      severity: spec.severity,
+      payload: spec.payload,
+    });
+  }
+
+  private resolveKey(corpId: string, key: string, type: string, message: string): void {
+    const existing = get<EventRow>(this.db, "SELECT * FROM events WHERE event_key = ? AND open = 1 ORDER BY id DESC LIMIT 1", key);
+    if (!existing) return;
+    run(this.db, "UPDATE events SET open = 0 WHERE id = ?", existing.id);
+    const resolvedType = type === "standing_paused" ? "standing_resumed" : `${type}_resolved`;
+    this.log(resolvedType, message, {
+      corpId,
+      severity: "info",
+      coalesce: false,
+      open: false,
+      payload: { eventKey: key },
+    });
+  }
+
+  private resolveStaleIssues(type: string): void {
+    const rows = all<{ event_key: string; corp_id: string | null }>(
+      this.db,
+      "SELECT event_key, corp_id FROM events WHERE type = ? AND open = 1 AND event_key IS NOT NULL",
+      type,
+    );
+    for (const row of rows) {
+      if (!row.event_key || this.stepIssueKeys.has(row.event_key) || !row.corp_id) continue;
+      this.resolveKey(row.corp_id, row.event_key, type, `${type.replaceAll("_", " ")} cleared.`);
+    }
+  }
+
+  private openKeysLike(corpId: string, type: string, prefix: string): string[] {
+    return all<{ event_key: string }>(
+      this.db,
+      "SELECT event_key FROM events WHERE type = ? AND open = 1 AND corp_id = ? AND event_key LIKE ?",
+      type,
+      corpId,
+      `${prefix}%`,
+    )
+      .map((row) => row.event_key)
+      .filter((key) => key != null);
+  }
+
+  private syncReservationIssues(corpId: string): void {
+    const active = this.reservationAlertDetails(corpId);
+    const keys = new Set(active.map((row) => row.key));
+    for (const row of active) {
+      this.observeIssue({
+        type: "reservation_starving_plant",
+        key: row.key,
+        corpId,
+        active: true,
+        refresh: true,
+        severity: "warning",
+        message: row.message,
+        payload: row.payload,
+      });
+    }
+    const open = all<{ event_key: string }>(
+      this.db,
+      "SELECT event_key FROM events WHERE type = 'reservation_starving_plant' AND open = 1 AND corp_id = ? AND event_key IS NOT NULL",
+      corpId,
+    );
+    for (const row of open) {
+      if (keys.has(row.event_key)) continue;
+      this.resolveKey(corpId, row.event_key, "reservation_starving_plant", "Reserved stock is no longer starving that plant.");
+    }
+  }
+
+  private syncCreditStates(): void {
+    for (const corp of all<Corp>(this.db, "SELECT * FROM corporations")) {
+      const blocked = corp.credits <= 1e-9;
+      this.observeIssue({
+        type: "credits_negative",
+        key: `credits_negative:${corp.id}`,
+        corpId: corp.id,
+        active: blocked,
+        refresh: false,
+        severity: "error",
+        message: `${corp.name} credits are ${corp.credits.toFixed(2)} cr. Spending is blocked.`,
+        resolvedMessage: `${corp.name} credits are back above 0. Spending is allowed.`,
+        payload: { credits: corp.credits },
+      });
+    }
+  }
+
+  private syncHullAndPlantStates(): void {
+    const day = Math.floor(this.simTime / 86400);
+    if (day === this.hullStateDay) return;
+    this.hullStateDay = day;
+    const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE active = 1");
+    const groups = new Map<string, { corpId: string; bodyId: string; ids: string[] }>();
+    for (const fac of facilities) {
+      const key = `${fac.owner_corp_id}\u0000${fac.body_id}`;
+      const group = groups.get(key) ?? { corpId: fac.owner_corp_id, bodyId: fac.body_id, ids: [] };
+      if (fac.condition <= CONDITION_FLOOR + 1e-6) group.ids.push(fac.id);
+      groups.set(key, group);
+    }
+    const activeFloor = new Set<string>();
+    for (const group of groups.values()) {
+      const key = `facility_condition_floor:${group.corpId}:${group.bodyId}`;
+      const n = group.ids.length;
+      if (n <= 0) continue;
+      activeFloor.add(key);
+      const name = this.bodyName(group.bodyId);
+      const noun = n === 1 ? "plant" : "plants";
+      this.observeIssue({
+        type: "facility_condition_floor",
+        key,
+        corpId: group.corpId,
+        active: true,
+        refresh: false,
+        severity: "warning",
+        message: `${n} ${noun} at floor on ${name}.`,
+        payload: { bodyId: group.bodyId, facilityIds: group.ids, count: n },
+      });
+    }
+    const openFloors = all<{ event_key: string; corp_id: string | null }>(
+      this.db,
+      "SELECT event_key, corp_id FROM events WHERE type = 'facility_condition_floor' AND open = 1 AND event_key IS NOT NULL",
+    );
+    for (const row of openFloors) {
+      if (!row.corp_id || activeFloor.has(row.event_key)) continue;
+      this.resolveKey(row.corp_id, row.event_key, "facility_condition_floor", "Plants on that body are above the condition floor.");
+    }
+    for (const ship of all<Ship>(this.db, "SELECT * FROM ships")) {
+      const condition = clampShipCondition(ship.condition ?? 1);
+      const atFloor = condition <= SHIP_CONDITION_FLOOR + 1e-6;
+      this.observeIssue({
+        type: "ship_condition_floor",
+        key: `ship_condition_floor:${ship.id}`,
+        corpId: ship.owner_corp_id,
+        active: atFloor,
+        refresh: false,
+        severity: "warning",
+        message: `${ship.name} is at the condition floor (${condition.toFixed(2)}).`,
+        resolvedMessage: `${ship.name} is above the condition floor.`,
+        payload: { shipId: ship.id, condition },
+      });
+      const escape = this.cheapestEscapeTons(ship);
+      const stranded = ship.state === "orbiting" && escape != null && ship.tank_tons + 1e-9 < escape;
+      this.observeIssue({
+        type: "ship_stranded",
+        key: `ship_stranded:${ship.id}`,
+        corpId: ship.owner_corp_id,
+        active: stranded,
+        refresh: false,
+        severity: "error",
+        message: `${ship.name} is stranded at ${this.bodyName(ship.body_id)}. The tank has ${ship.tank_tons.toFixed(2)} t, under the cheapest hop (${escape == null ? "?" : escape.toFixed(2)} t).`,
+        resolvedMessage: `${ship.name} can make the cheapest hop again.`,
+        payload: { shipId: ship.id, bodyId: ship.body_id, tank: tons(ship.tank_tons), needed: escape },
+      });
+    }
+  }
+
+  private minDeltaV(from: string, to: string): number | null {
+    const day = Math.floor(this.simTime / 86400);
+    const key = `${day}:${from}:${to}`;
+    if (this.routeDeltaV.has(key)) return this.routeDeltaV.get(key) ?? null;
+    try {
+      const options = planRoutes(from, to, this.simTime);
+      const slow = options.find((option) => option.kind === "min_delta_v") ?? options[0];
+      const deltaV = slow ? slow.deltaV : null;
+      this.routeDeltaV.set(key, deltaV);
+      return deltaV;
+    } catch {
+      this.routeDeltaV.set(key, null);
+      return null;
+    }
+  }
+
+  /** Propellant for the cheapest min_delta_v hop to a stocked exchange or home. Null when no such hop exists. */
+  private cheapestEscapeTons(ship: Ship): number | null {
+    if (ship.state !== "orbiting") return null;
+    const from = ship.body_id;
+    const dests = new Set<string>();
+    for (const bodyId of exchangeBodyIds()) {
+      if (bodyId === from || !this.exchangeHasStock(bodyId)) continue;
+      dests.add(bodyId);
+    }
+    const home = this.homeBody(ship.owner_corp_id);
+    if (home && home !== from) dests.add(home);
+    if (dests.size === 0) return null;
+    const perf = this.shipPerformance(ship);
+    const dry = ship.dry_mass_tons + this.holdMass(ship.id);
+    let best = Number.POSITIVE_INFINITY;
+    for (const to of dests) {
+      const deltaV = this.minDeltaV(from, to);
+      if (deltaV == null) continue;
+      const fuel = propellantForLoadedTank(dry, ship.tank_tons, deltaV, perf.effectiveIsp);
+      if (fuel.propellantTons < best) best = fuel.propellantTons;
+    }
+    return Number.isFinite(best) ? best : null;
+  }
+
+  private exchangeHasStock(bodyId: string): boolean {
+    if (siteCapsFor(bodyId).sites <= 0 || !this.siteInUse(bodyId)) return false;
+    return !!get<{ n: number }>(this.db, "SELECT 1 AS n FROM body_stock WHERE body_id = ? AND tons > 1e-8 LIMIT 1", bodyId);
+  }
+
+  private syncStandingPause(corpId: string, paused: boolean): void {
+    const key = `standing:${corpId}`;
+    const existing = get<EventRow>(this.db, "SELECT * FROM events WHERE event_key = ? AND open = 1 AND type = 'standing_paused' LIMIT 1", key);
+    if (paused && existing) return;
+    if (!paused && !existing) return;
+    const corp = this.requireCorp(corpId);
+    const buffer = this.runwayBuffer(corpId);
+    if (paused) {
+      this.log(
+        "standing_paused",
+        `${corp.name} standing buys are paused. ${buffer.toFixed(2)} cr is held back for ${FEE_RUNWAY_DAYS} days of fees and payroll.`,
+        {
+          corpId,
+          eventKey: key,
+          open: true,
+          coalesce: false,
+          severity: "warning",
+          payload: { buffer, runwayDays: FEE_RUNWAY_DAYS },
+        },
+      );
+      return;
+    }
+    this.resolveKey(corpId, key, "standing_paused", `${corp.name} standing buys resumed. The fee and payroll buffer is covered.`);
+  }
+
+  private noteCreditSqueeze(
+    corpId: string,
+    charge: "site fees" | "payroll",
+    orderIds: string[],
+    released: number,
+    partial: { offerId: string; creditsOffered: number; releasedCredits: number } | null,
+  ): void {
+    const day = Math.floor(this.simTime / 86400);
+    const key = `squeeze:${corpId}:${day}`;
+    const existing = get<EventRow>(this.db, "SELECT * FROM events WHERE event_key = ? ORDER BY id DESC LIMIT 1", key);
+    let charges: Array<"site fees" | "payroll"> = [charge];
+    let ids = [...orderIds];
+    let totalReleased = released;
+    let partials: Array<{ offerId: string; creditsOffered: number; releasedCredits: number }> = partial ? [partial] : [];
+    if (existing) {
+      let prev: {
+        charges?: string[];
+        orderIds?: string[];
+        releasedCredits?: number;
+        partials?: Array<{ offerId: string; creditsOffered: number; releasedCredits: number }>;
+      } = {};
+      try {
+        prev = JSON.parse(existing.payload_json) as typeof prev;
+      } catch {
+        prev = {};
+      }
+      const prior = (prev.charges ?? []).filter((item): item is "site fees" | "payroll" => item === "site fees" || item === "payroll");
+      charges = [...new Set([...prior, charge])];
+      ids = [...new Set([...(prev.orderIds ?? []), ...orderIds])];
+      totalReleased = tons((prev.releasedCredits ?? 0) + released);
+      partials = [...(prev.partials ?? []), ...partials];
+    }
+    const why = charges.join(" and ");
+    const listed = ids.length > 0 ? ids.join(", ") : "nothing further";
+    const cut = partials.length
+      ? ` ${partials.map((row) => `Offer ${row.offerId} was cut to ${row.creditsOffered.toFixed(2)} cr.`).join(" ")}`
+      : "";
+    const message = `Credit squeeze after ${why}: cancelled ${listed} and released ${totalReleased.toFixed(2)} cr to restore ${FEE_RUNWAY_DAYS} days of fees and payroll.${cut}`;
+    this.log("credit_squeeze", message, {
+      corpId,
+      eventKey: key,
+      coalesce: true,
+      open: false,
+      severity: "warning",
+      payload: { charges, orderIds: ids, releasedCredits: totalReleased, partials },
+    });
+  }
+
+  private recordFill(
+    message: string,
+    payload: {
+      bodyId: string;
+      commodity: string;
+      tons: number;
+      price: number;
+      notional: number;
+      fee: number;
+      buyerId: string | null;
+      sellerId: string | null;
+      buyerName: string;
+      sellerName: string;
+    },
+    buyerId: string | null,
+    sellerId: string | null,
+  ): void {
+    run(
+      this.db,
+      `INSERT INTO trades (sim_time, body_id, commodity, tons, price, notional, fee, buyer_id, seller_id, buyer_name, seller_name, message)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      this.simTime,
+      payload.bodyId,
+      payload.commodity,
+      payload.tons,
+      payload.price,
+      payload.notional,
+      payload.fee,
+      payload.buyerId,
+      payload.sellerId,
+      payload.buyerName,
+      payload.sellerName,
+      message,
+    );
+    const dust = payload.notional < TRADE_EVENT_MIN_NOTIONAL - 1e-9 || payload.tons < TRADE_EVENT_MIN_TONS - 1e-12;
+    if (!dust) {
+      this.log("trade", message, { public: true, corpIds: [buyerId, sellerId], payload, severity: "info" });
+      return;
+    }
+    if (buyerId) this.rollDust(buyerId, payload);
+    if (sellerId && sellerId !== buyerId) this.rollDust(sellerId, payload);
+  }
+
+  private rollDust(
+    corpId: string,
+    fill: { bodyId: string; commodity: string; tons: number; price: number; notional: number },
+  ): void {
+    const day = Math.floor(this.simTime / 86400);
+    const key = `trade_digest:${corpId}:${fill.bodyId}:${fill.commodity}:${day}`;
+    const existing = get<EventRow>(this.db, "SELECT * FROM events WHERE event_key = ? ORDER BY id DESC LIMIT 1", key);
+    let count = 1;
+    let tonnes = fill.tons;
+    let total = fill.notional;
+    if (existing) {
+      let prev: { count?: number; tonnes?: number; total?: number } = {};
+      try {
+        prev = JSON.parse(existing.payload_json) as typeof prev;
+      } catch {
+        prev = {};
+      }
+      count = (prev.count ?? existing.count ?? 1) + 1;
+      tonnes = (prev.tonnes ?? 0) + fill.tons;
+      total = (prev.total ?? 0) + fill.notional;
+    }
+    const average = tonnes > 1e-12 ? total / tonnes : fill.price;
+    const message = `${count} dust fills of ${fill.commodity} at ${fill.bodyId}: ${tons(tonnes)} t for ${tons(total)} cr (average ${tons(average)} cr/t).`;
+    this.log("trade_digest", message, {
+      corpId,
+      eventKey: key,
+      coalesce: true,
+      open: false,
+      severity: "info",
+      payload: {
+        count,
+        tonnes: tons(tonnes),
+        averagePrice: tons(average),
+        total: tons(total),
+        bodyId: fill.bodyId,
+        commodity: fill.commodity,
+      },
+    });
+  }
+
+  private visibleClause(): string {
+    return "(public = 1 OR corp_id = ? OR EXISTS (SELECT 1 FROM json_each(participants_json) WHERE value = ?))";
+  }
+
+  private openIssues(corpId: string): FeedAlert[] {
+    const rows = all<EventSql>(
+      this.db,
+      `SELECT ${EVENT_SQL}
+       FROM events
+       WHERE open = 1 AND severity IN ('error', 'warning') AND ${this.visibleClause()}
+       ORDER BY CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, id ASC`,
+      corpId,
+      corpId,
+    );
+    return rows.map((row) => this.feedAlert(this.eventView(row)));
+  }
+
+  private recentSevereEvents(corpId: string, limit: number): FeedAlert[] {
+    const rows = all<EventSql>(
+      this.db,
+      `SELECT ${EVENT_SQL}
+       FROM events
+       WHERE severity IN ('error', 'warning') AND ${this.visibleClause()}
+       ORDER BY id DESC
+       LIMIT ?`,
+      corpId,
+      corpId,
+      limit,
+    );
+    return rows.map((row) => this.feedAlert(this.eventView(row)));
+  }
+
+  private feedAlert(view: {
+    severity: Severity;
+    type: string;
+    eventKey: string | null;
+    message: string;
+    count: number;
+    firstSeen: number | null;
+    lastSeen: number | null;
+  }): FeedAlert {
+    return {
+      severity: view.severity,
+      type: view.type,
+      key: view.eventKey,
+      message: view.message,
+      count: view.count,
+      firstSeen: view.firstSeen,
+      lastSeen: view.lastSeen,
+    };
+  }
+
+  private briefingAlerts(corpId: string, leases: Lease[], ships: Ship[]): FeedAlert[] {
+    const alerts = [...this.openIssues(corpId)];
+    const seen = new Set(alerts.map((row) => row.key).filter((key): key is string => key != null));
+    for (const detail of this.reservationAlertDetails(corpId)) {
+      if (seen.has(detail.key)) continue;
+      seen.add(detail.key);
+      alerts.push({
+        severity: "warning",
+        type: "reservation_starving_plant",
+        key: detail.key,
+        message: detail.message,
+        count: 1,
+        firstSeen: this.simTime,
+        lastSeen: this.simTime,
+      });
+    }
+    for (const lease of leases) {
+      const key = `lease:${lease.id}`;
+      if (seen.has(key)) continue;
+      if (this.leaseSeizable(lease)) {
+        alerts.push({
+          severity: "warning",
+          type: "lease",
+          key,
+          message: `Lease ${lease.id} is seizable by the landlord (unpaid ${lease.accrued_unpaid.toFixed(0)} cr).`,
+          count: 1,
+          firstSeen: this.simTime,
+          lastSeen: this.simTime,
+        });
+      } else if (lease.accrued_unpaid > 1) {
+        alerts.push({
+          severity: "info",
+          type: "lease",
+          key,
+          message: `Lease ${lease.id} has unpaid rent of ${lease.accrued_unpaid.toFixed(0)} cr.`,
+          count: 1,
+          firstSeen: this.simTime,
+          lastSeen: this.simTime,
+        });
+      }
+    }
+    for (const ship of ships) {
+      const upkeep = this.transitUpkeepAlert(ship);
+      if (upkeep) {
+        const key = `transit-live:${ship.id}`;
+        const already = alerts.some((row) => row.type === "transit_upkeep_short" && row.message.includes(ship.name));
+        if (!already && !seen.has(key)) {
+          alerts.push({
+            severity: "warning",
+            type: "transit_upkeep_short",
+            key,
+            message: upkeep,
+            count: 1,
+            firstSeen: this.simTime,
+            lastSeen: this.simTime,
+          });
+        }
+      }
+      if (ship.state === "in_transit") {
+        alerts.push({
+          severity: "info",
+          type: "transit",
+          key: `transit:${ship.id}`,
+          message: `${ship.name} is in transit to ${this.plan(ship)?.toBodyId}.`,
+          count: 1,
+          firstSeen: this.simTime,
+          lastSeen: this.simTime,
+        });
+      } else if (ship.flight_json) {
+        alerts.push({
+          severity: "info",
+          type: "transit",
+          key: `depart:${ship.id}`,
+          message: `${ship.name} is waiting to depart for ${this.plan(ship)?.toBodyId}.`,
+          count: 1,
+          firstSeen: this.simTime,
+          lastSeen: this.simTime,
+        });
+      }
+    }
+    const rank = (severity: Severity) => (severity === "error" ? 0 : severity === "warning" ? 1 : 2);
+    alerts.sort((a, b) => rank(a.severity) - rank(b.severity));
+    return alerts;
   }
 
   private writeYardPrices(facilityId: string, prices: Record<string, number | null>): void {

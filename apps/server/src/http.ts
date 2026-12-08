@@ -159,6 +159,25 @@ function queryLimit(value: unknown, fallback: number, max: number): number {
   return limit;
 }
 
+function eventNameList(value: unknown, label: string, allowed?: readonly string[]): string[] | undefined {
+  if (value === undefined || value === "") return undefined;
+  if (typeof value !== "string") {
+    throw new ApiError(400, "bad_string", `Query \`${label}\` must be a comma-separated list.`);
+  }
+  const names = value
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+  if (names.length === 0) return undefined;
+  if (names.some((name) => !/^[a-z0-9_]+$/.test(name))) {
+    throw new ApiError(400, "bad_string", `Query \`${label}\` names must be lowercase words.`);
+  }
+  if (allowed && names.some((name) => !allowed.includes(name))) {
+    throw new ApiError(400, "bad_string", `Query \`${label}\` must be one or more of ${allowed.join(", ")}.`);
+  }
+  return names;
+}
+
 function querySince(value: unknown): number | null {
   if (value === undefined || value === "") return null;
   if (typeof value !== "string") {
@@ -356,21 +375,43 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
   app.get("/api/me/briefing", async (req) => sim.briefing(auth(req.headers.authorization).id));
   app.get("/api/me/events", async (req) => {
     const corp = auth(req.headers.authorization);
-    const since = Number((req.query as { since?: string }).since ?? 0);
+    const query = req.query as { since?: string; severity?: unknown; types?: unknown; exclude?: unknown; limit?: unknown };
+    const since = Number(query.since ?? 0);
     if (!Number.isFinite(since) || since < 0) {
       throw new ApiError(400, "bad_number", "Query `since` is the last event id you have seen. Use 0 to read from the start.");
     }
-    return { events: sim.events(corp.id, since) };
+    return sim.events(corp.id, {
+      since,
+      severity: eventNameList(query.severity, "severity", ["error", "warning", "info"]),
+      types: eventNameList(query.types, "types"),
+      exclude: eventNameList(query.exclude, "exclude"),
+      limit: queryLimit(query.limit, 200, 500),
+    });
   });
+
+  const rejectionCodes = new Set(["insufficient_propellant", "insufficient_credits", "credits_negative"]);
+  const mutateOrReject = <T>(corpId: string, kind: string, fn: () => T): T => {
+    try {
+      return sim.mutate(fn);
+    } catch (error) {
+      if (error instanceof ApiError && rejectionCodes.has(error.code)) {
+        const code = error.code;
+        const message = error.message;
+        sim.mutate(() => sim.recordActionRejected(corpId, kind, code, message));
+      }
+      throw error;
+    }
+  };
 
   app.post("/api/orders", async (req) => {
     const corp = auth(req.headers.authorization);
     const body = jsonBody(req.body);
-    return sim.mutate(() =>
+    const side = String(body.side ?? "");
+    return mutateOrReject(corp.id, side === "sell" ? "sell" : "buy", () =>
       sim.placeOrder(corp.id, {
         bodyId: String(body.bodyId ?? ""),
         commodity: String(body.commodity ?? ""),
-        side: String(body.side ?? ""),
+        side,
         quantity: Number(body.quantity),
         price: Number(body.price),
       }),
@@ -483,7 +524,8 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     const preference = body.preference === undefined ? undefined : String(body.preference);
     const shipId = (req.params as { id: string }).id;
     if (body.dryRun === true) return sim.quoteFlight(corp.id, shipId, String(body.toBodyId ?? ""), preference);
-    return sim.mutate(() => sim.launch(corp.id, shipId, String(body.toBodyId ?? ""), preference));
+    const toBodyId = String(body.toBodyId ?? "");
+    return mutateOrReject(corp.id, `launch:${toBodyId}`, () => sim.launch(corp.id, shipId, toBodyId, preference));
   });
   app.post("/api/ships/:id/cancel-launch", async (req) => {
     const corp = auth(req.headers.authorization);
@@ -508,7 +550,7 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
   app.post("/api/offers", async (req) => {
     const corp = auth(req.headers.authorization);
     const body = jsonBody(req.body);
-    return sim.mutate(() =>
+    return mutateOrReject(corp.id, "offer", () =>
       sim.createOffer(corp.id, {
         toCorpId: String(body.toCorpId ?? ""),
         bodyId: String(body.bodyId ?? ""),
@@ -523,7 +565,7 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
   });
   app.post("/api/offers/:id/accept", async (req) => {
     const corp = auth(req.headers.authorization);
-    sim.mutate(() => sim.acceptOffer(corp.id, (req.params as { id: string }).id));
+    mutateOrReject(corp.id, "accept-offer", () => sim.acceptOffer(corp.id, (req.params as { id: string }).id));
     return { ok: true };
   });
   app.post("/api/offers/:id/reject", async (req) => {
