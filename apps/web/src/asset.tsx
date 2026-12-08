@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ConditionMark } from "./condition";
+import { formatCredits } from "./control";
 import { formatFulfillment, formatGoods, formatSmallTons, formatTons, formatWhen } from "./format";
 import { AssetActions, type HeldAsset } from "./holdings";
 import type { LandlordLeaseView } from "./control";
@@ -39,6 +40,8 @@ interface AssetDetail {
   residents?: number;
   luxuryNeedPerDay?: number;
   luxuryFulfillment?: number;
+  amenity?: number;
+  taxPerDay?: number;
   productionNote: string | null;
   inventory: Record<string, number> | null;
   askPrice: number | null;
@@ -192,6 +195,8 @@ export function AssetPanel(props: {
                 <dd data-luxury-need={shown.luxuryNeedPerDay ?? 0}>{formatSmallTons(shown.luxuryNeedPerDay ?? 0)} t/day</dd>
                 <dt>Luxury fulfillment</dt>
                 <dd data-luxury-fulfillment={shown.luxuryFulfillment ?? 0}>{formatFulfillment(shown.luxuryFulfillment ?? 0)}</dd>
+                <dt>City tax</dt>
+                <dd data-city-tax={shown.taxPerDay ?? 0}>{formatCredits(shown.taxPerDay ?? 0)} cr/day</dd>
               </>
             )}
             {rate && (

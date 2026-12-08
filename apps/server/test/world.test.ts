@@ -63,7 +63,11 @@ import {
   SEEDED_HOPPERS,
   SITE_FEE_ADDON,
   CITY_AMENITY_MIN,
+  CITY_TAX_PER_RESIDENT_DAY,
+  CITY_TAX_PURSE_FLOOR,
   cityAmenityScale,
+  cityTaxPerDay,
+  cityTaxPurseScale,
   cityResidentCount,
   cityRecoveryPerDay,
   luxuryFulfillment,
@@ -3199,8 +3203,9 @@ describe("facility sites and upkeep", () => {
     const payroll = (
       (await ctx.app.inject({ method: "GET", url: "/api/leaderboard" })).json() as Array<{ payrollPerDay: number }>
     ).reduce((total, row) => total + row.payrollPerDay, 0);
-    expect(after.collector - before.collector).toBeCloseTo(expectedFees - 15 + payroll + minted, 3);
-    expect(before.sum - after.sum).toBeCloseTo(expectedFees + payroll, 3);
+    const tax = [...cityTaxByBody(ctx).values()].reduce((total, credits) => total + credits, 0);
+    expect(after.collector - before.collector).toBeCloseTo(expectedFees - 15 + payroll + minted - tax, 3);
+    expect(before.sum - after.sum).toBeCloseTo(expectedFees + payroll - tax, 3);
 
     const partial = await ctx.app.inject({
       method: "POST",
@@ -4068,6 +4073,26 @@ function insertCity(ctx: AppContext, id: string, corpId: string, bodyId: string,
     .run(id, bodyId, corpId, id, capacity, condition, ctx.sim.simTime);
 }
 
+function cityTaxByBody(ctx: AppContext): Map<string, number> {
+  const rows = ctx.sim.db.prepare("SELECT payload_json FROM events WHERE type = 'city_tax'").all() as Array<{ payload_json: string }>;
+  const out = new Map<string, number>();
+  for (const row of rows) {
+    const payload = JSON.parse(row.payload_json) as { cities?: Array<{ bodyId?: string; credits?: number }> };
+    for (const city of payload.cities ?? []) {
+      if (!city.bodyId) continue;
+      out.set(city.bodyId, (out.get(city.bodyId) ?? 0) + (Number(city.credits) || 0));
+    }
+  }
+  return out;
+}
+
+function cityTaxForCorp(ctx: AppContext, corpId: string): number {
+  const rows = ctx.sim.db.prepare("SELECT payload_json FROM events WHERE type = 'city_tax' AND corp_id = ?").all(corpId) as Array<{
+    payload_json: string;
+  }>;
+  return rows.reduce((sum, row) => sum + (Number(JSON.parse(row.payload_json).credits) || 0), 0);
+}
+
 function purseOf(ctx: AppContext, bodyId: string): { credits: number; reserved: number } {
   const row = ctx.sim.db.prepare("SELECT credits, reserved_credits AS reserved FROM body_purses WHERE body_id = ?").get(bodyId) as
     | { credits: number; reserved: number }
@@ -4199,13 +4224,19 @@ describe("local exchange", () => {
     const before = worldMoney(ctx);
     ctx.sim.advance(86400);
     const after = worldMoney(ctx);
-    expect(purseOf(ctx, "earth").credits).toBeCloseTo(earthFee + terraEarthPay + earthMint, 3);
-    expect(purseOf(ctx, "earth_l5").credits).toBeCloseTo(l5Fee + terraL5Pay + l5Mint, 3);
-    expect(purseOf(ctx, "moon").credits).toBeCloseTo(moonFee + lunaPay + moonMint, 3);
-    expect(purseOf(ctx, "mars").credits).toBeCloseTo(marsFee + marsPay + marsMint, 3);
+    const tax = cityTaxByBody(ctx);
+    const taxOf = (bodyId: string) => tax.get(bodyId) ?? 0;
+    expect(purseOf(ctx, "earth").credits).toBeCloseTo(earthFee + terraEarthPay + earthMint - taxOf("earth"), 3);
+    expect(purseOf(ctx, "earth_l5").credits).toBeCloseTo(l5Fee + terraL5Pay + l5Mint - taxOf("earth_l5"), 3);
+    expect(purseOf(ctx, "moon").credits).toBeCloseTo(moonFee + lunaPay + moonMint - taxOf("moon"), 3);
+    expect(purseOf(ctx, "mars").credits).toBeCloseTo(marsFee + marsPay + marsMint - taxOf("mars"), 3);
     expect(purseOf(ctx, "ceres").credits).toBe(0);
     expect(after.combined).toBeCloseTo(before.combined + earthMint + l5Mint + moonMint + marsMint, 3);
-    expect(after.collector - before.collector).toBeCloseTo(earthFee + l5Fee + moonFee + marsFee + terraPay + lunaPay + marsPay + earthMint + l5Mint + moonMint + marsMint, 3);
+    const taxSum = [...tax.values()].reduce((total, credits) => total + credits, 0);
+    expect(after.collector - before.collector).toBeCloseTo(
+      earthFee + l5Fee + moonFee + marsFee + terraPay + lunaPay + marsPay + earthMint + l5Mint + moonMint + marsMint - taxSum,
+      3,
+    );
     for (const bodyId of ["earth", "moon", "mars"]) {
       const purse = purseOf(ctx, bodyId);
       const committed = ctx.sim.db
@@ -4557,16 +4588,17 @@ describe("local exchange", () => {
       )
       .run(corp.id, stamp);
     const people = 16;
-    const burn = payrollPerPersonDay(people) * people;
+    const burn = payrollPerPersonDay(0) * 6;
     const fee = dailySiteFee(null);
     const mint = 10 * EXCHANGE_MINT_PER_RESIDENT_DAY;
     const creditsBefore = corpRow(ctx, corp.id).credits;
     const neighborBefore = corpRow(ctx, bystander.id).credits;
     ctx.sim.advance(86400);
+    const tax = cityTaxForCorp(ctx, corp.id);
     expect(ctx.sim.population(corp.id)).toBe(people);
     expect(ctx.sim.residentCount(corp.id, "ceres")).toBe(10);
-    expect(purseOf(ctx, "ceres").credits).toBeCloseTo(fee + burn + mint, 4);
-    expect(corpRow(ctx, corp.id).credits).toBeCloseTo(creditsBefore - fee - burn, 3);
+    expect(purseOf(ctx, "ceres").credits).toBeCloseTo(fee + burn + mint - tax, 3);
+    expect(corpRow(ctx, corp.id).credits).toBeCloseTo(creditsBefore - fee - burn + tax, 3);
     expect(corpRow(ctx, bystander.id).credits).toBeCloseTo(neighborBefore, 4);
   });
 
@@ -5453,7 +5485,7 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(population.efficiency.max).toBe(1);
     expect(population.payroll.baseCreditsPerPersonPerDay).toBe(2);
     expect(population.payroll.scalePopulation).toBe(5000);
-    expect(population.payroll.formula).toContain("totalPopulation / scalePopulation");
+    expect(population.payroll.formula).toContain("workerCount / scalePopulation");
     expect(population.cities.residentCapacity).toBe(CITY_RESIDENT_CAPACITY);
     expect(population.cities.effectiveResidents).toBe("round(capacity * condition)");
     expect(population.electronicsTonnesPerResidentPerDay).toBe(ELECTRONICS_PER_RESIDENT_DAY);
@@ -5510,9 +5542,11 @@ describe("residents, biotech upkeep, and payroll", () => {
       expect(ctx.sim.people(row.id, bodyId)).toBe(workersHere + crewsHere + count);
       expect(ctx.sim.population(row.id)).toBe(workers + crews + count);
       expect(profile.json().population).toBe(ctx.sim.population(row.id));
-      const rate = payrollPerPersonDay(profile.json().population);
+      const rate = payrollPerPersonDay(workers);
       const covered = Math.min(workersHere, count);
-      expect(profile.json().payrollPerDay).toBeCloseTo(rate * profile.json().population - rate * covered * LABOR_POOL_PAYROLL_RELIEF, 4);
+      expect(profile.json().payrollPerPersonDay).toBeCloseTo(rate, 4);
+      expect(profile.json().payrollPerDay).toBeCloseTo(rate * (workers + crews - covered * LABOR_POOL_PAYROLL_RELIEF), 4);
+      expect(profile.json().payrollPerDay).toBeLessThan(rate * (workers + crews + count));
       expect(profile.json().payrollBodies.find((place: { bodyId: string }) => place.bodyId === bodyId).residents).toBe(count);
       const location = profile.json().locations.find((place: { bodyId: string | null }) => place.bodyId === bodyId);
       expect(location.residents).toBe(count);
@@ -5685,15 +5719,16 @@ describe("residents, biotech upkeep, and payroll", () => {
     const earthBefore = purseOf(ctx, "earth").credits;
     ctx.sim.advance(86400);
     const homePop = 105;
-    const roverPop = 9;
+    const crewRate = payrollPerPersonDay(0);
+    const tax = cityTaxByBody(ctx);
     expect(ctx.sim.population(based.id)).toBe(homePop);
     expect(ctx.sim.people(based.id, "ceres")).toBe(100);
-    expect(purseOf(ctx, "ceres").credits - ceresBefore).toBeCloseTo(
-      payrollPerPersonDay(homePop) * homePop + payrollPerPersonDay(roverPop) * 5 + ceresMint,
+    expect(purseOf(ctx, "ceres").credits - ceresBefore).toBeCloseTo(crewRate * 5 + crewRate * 5 + ceresMint - (tax.get("ceres") ?? 0), 3);
+    expect(purseOf(ctx, "moon").credits - moonBefore).toBeCloseTo(1020 + dailySiteFee("city") + lunaPay + moonMint - (tax.get("moon") ?? 0), 3);
+    expect(purseOf(ctx, "earth").credits - earthBefore).toBeCloseTo(
+      1695 + 6 * dailySiteFee("city") + terraEarthPay + crewRate * 4 + earthMint - (tax.get("earth") ?? 0),
       3,
     );
-    expect(purseOf(ctx, "moon").credits - moonBefore).toBeCloseTo(1020 + dailySiteFee("city") + lunaPay + moonMint, 3);
-    expect(purseOf(ctx, "earth").credits - earthBefore).toBeCloseTo(1695 + 6 * dailySiteFee("city") + terraEarthPay + payrollPerPersonDay(roverPop) * 4 + earthMint, 3);
     const hold = (commodity: string) =>
       (
         ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM lots WHERE container_id = 'box_home' AND commodity = ?").get(commodity) as {
@@ -5718,12 +5753,14 @@ describe("residents, biotech upkeep, and payroll", () => {
     const vestaMint = forecastWorkerMint(ctx, 86400, "vesta");
     const supplyBefore = worldMoney(ctx).combined;
     ctx.sim.advance(86400);
-    const burn = payrollPerPersonDay(100) * 100;
+    const tax = cityTaxForCorp(ctx, startup.id);
     const startupRow = worldMoney(ctx).rows.find((row) => row.id === startup.id);
-    expect(burn).toBeCloseTo(204, 6);
-    expect(startupRow?.credits).toBeCloseTo(creditsBefore - burn, 3);
+    const startupProfile = await ctx.app.inject({ method: "GET", url: `/api/corporations/${startup.id}` });
+    expect(startupProfile.json().payrollPerDay).toBe(0);
+    expect(startupProfile.json().residentCount).toBe(100);
+    expect(startupRow?.credits).toBeCloseTo(creditsBefore + tax, 3);
     expect(startupRow?.unpaid_fees).toBeCloseTo(0, 4);
-    expect(purseOf(ctx, "vesta").credits - purseBefore).toBeCloseTo(burn + vestaMint, 3);
+    expect(purseOf(ctx, "vesta").credits - purseBefore).toBeCloseTo(vestaMint - tax, 3);
     expect(worldMoney(ctx).combined).toBeCloseTo(supplyBefore + minted, 3);
 
     const poor = await register(ctx, "Two Debts");
@@ -5733,7 +5770,11 @@ describe("residents, biotech upkeep, and payroll", () => {
         "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES ('site_ceres_pay', 'ceres', ?, NULL, NULL, NULL, NULL, ?)",
       )
       .run(poor.id, stamp);
-    insertCity(ctx, "fac_poor_city", poor.id, "deimos", 10, 1);
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES ('fac_poor_pit', 'deimos', ?, 'mine_metal', 'Pit', 10, 1, NULL, 1, ?)",
+      )
+      .run(poor.id, stamp);
     stockAt(ctx, poor.id, "deimos", { life_support: 5, electronics: 1, biotech: 1, machinery_parts: 1 });
     ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0, unpaid_fees = 0 WHERE id = ?").run(poor.id);
     const ceresPurse = purseOf(ctx, "ceres").credits;
@@ -5741,11 +5782,12 @@ describe("residents, biotech upkeep, and payroll", () => {
     const mintedAgain = forecastWorkerMint(ctx, 86400);
     const owedBefore = worldMoney(ctx).combined;
     ctx.sim.advance(86400);
-    const payroll = payrollPerPersonDay(10) * 10;
+    const workers = WORKERS.mine_metal ?? 0;
+    const payroll = payrollPerPersonDay(workers) * workers;
     const poorMid = worldMoney(ctx).rows.find((row) => row.id === poor.id);
     expect(poorMid?.credits).toBeCloseTo(-(25 + payroll), 3);
     expect(poorMid?.unpaid_fees).toBeCloseTo(25 + payroll, 3);
-    const deimosMint = 10 * EXCHANGE_MINT_PER_RESIDENT_DAY;
+    const deimosMint = workers * EXCHANGE_MINT_PER_WORKER_DAY;
     expect(purseOf(ctx, "ceres").credits).toBeCloseTo(ceresPurse, 4);
     expect(purseOf(ctx, "deimos").credits).toBeCloseTo(deimosPurse + deimosMint, 4);
     const owed = ctx.sim.db.prepare("SELECT body_id, amount FROM unpaid_by_body WHERE corp_id = ? ORDER BY body_id").all(poor.id) as Array<{
@@ -5953,10 +5995,8 @@ describe("city amenity", () => {
     return (ctx.sim.db.prepare("SELECT condition FROM facilities WHERE id = ?").get(id) as { condition: number }).condition;
   }
 
-  function purseDelta(before: number, pop: number, days: number, residentBase: number, sites: number): number {
-    const payroll = payrollPerPersonDay(pop) * pop * days;
-    const mint = exchangeMintCredits(0, days, before + payroll, sites, residentBase);
-    return payroll + mint;
+  function purseDelta(before: number, days: number, residentBase: number, sites: number): number {
+    return exchangeMintCredits(0, days, before, sites, residentBase);
   }
 
   it("holds or recovers on life support and parts alone, and mints at 25%", async () => {
@@ -6028,27 +6068,24 @@ describe("city amenity", () => {
     expect(heldTons(ctx, "Supplied Hab", "pallas", "electronics")).toBeLessThan(2);
     expect(heldTons(ctx, "Jeweled Hab", "vesta", "luxury_goods")).toBeCloseTo(0, 5);
 
-    const barePop = 2000;
     const bareBase = 2000 * CITY_AMENITY_MIN;
-    const mendPop = cityResidentCount(CITY_RESIDENT_CAPACITY, 0.8);
     const mendBase = 800 * CITY_AMENITY_MIN;
-    const suppliedPop = cityResidentCount(CITY_RESIDENT_CAPACITY, 0.4);
     const suppliedBase = 400 * residentMintScale(0);
     const jewelBase = 400 * residentMintScale(1);
     expect(purseOf(ctx, "ganymede").credits - bareBefore).toBeCloseTo(
-      purseDelta(bareBefore, barePop, days, bareBase, siteCapsFor("ganymede").sites),
+      purseDelta(bareBefore, days, bareBase, siteCapsFor("ganymede").sites),
       4,
     );
     expect(purseOf(ctx, "ceres").credits - mendBefore).toBeCloseTo(
-      purseDelta(mendBefore, mendPop, days, mendBase, siteCapsFor("ceres").sites),
+      purseDelta(mendBefore, days, mendBase, siteCapsFor("ceres").sites),
       4,
     );
     expect(purseOf(ctx, "pallas").credits - suppliedBefore).toBeCloseTo(
-      purseDelta(suppliedBefore, suppliedPop, days, suppliedBase, siteCapsFor("pallas").sites),
+      purseDelta(suppliedBefore, days, suppliedBase, siteCapsFor("pallas").sites),
       4,
     );
     expect(purseOf(ctx, "vesta").credits - jewelBefore).toBeCloseTo(
-      purseDelta(jewelBefore, suppliedPop, days, jewelBase, siteCapsFor("vesta").sites),
+      purseDelta(jewelBefore, days, jewelBase, siteCapsFor("vesta").sites),
       4,
     );
     expect(bareBase).toBeCloseTo(2000 * 0.25, 8);
@@ -6073,6 +6110,198 @@ describe("city amenity", () => {
     expect(conditionOf(ctx, "fac_fed_pit")).toBeCloseTo(1, 6);
     expect(heldTons(ctx, "Short Pit", "psyche", "metal_ore")).toBeCloseTo(10 * depositOf("psyche", "metal_ore") * outputEfficiency(0, 0) * days, 4);
     expect(heldTons(ctx, "Fed Pit", "eros", "metal_ore")).toBeCloseTo(10 * depositOf("eros", "metal_ore") * outputEfficiency(1, 1) * days, 4);
+  });
+});
+
+describe("city tax", () => {
+  function mintCap(bodyId: string): number {
+    return EXCHANGE_MINT_PURSE_CAP_PER_SITE * siteCapsFor(bodyId).sites;
+  }
+
+  function setPurse(ctx: AppContext, bodyId: string, credits: number): void {
+    ctx.sim.db.prepare("UPDATE body_purses SET credits = ?, reserved_credits = 0 WHERE body_id = ?").run(credits, bodyId);
+  }
+
+  function cityTaxPaid(ctx: AppContext, corpId: string): number {
+    const rows = ctx.sim.db.prepare("SELECT payload_json FROM events WHERE type = 'city_tax' AND corp_id = ?").all(corpId) as Array<{
+      payload_json: string;
+    }>;
+    return rows.reduce((sum, row) => sum + (Number(JSON.parse(row.payload_json).credits) || 0), 0);
+  }
+
+  function cityTaxEvents(ctx: AppContext, corpId: string): Array<{ message: string; severity: string; payload: { credits?: number; cities?: unknown[] } }> {
+    return (
+      ctx.sim.db.prepare("SELECT message, severity, payload_json FROM events WHERE type = 'city_tax' AND corp_id = ? ORDER BY id").all(corpId) as Array<{
+        message: string;
+        severity: string;
+        payload_json: string;
+      }>
+    ).map((row) => ({ message: row.message, severity: row.severity, payload: JSON.parse(row.payload_json) as { credits?: number; cities?: unknown[] } }));
+  }
+
+  it("does not bill residents and does not let them change the per-person rate", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Payroll Census");
+    const stamp = ctx.sim.simTime;
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES ('fac_tax_pit', 'vesta', ?, 'mine_metal', 'Pit', 10, 1, NULL, 1, ?)",
+      )
+      .run(corp.id, stamp);
+    const workers = WORKERS.mine_metal ?? 0;
+    const rate = payrollPerPersonDay(workers);
+    const before = await ctx.app.inject({ method: "GET", url: `/api/corporations/${corp.id}` });
+    expect(before.statusCode, before.body).toBe(200);
+    expect(before.json().payrollPerPersonDay).toBeCloseTo(rate, 6);
+    expect(before.json().payrollPerDay).toBeCloseTo(rate * workers, 4);
+    expect(before.json().population).toBe(workers);
+
+    insertCity(ctx, "fac_tax_hab", corp.id, "vesta", CITY_RESIDENT_CAPACITY, 1);
+    stockAt(ctx, corp.id, "vesta", { life_support: 20, machinery_parts: 5, electronics: 2, biotech: 2 });
+    const after = await ctx.app.inject({ method: "GET", url: `/api/corporations/${corp.id}` });
+    expect(after.json().population).toBe(workers + 1000);
+    expect(after.json().residentCount).toBe(1000);
+    expect(after.json().payrollPerPersonDay).toBeCloseTo(rate, 6);
+    expect(after.json().payrollPerPersonDay).toBe(before.json().payrollPerPersonDay);
+    const covered = Math.min(workers, 1000);
+    const billed = workers - covered * LABOR_POOL_PAYROLL_RELIEF;
+    expect(after.json().payrollPerDay).toBeCloseTo(rate * billed, 4);
+    expect(after.json().payrollPerDay).toBeLessThan(before.json().payrollPerDay as number);
+    const place = after.json().payrollBodies.find((row: { bodyId: string }) => row.bodyId === "vesta");
+    expect(place.people).toBe(workers);
+    expect(place.residents).toBe(1000);
+    expect(place.laborPoolCovered).toBe(covered);
+    expect(place.perDay).toBeCloseTo(rate * billed, 4);
+    expect(place.perDay).toBeLessThan(rate * (workers + 1000));
+
+    const briefing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) });
+    expect(briefing.json().corp.payrollPerPersonDay).toBeCloseTo(rate, 6);
+    expect(briefing.json().corp.payrollPerDay).toBeCloseTo(rate * billed, 4);
+  });
+
+  it("pays 2000 cr/day for a supplied city of 1000 and 500 at amenity 0", async () => {
+    expect(CITY_TAX_PER_RESIDENT_DAY).toBe(2);
+    expect(CITY_TAX_PURSE_FLOOR).toBe(0.25);
+    expect(cityTaxPerDay(1000, 1)).toBe(2000);
+    expect(cityTaxPerDay(1000, 0)).toBe(500);
+    expect(cityAmenityScale(0)).toBe(0.25);
+    expect(cityAmenityScale(1)).toBe(1);
+
+    const ctx = await boot();
+    const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    expect(rules.json().population.cities.taxPerResidentDay).toBe(2);
+    expect(rules.json().population.cities.taxPurseFloor).toBe(0.25);
+    expect(rules.json().population.cities.note).toMatch(/taxPerResidentDay/);
+    expect(rules.json().population.cities.note).toMatch(/not on the payroll/);
+    expect(rules.json().population.payroll.note).toMatch(/Residents are not billed/);
+    expect(rules.json().population.payroll.formula).toContain("workerCount");
+    const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
+    const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
+    expect(recipes.exampleResponse.population.cities.taxPerResidentDay).toBe(CITY_TAX_PER_RESIDENT_DAY);
+    expect(recipes.exampleResponse.population.cities.taxPurseFloor).toBe(CITY_TAX_PURSE_FLOOR);
+    const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
+    expect(play.body).toMatch(/taxPerResidentDay/);
+    expect(play.body).toMatch(/2,000/);
+    expect(play.body).toMatch(/Residents are not billed/);
+
+    const supplied = await register(ctx, "Supplied Tax");
+    const bare = await register(ctx, "Bare Tax");
+    insertCity(ctx, "fac_supplied_tax", supplied.id, "vesta", CITY_RESIDENT_CAPACITY, 1);
+    insertCity(ctx, "fac_bare_tax", bare.id, "ceres", CITY_RESIDENT_CAPACITY, 1);
+    stockAt(ctx, supplied.id, "vesta", { life_support: 20, machinery_parts: 5, electronics: 2, biotech: 2 });
+    stockAt(ctx, bare.id, "ceres", { life_support: 20, machinery_parts: 5 });
+    setPurse(ctx, "vesta", mintCap("vesta") * 0.5);
+    setPurse(ctx, "ceres", mintCap("ceres") * 0.5);
+    expect(cityTaxPurseScale(mintCap("vesta") * 0.5, mintCap("vesta"))).toBe(1);
+
+    const suppliedCard = await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_supplied_tax" });
+    expect(suppliedCard.json().residents).toBe(1000);
+    expect(suppliedCard.json().amenity).toBeCloseTo(1, 6);
+    expect(suppliedCard.json().taxPerDay).toBeCloseTo(2000, 4);
+    expect(suppliedCard.json().productionNote).toMatch(/not on the payroll/);
+    expect(suppliedCard.json().productionNote).toMatch(/taxPerDay/);
+    const bareCard = await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_bare_tax" });
+    expect(bareCard.json().amenity).toBeCloseTo(0, 6);
+    expect(bareCard.json().taxPerDay).toBeCloseTo(500, 4);
+
+    const brief = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(supplied.token) });
+    expect(brief.json().corp.payrollPerDay).toBe(0);
+    expect(brief.json().corp.cityTaxPerDay).toBeCloseTo(2000, 4);
+    expect(brief.json().corp.residents[0].cities[0].taxPerDay).toBeCloseTo(2000, 4);
+    const profile = await ctx.app.inject({ method: "GET", url: `/api/corporations/${supplied.id}` });
+    expect(profile.json().cityTaxPerDay).toBeCloseTo(2000, 4);
+    expect(profile.json().residents[0].cities[0].taxPerDay).toBeCloseTo(2000, 4);
+    const snap = await ctx.app.inject({ method: "GET", url: "/api/world/snapshot" });
+    expect(snap.json().facilities.find((row: { id: string }) => row.id === "fac_supplied_tax").taxPerDay).toBeCloseTo(2000, 4);
+
+    const suppliedCredits = corpRow(ctx, supplied.id).credits;
+    const bareCredits = corpRow(ctx, bare.id).credits;
+    const aligned = Math.ceil(ctx.sim.simTime / 86400) * 86400;
+    ctx.sim.simTime = aligned;
+    ctx.sim.db.prepare("UPDATE clock SET sim_time = ? WHERE id = 1").run(aligned);
+    ctx.sim.advance(86400);
+    expect(cityTaxPaid(ctx, supplied.id)).toBeCloseTo(2000, 2);
+    expect(cityTaxPaid(ctx, bare.id)).toBeCloseTo(500, 2);
+    expect(corpRow(ctx, supplied.id).credits).toBeCloseTo(suppliedCredits + 2000, 2);
+    expect(corpRow(ctx, bare.id).credits).toBeCloseTo(bareCredits + 500, 2);
+    const suppliedEvents = cityTaxEvents(ctx, supplied.id);
+    const bareEvents = cityTaxEvents(ctx, bare.id);
+    expect(suppliedEvents).toHaveLength(1);
+    expect(bareEvents).toHaveLength(1);
+    expect(suppliedEvents[0]?.severity).toBe("info");
+    expect(suppliedEvents[0]?.payload.cities).toHaveLength(1);
+    expect(suppliedEvents[0]?.message).toMatch(/city tax/);
+    expect(bareEvents[0]?.message).toMatch(/500\.00 cr in city tax/);
+  });
+
+  it("scales the tax to 40% at 10% of the cap and pays nothing from an empty purse", async () => {
+    const sampleCap = 40_000;
+    expect(cityTaxPurseScale(sampleCap * 0.1, sampleCap)).toBeCloseTo(0.4, 8);
+    expect(cityTaxPurseScale(0, sampleCap)).toBe(0);
+    expect(cityTaxPurseScale(sampleCap * 0.25, sampleCap)).toBe(1);
+    expect(cityTaxPurseScale(sampleCap, sampleCap)).toBe(1);
+
+    const ctx = await boot();
+    const scaled = await register(ctx, "Scaled Tax");
+    const empty = await register(ctx, "Empty Tax");
+    insertCity(ctx, "fac_scaled_tax", scaled.id, "vesta", CITY_RESIDENT_CAPACITY, 1);
+    insertCity(ctx, "fac_empty_tax", empty.id, "psyche", CITY_RESIDENT_CAPACITY, 1);
+    const pile = { life_support: 20, machinery_parts: 5, electronics: 2, biotech: 2 };
+    stockAt(ctx, scaled.id, "vesta", pile);
+    stockAt(ctx, empty.id, "psyche", pile);
+    setPurse(ctx, "vesta", mintCap("vesta") * 0.1);
+    setPurse(ctx, "psyche", 0);
+
+    const scaledCard = await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_scaled_tax" });
+    expect(scaledCard.json().taxPerDay).toBeCloseTo(800, 4);
+    const emptyCard = await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_empty_tax" });
+    expect(emptyCard.json().taxPerDay).toBe(0);
+
+    const scaledCredits = corpRow(ctx, scaled.id).credits;
+    const emptyCredits = corpRow(ctx, empty.id).credits;
+    ctx.sim.advance(6 * 3600);
+    expect(cityTaxPaid(ctx, scaled.id)).toBeCloseTo(200, 2);
+    expect(corpRow(ctx, scaled.id).credits).toBeCloseTo(scaledCredits + 200, 2);
+    expect(cityTaxPaid(ctx, empty.id)).toBe(0);
+    expect(corpRow(ctx, empty.id).credits).toBeCloseTo(emptyCredits, 2);
+    expect(purseOf(ctx, "vesta").credits).toBeGreaterThanOrEqual(0);
+    expect(purseOf(ctx, "psyche").credits).toBeGreaterThanOrEqual(0);
+    expect(cityTaxEvents(ctx, empty.id)[0]?.message).toMatch(/0\.00 cr in city tax/);
+    expect(cityTaxEvents(ctx, scaled.id)).toHaveLength(1);
+
+    const clamped = await register(ctx, "Clamped Tax");
+    for (let i = 0; i < 6; i++) insertCity(ctx, `fac_clamp_${i}`, clamped.id, "bennu", CITY_RESIDENT_CAPACITY, 1);
+    stockAt(ctx, clamped.id, "bennu", pile);
+    setPurse(ctx, "bennu", 100);
+    const clampedCredits = corpRow(ctx, clamped.id).credits;
+    ctx.sim.advance(6 * 3600);
+    expect(cityTaxPaid(ctx, clamped.id)).toBeCloseTo(100, 2);
+    expect(corpRow(ctx, clamped.id).credits).toBeCloseTo(clampedCredits + 100, 2);
+    expect(purseOf(ctx, "bennu").credits).toBeGreaterThanOrEqual(0);
+    const clampedEvents = cityTaxEvents(ctx, clamped.id);
+    expect(clampedEvents).toHaveLength(1);
+    expect(clampedEvents[0]?.payload.cities).toHaveLength(6);
+    expect(clampedEvents[0]?.severity).toBe("info");
   });
 });
 
@@ -6395,25 +6624,25 @@ describe("seeded cislunar hoppers", () => {
       payrollPerDay: number;
       payrollBodies: Array<{ bodyId: string; people: number; laborPoolCovered: number; perDay: number }>;
     }>;
-    const runwayChange = (name: string, crew: number, bodyId: string) => {
+    const runwayChange = (name: string, crew: number) => {
       const corp = board.find((row) => row.name === name);
       if (!corp) throw new Error(name);
       const fees = feesOf(name);
       const nowDays = corp.credits / (corp.payrollPerDay + fees);
-      const oldRate = payrollPerPersonDay(corp.population - crew);
-      let oldSum = 0;
-      for (const place of corp.payrollBodies) {
-        const people = place.bodyId === bodyId ? place.people - crew : place.people;
-        const bill = people - place.laborPoolCovered * LABOR_POOL_PAYROLL_RELIEF;
-        oldSum += round6(oldRate * bill);
-      }
-      const oldDays = corp.credits / (round6(oldSum) + fees);
+      const workers = (
+        ctx.sim.db
+          .prepare("SELECT f.kind AS kind FROM facilities f JOIN corporations c ON c.id = f.owner_corp_id WHERE c.name = ? AND f.active = 1")
+          .all(name) as Array<{ kind: string }>
+      ).reduce((sum, row) => sum + (WORKERS[row.kind] ?? 20), 0);
+      const rate = payrollPerPersonDay(workers);
+      const oldPay = round6(corp.payrollPerDay - crew * rate);
+      const oldDays = corp.credits / (oldPay + fees);
       expect(nowDays).toBeGreaterThan(90);
       return nowDays - oldDays;
     };
-    expect(runwayChange("Terra Directorate", SHIP_CLASSES.hopper!.crew, "earth")).toBeLessThan(0);
-    expect(runwayChange("Luna Compact", SHIP_CLASSES.hopper!.crew, "moon")).toBeLessThan(0);
-    expect(runwayChange("Mars Authority", 0, "mars")).toBe(0);
+    expect(runwayChange("Terra Directorate", SHIP_CLASSES.hopper!.crew)).toBeLessThan(0);
+    expect(runwayChange("Luna Compact", SHIP_CLASSES.hopper!.crew)).toBeLessThan(0);
+    expect(runwayChange("Mars Authority", 0)).toBe(0);
   });
 });
 
@@ -7762,15 +7991,14 @@ describe("luxury goods", () => {
     stockAt(ctx, mintDry.id, "deimos", upkeep);
     stockAt(ctx, mintFull.id, "bennu", { ...upkeep, luxury_goods: 1 });
     const days = 0.25;
-    const payroll = (pop: number) => payrollPerPersonDay(pop) * pop * days;
     const dryBefore = purseOf(ctx, "deimos").credits;
     const fullBefore = purseOf(ctx, "bennu").credits;
     ctx.sim.advance(6 * 3600);
-    const dryMint = exchangeMintCredits(0, days, dryBefore + payroll(1000), siteCapsFor("deimos").sites, 1000);
-    const fullMint = exchangeMintCredits(0, days, fullBefore + payroll(1000), siteCapsFor("bennu").sites, 1000 * residentMintScale(1));
+    const dryMint = exchangeMintCredits(0, days, dryBefore, siteCapsFor("deimos").sites, 1000);
+    const fullMint = exchangeMintCredits(0, days, fullBefore, siteCapsFor("bennu").sites, 1000 * residentMintScale(1));
     expect(fullMint).toBeCloseTo(dryMint * 1.25, 6);
-    expect(purseOf(ctx, "deimos").credits - dryBefore).toBeCloseTo(payroll(1000) + dryMint, 4);
-    expect(purseOf(ctx, "bennu").credits - fullBefore).toBeCloseTo(payroll(1000) + fullMint, 4);
+    expect(purseOf(ctx, "deimos").credits - dryBefore).toBeCloseTo(dryMint, 4);
+    expect(purseOf(ctx, "bennu").credits - fullBefore).toBeCloseTo(fullMint, 4);
     expect(conditionOf(ctx, "fac_mint_dry")).toBeCloseTo(1, 6);
     expect(conditionOf(ctx, "fac_mint_full")).toBeCloseTo(1, 6);
   });
@@ -7781,14 +8009,16 @@ describe("luxury goods", () => {
     insertCity(ctx, "fac_cap_city", capped.id, "vesta", 1000, 1);
     stockAt(ctx, capped.id, "vesta", { ...upkeep, luxury_goods: 1 });
     const cap = EXCHANGE_MINT_PURSE_CAP_PER_SITE * siteCapsFor("vesta").sites;
-    const payroll = payrollPerPersonDay(1000) * 1000 * 0.25;
     const room = 100;
-    ctx.sim.db.prepare("UPDATE body_purses SET credits = ? WHERE body_id = 'vesta'").run(cap - payroll - room);
+    ctx.sim.db.prepare("UPDATE body_purses SET credits = ? WHERE body_id = 'vesta'").run(cap - room);
     const before = purseOf(ctx, "vesta").credits;
     ctx.sim.advance(6 * 3600);
-    const added = purseOf(ctx, "vesta").credits - before - payroll;
-    expect(added).toBeCloseTo(room, 4);
-    expect(added).toBeLessThan(1000 * EXCHANGE_MINT_PER_RESIDENT_DAY * 0.25 * residentMintScale(1));
+    const tax = cityTaxForCorp(ctx, capped.id);
+    expect(tax).toBeCloseTo(1000 * CITY_TAX_PER_RESIDENT_DAY * 0.25, 2);
+    expect(purseOf(ctx, "vesta").credits).toBeCloseTo(cap, 3);
+    const minted = cap - (before - tax);
+    expect(minted).toBeCloseTo(room + tax, 2);
+    expect(minted).toBeLessThan(1000 * EXCHANGE_MINT_PER_RESIDENT_DAY * 0.25 * residentMintScale(1));
 
     const rotting = await register(ctx, "Rotting Hab");
     const spared = await register(ctx, "Spared Hab");

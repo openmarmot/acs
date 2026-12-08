@@ -13,7 +13,8 @@ export class ApiError extends Error {
 }
 
 export function nid(prefix: string): string {
-  return `${prefix}_${randomBytes(4).toString("hex")}`;
+  // 8 bytes. A 275-day run posts far more than 2^16 orders, and 4 bytes collide.
+  return `${prefix}_${randomBytes(8).toString("hex")}`;
 }
 
 export function newToken(): string {

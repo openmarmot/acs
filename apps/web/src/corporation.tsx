@@ -38,6 +38,8 @@ export interface CorpLocation {
     residents?: number;
     luxuryNeedPerDay?: number;
     luxuryFulfillment?: number;
+    amenity?: number;
+    taxPerDay?: number;
   }>;
   warehouses: Array<{
     id: string;
@@ -72,6 +74,8 @@ export interface CorpCity {
   residents: number;
   luxuryNeedPerDay?: number;
   luxuryFulfillment?: number;
+  amenity?: number;
+  taxPerDay?: number;
 }
 
 export interface CorpResident {
@@ -97,6 +101,7 @@ export interface CorpDetail {
   residentCount: number;
   payrollPerDay: number;
   payrollPerPersonDay: number;
+  cityTaxPerDay: number;
   payrollBodies: CorpPayrollBody[];
   backstory: string;
   shipCount: number;
@@ -232,6 +237,7 @@ function LocationBlock(props: {
             · {row.kind.replaceAll("_", " ")}
             {row.kind === "city" && typeof row.residents === "number" ? ` · ${row.residents.toLocaleString()} residents` : ""}
             {row.kind === "city" ? ` · ${luxuryLine(row.luxuryNeedPerDay ?? 0, row.luxuryFulfillment ?? 0)}` : ""}
+            {row.kind === "city" ? ` · tax ${formatCredits(row.taxPerDay ?? 0)} cr/day` : ""}
             {row.active ? "" : " · idle"}
             {row.askPrice != null ? ` · listed ${Math.round(row.askPrice).toLocaleString()} cr` : ""}
           </span>
@@ -342,6 +348,7 @@ export function CorpPanel(props: {
   const residentCount = props.detail?.residentCount ?? residents.reduce((sum, row) => sum + row.count, 0);
   const payrollPerDay = props.detail?.payrollPerDay ?? 0;
   const payrollPerPersonDay = props.detail?.payrollPerPersonDay ?? 0;
+  const cityTaxPerDay = props.detail?.cityTaxPerDay ?? 0;
   const payrollBodies = props.detail?.payrollBodies ?? [];
   const shipCount = props.detail?.shipCount ?? corp.ships;
   const facilityCount = props.detail?.facilityCount ?? corp.facilities;
@@ -419,7 +426,7 @@ export function CorpPanel(props: {
           {corp.legacy && !props.roles ? " · legacy agency" : ""}
         </p>
         {props.detail && (
-          <p className="stats" data-residents={residentCount} data-payroll={payrollPerDay}>
+          <p className="stats" data-residents={residentCount} data-payroll={payrollPerDay} data-city-tax={cityTaxPerDay}>
             Residents {residentCount.toLocaleString()}
             {residents.length > 0
               ? residents
@@ -432,14 +439,16 @@ export function CorpPanel(props: {
             {" · "}
             payroll <b>{formatCredits(payrollPerDay)}</b> cr/day
             {payrollPerPersonDay > 0 ? ` (${formatCredits(payrollPerPersonDay)} cr/person/day)` : ""}
+            {" · "}
+            city tax <b>{formatCredits(cityTaxPerDay)}</b> cr/day
           </p>
         )}
         {props.detail && residents.some((row) => row.cities.length > 0) && (
           <ul className="feed" data-luxury-cities="true">
             {residents.flatMap((row) =>
               row.cities.map((city) => (
-                <li key={city.id} data-city-id={city.id} data-luxury-need={city.luxuryNeedPerDay ?? 0} data-luxury-fulfillment={city.luxuryFulfillment ?? 0}>
-                  {city.name} · {bodyLabel(row.bodyId)} · {city.residents.toLocaleString()} residents · {luxuryLine(city.luxuryNeedPerDay ?? 0, city.luxuryFulfillment ?? 0)}
+                <li key={city.id} data-city-id={city.id} data-luxury-need={city.luxuryNeedPerDay ?? 0} data-luxury-fulfillment={city.luxuryFulfillment ?? 0} data-city-tax={city.taxPerDay ?? 0}>
+                  {city.name} · {bodyLabel(row.bodyId)} · {city.residents.toLocaleString()} residents · {luxuryLine(city.luxuryNeedPerDay ?? 0, city.luxuryFulfillment ?? 0)} · tax {formatCredits(city.taxPerDay ?? 0)} cr/day
                 </li>
               )),
             )}
@@ -450,9 +459,8 @@ export function CorpPanel(props: {
             Payroll by body:{" "}
             {payrollBodies
               .map((row) => {
-                const residents = row.residents > 0 ? `, ${row.residents.toLocaleString()} residents` : "";
                 const relief = row.laborPoolCovered > 0 ? `, ${row.laborPoolCovered.toLocaleString()} local workers at half pay` : "";
-                return `${bodyLabel(row.bodyId)} ${formatCredits(row.perDay)} cr/day for ${row.people.toLocaleString()}${residents}${relief}`;
+                return `${bodyLabel(row.bodyId)} ${formatCredits(row.perDay)} cr/day for ${row.people.toLocaleString()} workers and crews${relief}`;
               })
               .join(" · ")}
           </p>
