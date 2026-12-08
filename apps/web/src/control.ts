@@ -759,7 +759,19 @@ export function parseBriefing(value: unknown): BriefingView | null {
       payrollPerDay: asNumber(corp.payrollPerDay) ?? 0,
       payrollPerPersonDay: asNumber(corp.payrollPerPersonDay) ?? 0,
     },
-    alerts: asArray(root.alerts).filter((alert): alert is string => typeof alert === "string" && alert.trim() !== ""),
+    alerts: asArray(root.alerts)
+      .map((alert) => {
+        if (typeof alert === "string") {
+          const text = alert.trim();
+          return text === "" ? null : text;
+        }
+        const record = asRecord(alert);
+        const message = record ? asString(record.message) : null;
+        if (!message) return null;
+        const text = message.trim();
+        return text === "" ? null : text;
+      })
+      .filter((alert): alert is string => alert !== null),
     facilitySites: parseFacilitySites(root.facilitySites),
     sites: asArray(root.sites)
       .map((site) => {

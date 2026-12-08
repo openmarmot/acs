@@ -1661,9 +1661,9 @@ describe("acs world", () => {
       type: string;
       message: string;
     }>;
-    expect(events.some((event) => event.type === "alert" && event.message.includes("failed an upkeep draw"))).toBe(true);
+    expect(events.some((event) => event.type === "transit_upkeep_short" && event.message.includes("failed an upkeep draw"))).toBe(true);
     const brief = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) })).json();
-    expect(brief.alerts.some((line: string) => line.includes("Directorate Runner") && line.includes("upkeep"))).toBe(true);
+    expect(brief.alerts.some((row: { message: string }) => row.message.includes("Directorate Runner") && row.message.includes("upkeep"))).toBe(true);
   });
 
   it("alerts when reserved stock blocks a plant and itemizes the warehouse", async () => {
@@ -1688,10 +1688,10 @@ describe("acs world", () => {
     expect(sell.statusCode, sell.body).toBe(200);
     expect(sell.json().resting).toBeGreaterThan(0);
     const blocked = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) })).json();
-    const alert = blocked.alerts.find((line: string) => line.includes("Peak Electrolysis")) as string;
-    expect(alert).toMatch(/idle/);
-    expect(alert).toMatch(/water_ice/);
-    expect(alert).toContain(sell.json().id);
+    const alert = blocked.alerts.find((row: { message: string }) => row.message.includes("Peak Electrolysis")) as { message: string };
+    expect(alert.message).toMatch(/idle/);
+    expect(alert.message).toMatch(/water_ice/);
+    expect(alert.message).toContain(sell.json().id);
     const warehouse = blocked.sites
       .find((site: { bodyId: string }) => site.bodyId === "moon")
       .containers.find((row: { kind: string }) => row.kind === "warehouse");
@@ -1714,7 +1714,7 @@ describe("acs world", () => {
     const cancelled = await ctx.app.inject({ method: "DELETE", url: `/api/orders/${sell.json().id}`, headers: auth(token) });
     expect(cancelled.statusCode).toBe(200);
     const freed = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) })).json();
-    expect(freed.alerts.some((row: string) => row.includes("Peak Electrolysis"))).toBe(false);
+    expect(freed.alerts.some((row: { message: string }) => row.message.includes("Peak Electrolysis"))).toBe(false);
   });
 
   it("returns JSON 404s for unknown API and .json paths, and serves a schema", async () => {

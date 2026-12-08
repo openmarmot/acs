@@ -324,7 +324,14 @@ describe("market aggregate, trades, and daily history", () => {
         corp_id TEXT,
         public INTEGER NOT NULL,
         message TEXT NOT NULL,
-        payload_json TEXT NOT NULL
+        payload_json TEXT NOT NULL,
+        participants_json TEXT NOT NULL DEFAULT '[]',
+        event_key TEXT,
+        count INTEGER NOT NULL DEFAULT 1,
+        first_seen REAL,
+        last_seen REAL,
+        severity TEXT NOT NULL DEFAULT 'info',
+        open INTEGER NOT NULL DEFAULT 0
       );
       INSERT INTO events (sim_time, type, corp_id, public, message, payload_json)
       VALUES (${simTime}, 'trade', 'corp_old', 1, 'Old Hands bought 1 t of water_ice from Luna Compact at earth.',
