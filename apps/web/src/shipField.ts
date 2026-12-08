@@ -7,6 +7,7 @@ import { subtractOrigin } from "./focusCamera";
 import { pixelsForWorldLength, SHIP_GLYPH_PX, shipModelVisible, SYSTEM_VIEW_FOV_DEG, worldLengthForPixels } from "./screenScale";
 import { displayColor, hullLengthKm, parkSlot } from "./shipShape";
 import { createShipModel, disposeShipFactory } from "./shipMesh";
+import { shipHullQuaternion } from "./shipOrient";
 import { arcSampleInBounds, arcViewHelio, coastAhead, isCoasting, shipDrawHelio } from "./transit";
 
 /**
@@ -108,10 +109,6 @@ export class ShipField {
   private pointer: { x: number; y: number } | null = null;
   private modelSig = "";
   private trailSig = "";
-  private readonly basis = new THREE.Matrix4();
-  private readonly nose = new THREE.Vector3();
-  private readonly up = new THREE.Vector3();
-  private readonly right = new THREE.Vector3();
   private readonly scratch = new THREE.Vector3();
   private readonly ahead = new THREE.Vector3();
   /** Corner-to-corner length of the unit reticle. The glyph uses this so the long axis stays a fixed pixel size. */
@@ -411,38 +408,6 @@ export class ShipField {
     }
   }
 
-  /** Present the flank to the camera so a close hull reads as a ship, not a needle. */
-  private orientBroadside(group: THREE.Group, direction: THREE.Vector3): void {
-    const camera = this.camera;
-    if (!camera) {
-      this.orient(group, direction);
-      return;
-    }
-    this.nose.copy(direction);
-    if (this.nose.lengthSq() < 1e-10) this.nose.set(1, 0, 0);
-    else this.nose.normalize();
-    this.right.copy(camera.position).sub(this.scratch);
-    this.right.addScaledVector(this.nose, -this.right.dot(this.nose));
-    if (this.right.lengthSq() < 1e-8) this.right.set(0, 0, 1);
-    else this.right.normalize();
-    this.up.crossVectors(this.right, this.nose).normalize();
-    this.basis.makeBasis(this.nose, this.up, this.right);
-    group.quaternion.setFromRotationMatrix(this.basis);
-  }
-
-  private orient(group: THREE.Group, direction: THREE.Vector3): void {
-    this.nose.copy(direction);
-    if (this.nose.lengthSq() < 1e-10) this.nose.set(1, 0, 0);
-    else this.nose.normalize();
-    this.up.set(0, 1, 0);
-    this.up.addScaledVector(this.nose, -this.up.dot(this.nose));
-    if (this.up.lengthSq() < 1e-8) this.up.set(0, 0, 1);
-    else this.up.normalize();
-    this.right.crossVectors(this.nose, this.up).normalize();
-    this.basis.makeBasis(this.nose, this.up, this.right);
-    group.quaternion.setFromRotationMatrix(this.basis);
-  }
-
   private place(opts: {
     ships: FieldShip[];
     highlight: string | null;
@@ -511,7 +476,9 @@ export class ShipField {
         this.placed.set(ship.id, abs);
       }
       abs.copy(this.scratch);
-      if (this.camera) this.orientBroadside(model.group, this.ahead);
+      // Heading stays on the nose. Roll comes from scene up, so a camera
+      // orbit cannot spin the hull about its long axis.
+      shipHullQuaternion(this.ahead, model.group.quaternion);
       const bracket = model.group.getObjectByName("select");
       if (bracket) bracket.visible = false;
 
