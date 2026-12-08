@@ -79,6 +79,7 @@ import {
   SHIP_CLASSES,
   isShipClass,
   shipClassIds,
+  MAX_STARTING_CREDITS,
   STARTING_CREDITS,
   TRANSFORMS,
   WORKERS,
@@ -355,6 +356,24 @@ interface CorpLocation {
 
 type Listener = () => void;
 
+function describeReceived(value: unknown): string {
+  if (typeof value === "number" && !Number.isFinite(value)) return String(value);
+  return JSON.stringify(value);
+}
+
+/** Missing means the default purse. Anything else must be a finite whole number in range. */
+function startingCreditsAmount(value: unknown): number {
+  if (value === undefined) return STARTING_CREDITS;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_STARTING_CREDITS) {
+    throw new ApiError(
+      400,
+      "bad_starting_credits",
+      `startingCredits must be a whole number from 0 to ${MAX_STARTING_CREDITS}. Omit it to start with ${STARTING_CREDITS}. Received ${describeReceived(value)}.`,
+    );
+  }
+  return value;
+}
+
 function cleanBackstory(value: unknown): string {
   if (typeof value !== "string") {
     throw new ApiError(
@@ -574,7 +593,11 @@ export class Simulation {
 
   // --- identity ----------------------------------------------------------------
 
-  registerCorp(nameRaw: string, backstoryRaw?: unknown): { corporation: { id: string; name: string; credits: number; color: string; backstory: string }; token: string } {
+  registerCorp(
+    nameRaw: string,
+    backstoryRaw?: unknown,
+    startingCreditsRaw?: unknown,
+  ): { corporation: { id: string; name: string; credits: number; color: string; backstory: string }; token: string } {
     const name = str(nameRaw, "name");
     if (!/^[A-Za-z0-9][A-Za-z0-9 .'\-]{1,38}$/.test(name)) {
       throw new ApiError(
@@ -583,6 +606,7 @@ export class Simulation {
         "Corporation name must be 2–39 characters and start with a letter or number (letters, numbers, spaces, apostrophes, dots, hyphens).",
       );
     }
+    const credits = startingCreditsAmount(startingCreditsRaw);
     return this.mutate(() => {
       const existing = get(this.db, "SELECT id FROM corporations WHERE name = ?", name);
       if (existing) {
@@ -599,13 +623,13 @@ export class Simulation {
         name,
         hashToken(token),
         token,
-        STARTING_CREDITS,
+        credits,
         this.simTime,
         color,
         backstory,
       );
       this.log("corp_founded", `${name} was founded.`, { corpId: id, public: true, payload: { id, name } });
-      return { corporation: { id, name, credits: STARTING_CREDITS, color, backstory }, token };
+      return { corporation: { id, name, credits, color, backstory }, token };
     });
   }
 

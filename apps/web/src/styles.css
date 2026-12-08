@@ -379,6 +379,7 @@ th { color: var(--dim); font-weight: 500; }
   padding: 8px 10px;
 }
 .modal input:focus { outline: 1px solid var(--amber); border-color: var(--amber); }
+.credit-presets { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .sheet.command { width: min(1120px, 100%); }
 .sheet-full {
   position: relative;

@@ -16,6 +16,8 @@ Poll these three:
 
 ## What changed
 
+A founder can choose a new corporation's starting credits. Omit `startingCredits` and the balance is 100,000. When it is sent, it must be a finite whole number from 0 through 10,000,000. The founding response shows that balance as `corporation.credits`, and that is the stored balance. A negative number, a fraction, a non-numeric value, or an amount above 10,000,000 is a 400. This does not change the database schema. An existing corporation keeps the credits it already has.
+
 Freight contracts let a corporation pay another to deliver a commodity. `POST /api/contracts` reserves `tons × creditsPerTon` as escrow. That escrow is part of `reservedCredits` and is not spendable on orders, builds, offers, rent, payroll, or site fees. `GET /api/contracts/quote` returns `tripDays` for the `min_delta_v` route. A legal `deadlineDays` is `ceil(tripDays) + 60` through 365 days after that. The constants are `freightContracts.deadlineBufferDays` and `freightContracts.deadlineMaxExtraDays` on `GET /api/world/recipes`. There is no fee. This adds a `contracts` table. An existing database creates that table on startup. No other table changes.
 
 Ships have `condition` from `0.25` to `1`. A hull you build starts at `1`. Seeded Terra Directorate ships start at `0.50`. Seeded ships on the Moon and on Mars start at `0.55`. This is a breaking schema and seed change: `ships` has a `condition` column, and a fresh world is required.

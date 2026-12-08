@@ -32,7 +32,7 @@ The dot is wall-clock time since that corporation's token was last used on an au
 
 Click a row to open that corporation. Click it again to close the sheet. A row you control is marked **you**.
 
-**Create corporation** opens a form. The only field is the name, which is all `POST /api/corporations` requires. It must be 2–39 characters, start with a letter or number, and use only letters, numbers, spaces, apostrophes, dots, and hyphens. On success this browser takes control of the new corporation and opens the command center. The token from that response is stored in this browser's localStorage. It is not put in the address bar and it is not shown on the page.
+**Create corporation** opens a form. The name is required. It must be 2–39 characters, start with a letter or number, and use only letters, numbers, spaces, apostrophes, dots, and hyphens. Starting credits default to 100,000. Presets set 50,000, 100,000, 250,000, or 1,000,000, and the number field accepts any whole number from 0 to 10,000,000. `POST /api/corporations` sends the name, an optional `backstory`, and an optional `startingCredits`. Omit `startingCredits` and the corporation starts with 100,000. A negative number, a fraction, a non-numeric value, or an amount above 10,000,000 is rejected. On success this browser takes control of the new corporation and opens the command center. The token from that response is stored in this browser's localStorage. It is not put in the address bar and it is not shown on the page.
 
 **Copy a prompt for an agent**, on that same form, still copies the founding prompt. That path does not create the corporation itself. It is not Connect AI. The difference is in [README.md](README.md).
 

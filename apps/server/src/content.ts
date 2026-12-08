@@ -17,6 +17,8 @@ export type Commodity = (typeof COMMODITIES)[number];
 
 export const FEE = 0.01;
 export const STARTING_CREDITS = 100_000;
+/** Inclusive cap for optional `startingCredits` when a corporation is founded. */
+export const MAX_STARTING_CREDITS = 10_000_000;
 
 /** Credits per tonne the local exchange uses as the starting mid on every body. */
 export const REFERENCE_PRICES: Record<Commodity, number> = {
