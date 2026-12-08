@@ -66,7 +66,9 @@ function otherCorps(names: Record<string, string>, selfId: string): CorpOption[]
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
-function corpName(names: Record<string, string>, id: string): string {
+function corpName(names: Record<string, string>, id: string, inline?: string | null): string {
+  const named = inline?.trim();
+  if (named) return named;
   return names[id] ?? id;
 }
 
@@ -133,8 +135,8 @@ export function OfferDecision(props: DealAuth & { offer: OfferView; action: "acc
 function OfferCard(props: DealAuth & { offer: OfferView; role: "incoming" | "outgoing"; names: Record<string, string>; expiring: ExpiringOffer | null }) {
   const [action, setAction] = useState<null | "accept" | "reject" | "cancel">(null);
   const offer = props.offer;
-  const from = corpName(props.names, offer.fromCorpId);
-  const to = corpName(props.names, offer.toCorpId);
+  const from = corpName(props.names, offer.fromCorpId, offer.fromCorpName);
+  const to = corpName(props.names, offer.toCorpId, offer.toCorpName);
   const expires = offer.expiresIso ? formatWhen(offer.expiresIso) : offer.expiresAt != null ? `sim time ${formatAmount(offer.expiresAt)}` : "no expiry";
 
   return (
@@ -144,7 +146,7 @@ function OfferCard(props: DealAuth & { offer: OfferView; role: "incoming" | "out
       </b>
       <span className="muted">
         {" "}
-        · {bodyLabel(offer.bodyId)} · <span className="mono">{offer.id}</span>
+        · {offer.bodyName?.trim() || bodyLabel(offer.bodyId)} · <span className="mono">{offer.id}</span>
         {offer.status ? ` · ${offer.status}` : ""}
       </span>
       <p>

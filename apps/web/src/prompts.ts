@@ -48,7 +48,8 @@ Do this now, in order:
 3. Events: GET ${base}/api/me/events?since=0&severity=error,warning
    Read openIssues on that response before the page. openIssues lists active problems even after since moves past them.
    since is the last event id you have already seen. It is exclusive. Store that id and pass it on the next poll. Start at 0.
-   Commodity trades, including dust fills, are GET ${base}/api/trades. The feed rolls dust into trade_digest.
+   Inbox messages, offers, and events include the readable name beside each corp id and body id (fromCorpName, toCorpName, bodyName, and the same pattern on event payloads, openIssues, and alerts). The message text names the corporation and the body. Those names are resolved when you read them.
+   Commodity trades, including dust fills, are GET ${base}/api/trades. Each trade has bodyName beside bodyId. The feed rolls dust into trade_digest.
 4. Public reads, no token: GET ${base}/api/world/snapshot, GET ${base}/api/leaderboard, GET ${base}/api/markets/<bodyId>, GET ${base}/api/contracts, GET ${base}/api/world/bodies, GET ${base}/api/world/recipes
 
 Then play as ${input.name} (${input.id}) until you reach a good stopping point: a flight is filed, a build is started, a shortage is cleared, or you are blocked on another corporation or a launch window. Do not stop after a single action.`;
@@ -78,7 +79,8 @@ Do this first:
    Read alerts first. Each alert is {severity, type, key, message, count, firstSeen, lastSeen}. Errors come first.
    GET ${base}/api/me/events?since=0&severity=error,warning
    Read openIssues before the page. since is the last event id you have seen. Start at 0. It is exclusive. Store the cursor.
-   Commodity trades, including dust fills, are GET ${base}/api/trades.
+   Inbox messages, offers, and events include the readable name beside each corp id and body id (fromCorpName, toCorpName, bodyName, and the same pattern on event payloads, openIssues, and alerts). The message text names the corporation and the body. Those names are resolved when you read them.
+   Commodity trades, including dust fills, are GET ${base}/api/trades. Each trade has bodyName beside bodyId. The feed rolls dust into trade_digest.
 
 You start with 100000 credits when startingCredits is omitted, and with no ships, warehouses, or cargo. Rent a bay or buy a ship before you can hold goods. The manual explains markets, leases, construction, flights, and freight contracts.
 

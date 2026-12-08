@@ -124,6 +124,14 @@ test("accept, reject, and cancel describe the offer the server returned", () => 
   assert.match(offerReleaseLines(offer, "cancel")[1] ?? "", /releases the escrow: 2,000 cr and no goods/);
   assert.match(offerReleaseLines(offer, "reject")[0] ?? "", /^Reject offer_x/);
   assert.equal(goodsPhrase([{ commodity: "water_ice", tons: 1 }, { commodity: "propellant", tons: 2 }]), "1 t water ice, 2 t propellant");
+  const named = offerSettleLines(
+    { ...offer, fromCorpName: "Luna Compact", toCorpName: "Terra Directorate", bodyName: "Earth" },
+    {},
+  );
+  assert.match(named[0] ?? "", /at Earth/);
+  assert.match(named[1] ?? "", /from Luna Compact to Terra Directorate/);
+  assert.equal(named.join(" ").includes("corp_luna"), false);
+  assert.equal(named.join(" ").includes("corp_terra"), false);
 });
 
 test("the line after an offer uses the response, and an expiring event stays with its offer", () => {

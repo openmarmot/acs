@@ -94,7 +94,9 @@ function fleetPlace(ship: FleetView): string {
   return ship.bodyId ? `Orbiting ${bodyLabel(ship.bodyId)}` : "Orbiting";
 }
 
-function corpLabel(names: Record<string, string>, id: string): string {
+function corpLabel(names: Record<string, string>, id: string, inline?: string | null): string {
+  const named = inline?.trim();
+  if (named) return named;
   return names[id] ?? id;
 }
 
@@ -525,8 +527,8 @@ export function CommandCenter(props: {
                     {(snap?.inbox ?? []).map((message) => (
                       <li key={message.id}>
                         <time>
-                          From {corpLabel(props.names, message.fromCorpId)}
-                          {message.bodyId ? ` · ${bodyLabel(message.bodyId)}` : ""}
+                          From {corpLabel(props.names, message.fromCorpId, message.fromCorpName)}
+                          {message.bodyId ? ` · ${message.bodyName?.trim() || bodyLabel(message.bodyId)}` : ""}
                           {message.iso ? ` · ${formatWhen(message.iso)}` : ""}
                         </time>
                         {message.text}
@@ -539,8 +541,8 @@ export function CommandCenter(props: {
                     {(snap?.sent ?? []).map((message) => (
                       <li key={message.id}>
                         <time>
-                          To {corpLabel(props.names, message.toCorpId)}
-                          {message.bodyId ? ` · ${bodyLabel(message.bodyId)}` : ""}
+                          To {corpLabel(props.names, message.toCorpId, message.toCorpName)}
+                          {message.bodyId ? ` · ${message.bodyName?.trim() || bodyLabel(message.bodyId)}` : ""}
                           {message.iso ? ` · ${formatWhen(message.iso)}` : ""}
                         </time>
                         {message.text}
