@@ -2477,6 +2477,11 @@ describe("acs world", () => {
     expect(lotBefore.tons).toBeCloseTo(27, 4);
     expect(lotBefore.reserved_tons).toBeCloseTo(19, 4);
     ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0 WHERE id = ?").run(tenant.id);
+    // The price-1 sell has to keep resting through the unpaid week. Listed exchange
+    // stock above twice the target posts no scarcity bid and no surplus bid for it.
+    // luxury_goods stays under target, so the book does not fall back to equal weights.
+    ctx.sim.db.prepare("DELETE FROM body_stock WHERE body_id = 'earth' AND commodity = 'refined_metals'").run();
+    ctx.sim.db.prepare("INSERT INTO body_stock (body_id, commodity, tons, reserved_tons) VALUES ('earth', 'refined_metals', 100000, 0)").run();
     ctx.sim.advance(7 * 86400);
     const reservedView = await ctx.app.inject({ method: "GET", url: `/api/leases/${reservedLeaseId}` });
     expect(reservedView.json().seizable).toBe(true);
@@ -4382,10 +4387,9 @@ describe("local exchange", () => {
     });
     expect(job.statusCode, job.body).toBe(200);
     ctx.sim.db.prepare("UPDATE corporations SET credits = 0, reserved_credits = 0 WHERE id = ?").run(poor.id);
-    // Quotes bid where local tonnes are short of target. Target is the site-cap base times taste
-    // and any demand event. Terra's seeded water plus this 40 t can clear a low taste, and a glut
-    // cuts the target again, so the purse goes to goods that are still short and water ice has no bid.
-    // Taste 1 and only this pile stay under that glut target. The day-end quote can then clear the fee.
+    // Quotes bid where listed tonnes are short of target. Unlisted warehouse piles do not count.
+    // Target is the site-cap base times taste and any demand event. Taste 1 and an empty exchange
+    // pile stay under that glut target, so the day-end quote can clear the fee.
     ctx.sim.db.prepare("UPDATE body_tastes SET taste = 1 WHERE body_id = 'earth' AND commodity = 'water_ice'").run();
     ctx.sim.db
       .prepare(
@@ -8086,16 +8090,16 @@ describe("exchange consumption, tastes, noise, and demand events", () => {
     const purseBefore = purseOf(ctx, bodyId).credits;
     const plants = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = ?").get(bodyId) as { n: number };
     const sites = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM sites WHERE body_id = ?").get(bodyId) as { n: number };
-    const corpVisible = (
+    const listed = (
       ctx.sim.db
         .prepare(
-          `SELECT COALESCE(SUM(l.tons - l.reserved_tons), 0) AS n
-           FROM lots l JOIN containers c ON c.id = l.container_id
-           WHERE c.body_id = ? AND l.commodity = ? AND c.kind IN ('warehouse_owner', 'bay')`,
+          `SELECT COALESCE(SUM(qty_remaining), 0) AS n
+           FROM orders
+           WHERE body_id = ? AND commodity = ? AND side = 'sell' AND status = 'open' AND exchange = 0`,
         )
         .get(bodyId, commodity) as { n: number }
     ).n;
-    // Cross one exchange day before this step's upkeep and production change local stock.
+    // Cross one exchange day before this step's upkeep and production change exchange stock.
     ctx.sim.db.prepare("UPDATE meta SET value = ? WHERE key = 'exchange_quoted_at'").run(String(ctx.sim.simTime - 86400));
     ctx.sim.advance(1);
     const factors = demandEventMultipliers(kind);
@@ -8104,7 +8108,7 @@ describe("exchange consumption, tastes, noise, and demand events", () => {
     const take = exchangeDailyConsumption(100, taste, factors.consumption);
     let expected = 100 - take;
     const target = exchangeTargetStock(siteCapsFor(bodyId).sites, commodity, taste, factors.target);
-    if ((EXCHANGE_OPENING_BODIES as readonly string[]).includes(bodyId) && commodity !== "luxury_goods" && corpVisible + expected < EXCHANGE_IMPORT_LINE * target) {
+    if ((EXCHANGE_OPENING_BODIES as readonly string[]).includes(bodyId) && commodity !== "luxury_goods" && listed + expected < EXCHANGE_IMPORT_LINE * target) {
       expected += EXCHANGE_IMPORT_FRACTION * target;
     }
     expect(exchangeTons(ctx, bodyId, commodity)).toBeCloseTo(expected, 4);
