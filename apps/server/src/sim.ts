@@ -60,7 +60,10 @@ import {
   MINE_DEPOSITS,
   MINE_OUTPUT,
   OFFER_EXPIRING_SOON_S,
+  EXCHANGE_DEPOT_BODIES,
+  EXCHANGE_DEPOT_COMMODITIES,
   EXCHANGE_IMPORT_FRACTION,
+  EXCHANGE_IMPORT_FRACTION_DEPOT,
   EXCHANGE_IMPORT_LINE,
   EXCHANGE_OPENING_BODIES,
   PARTS_PER_FACILITY_DAY,
@@ -118,6 +121,8 @@ import {
   exchangeStocksCommodity,
   exchangeTargetMid,
   exchangeTargetStock,
+  isDepotBody,
+  isDepotCommodity,
   isOpeningExchangeBody,
   isCommodity,
   mineCapFor,
@@ -130,6 +135,8 @@ import { ACTIVITY_WRITE_INTERVAL_MS } from "./activity.js";
 
 /** Set after opening stock is applied, so an existing world is topped up once and not on every boot. */
 const OPENING_EXCHANGE_STOCK_META = "exchange_opening_stock";
+/** Set after depot stock is applied, so an existing world is topped up once and not on every boot. */
+const DEPOT_EXCHANGE_STOCK_META = "exchange_depot_stock";
 /** Set after the home-body plants are considered, so an existing world gains each missing plant once. */
 const HOME_BODY_PLANTS_META = "home_body_plants";
 import { LEGACY_COLORS, isHexColor, nextCorpColor } from "./colors.js";
@@ -608,10 +615,11 @@ export class Simulation {
       // Existing worlds gain the new opening stock once. The book is reposted only
       // when tonnes were added, so a later restart does not refill a played market.
       const granted = this.ensureOpeningExchangeStock();
+      const depotGranted = this.ensureDepotExchangeStock();
       // Existing worlds gain any of the three home-body plants that are still missing,
       // once, and only while that body has a free bay and a free mine slot.
       this.ensureHomeBodyPlants();
-      if ((rolled || granted) && this.metaValue("exchange_quoted_at")) {
+      if ((rolled || granted || depotGranted) && this.metaValue("exchange_quoted_at")) {
         this.retireExchangeQuotes();
         this.postExchangeQuotes();
       }
@@ -4464,20 +4472,27 @@ export class Simulation {
   }
 
   /**
-   * Off-world import for a stocked legacy body. Tonnes appear and the purse is unchanged.
+   * Off-world import for a stocked legacy body, and for depot commodities on a depot.
+   * Tonnes appear and the purse is unchanged.
    * The caller already skipped inactive exchanges. Luxury goods are not imported.
    * The threshold and the tonnes use the live target, including taste and any demand event,
    * which is the same target the mid drifts toward. The threshold reads marketStock.
+   * A depot commodity uses EXCHANGE_IMPORT_FRACTION_DEPOT. Other commodities on a depot are skipped.
    */
   private importExchange(bodyId: string): void {
-    if (!isOpeningExchangeBody(bodyId)) return;
+    const opening = isOpeningExchangeBody(bodyId);
+    const depot = isDepotBody(bodyId);
+    if (!opening && !depot) return;
     for (const commodity of COMMODITIES) {
-      if (!exchangeStocksCommodity(commodity)) continue;
+      const depotGood = depot && isDepotCommodity(commodity);
+      const openingGood = opening && exchangeStocksCommodity(commodity) && !depotGood;
+      if (!depotGood && !openingGood) continue;
       const target = this.stockTarget(bodyId, commodity);
       if (!(target > 0)) continue;
       const visible = this.marketStock(bodyId, commodity);
       if (visible + 1e-9 >= target * EXCHANGE_IMPORT_LINE) continue;
-      const add = tons(target * EXCHANGE_IMPORT_FRACTION);
+      const fraction = depotGood ? EXCHANGE_IMPORT_FRACTION_DEPOT : EXCHANGE_IMPORT_FRACTION;
+      const add = tons(target * fraction);
       if (add > 1e-9) this.addBodyStock(bodyId, commodity, add, 0);
     }
   }
@@ -4670,20 +4685,38 @@ export class Simulation {
   }
 
   /**
+   * Raise one commodity to opening targetStock. Does not lower a pile already at or above it,
+   * and does not touch the purse. The target includes taste and no demand event, matching a fresh seed.
+   */
+  private topUpExchange(bodyId: string, commodity: Commodity): boolean {
+    const target = tons(exchangeTargetStock(siteCapsFor(bodyId).sites, commodity, this.tasteOf(bodyId, commodity), 1));
+    const have = this.readStock(bodyId, commodity).tons;
+    if (have + 1e-6 >= target) return false;
+    this.addBodyStock(bodyId, commodity, target - have, 0);
+    return true;
+  }
+
+  /**
    * Raise earth, mars, and the moon to opening stock. Does not lower a pile that is already
    * above that target, and does not touch luxury goods, frontier bodies, or the purse.
-   * The target includes taste and no demand event, matching a fresh seed.
    */
   private grantOpeningExchangeStock(): boolean {
     let changed = false;
     for (const bodyId of EXCHANGE_OPENING_BODIES) {
       for (const commodity of COMMODITIES) {
         if (!exchangeStocksCommodity(commodity)) continue;
-        const target = tons(exchangeTargetStock(siteCapsFor(bodyId).sites, commodity, this.tasteOf(bodyId, commodity), 1));
-        const have = this.readStock(bodyId, commodity).tons;
-        if (have + 1e-6 >= target) continue;
-        this.addBodyStock(bodyId, commodity, target - have, 0);
-        changed = true;
+        if (this.topUpExchange(bodyId, commodity)) changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /** Raise depot commodities on depot bodies to targetStock. Other commodities stay as they are. */
+  private grantDepotExchangeStock(): boolean {
+    let changed = false;
+    for (const bodyId of EXCHANGE_DEPOT_BODIES) {
+      for (const commodity of EXCHANGE_DEPOT_COMMODITIES) {
+        if (this.topUpExchange(bodyId, commodity)) changed = true;
       }
     }
     return changed;
@@ -4694,6 +4727,14 @@ export class Simulation {
     if (this.metaValue(OPENING_EXCHANGE_STOCK_META) === "1") return false;
     const changed = this.grantOpeningExchangeStock();
     this.setMeta(OPENING_EXCHANGE_STOCK_META, "1");
+    return changed;
+  }
+
+  /** One-time depot stock for a database that was seeded before depots existed. */
+  private ensureDepotExchangeStock(): boolean {
+    if (this.metaValue(DEPOT_EXCHANGE_STOCK_META) === "1") return false;
+    const changed = this.grantDepotExchangeStock();
+    this.setMeta(DEPOT_EXCHANGE_STOCK_META, "1");
     return changed;
   }
 
@@ -4764,6 +4805,7 @@ export class Simulation {
       for (const commodity of COMMODITIES) this.setMid(bodyId, commodity, REFERENCE_PRICES[commodity]);
     }
     this.ensureOpeningExchangeStock();
+    this.ensureDepotExchangeStock();
     this.setExchangeQuotedAt(this.simTime);
     this.postExchangeQuotes();
   }
@@ -5344,6 +5386,7 @@ export class Simulation {
     this.sweepExpired();
     const sites = [...bodies].sort().map((bodyId) => ({
       bodyId,
+      depot: isDepotBody(bodyId),
       inventory: this.inventoryMap(corpId, bodyId),
       containers: this.siteContainers(corpId, bodyId),
       freeStorageTons: tons(this.freeStorage(corpId, bodyId)),
@@ -5700,6 +5743,7 @@ export class Simulation {
     markets: Array<{
       bodyId: string;
       name: string;
+      depot: boolean;
       localExchange: {
         name: string;
         active: boolean;
@@ -5771,6 +5815,7 @@ export class Simulation {
       return {
         bodyId,
         name: tryBody(bodyId)?.name ?? bodyId,
+        depot: isDepotBody(bodyId),
         localExchange: {
           name: LOCAL_EXCHANGE_NAME,
           active: state.active,
@@ -6073,6 +6118,7 @@ export class Simulation {
     );
     return {
       bodyId,
+      depot: isDepotBody(bodyId),
       simTime: this.simTime,
       fee: FEE,
       feeNote: "The buyer pays this fraction of the notional on top of the trade price. The fee is destroyed. The resting order sets the price. Asset purchases use the same fraction on the ask price.",

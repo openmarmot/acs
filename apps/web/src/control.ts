@@ -213,6 +213,7 @@ export interface OwnedWarehouseView {
 
 export interface SiteView {
   bodyId: string;
+  depot: boolean;
   freeStorageTons: number;
   stock: CommodityStock[];
   leases: TenantLeaseView[];
@@ -790,6 +791,7 @@ export function parseBriefing(value: unknown): BriefingView | null {
         if (!bodyId) return null;
         return {
           bodyId,
+          depot: record.depot === true,
           freeStorageTons: asNumber(record.freeStorageTons) ?? 0,
           stock: stockForSite(record),
           leases: asArray(record.leases).map(parseTenantLease).filter((lease): lease is TenantLeaseView => lease !== null),

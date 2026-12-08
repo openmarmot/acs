@@ -153,6 +153,7 @@ test("briefing inventory merges reserved tonnes by order and drops any token", (
   assert.equal(view.corp.name, "Terra Directorate");
   assert.equal(view.corp.reservedCredits, 3636);
   assert.equal(view.alerts.length, 1);
+  assert.equal(view.sites[0]?.depot, false);
   const propellant = view.sites[0]?.stock.find((item) => item.commodity === "propellant");
   assert.ok(propellant);
   assert.equal(propellant.tons, 220);
@@ -178,6 +179,18 @@ test("briefing inventory merges reserved tonnes by order and drops any token", (
   assert.equal(view.offers.incoming[0]?.expiresIso, "2026-01-06T00:00:00.000Z");
   assert.equal(view.fleet[0]?.name, "Directorate Runner");
   assert.equal(freeCredits(view.corp.credits, view.corp.reservedCredits), 46364);
+});
+
+test("briefing keeps a depot mark only on the site that has one", () => {
+  const view = parseBriefing({
+    corp: { id: "corp_x", name: "Hopper Co", credits: 1 },
+    sites: [
+      { bodyId: "earth_l5", depot: true, freeStorageTons: 55, inventory: {} },
+      { bodyId: "earth", freeStorageTons: 0, inventory: {} },
+    ],
+  });
+  assert.equal(view?.sites.find((site) => site.bodyId === "earth_l5")?.depot, true);
+  assert.equal(view?.sites.find((site) => site.bodyId === "earth")?.depot, false);
 });
 
 test("a rejected briefing throws TokenRejected and does not echo the token", async () => {
