@@ -3082,9 +3082,9 @@ describe("facility sites and upkeep", () => {
       .prepare("SELECT message FROM events WHERE type = 'world' AND message LIKE '% placed %' ORDER BY id")
       .all() as Array<{ message: string }>;
     expect(placed.map((row) => row.message)).toEqual([
-      "Mars Authority placed Valles Biomass on mars (extractor_organics, capacity 8, condition 0.5).",
-      "Luna Compact placed Shackleton Machine Works on moon (factory_parts, capacity 4, condition 0.5).",
-      "Terra Directorate placed Quito Atelier on earth (factory_luxury, capacity 1.2, condition 0.45).",
+      "Mars Authority placed Valles Biomass on Mars (extractor_organics, capacity 8, condition 0.5).",
+      "Luna Compact placed Shackleton Machine Works on Moon (factory_parts, capacity 4, condition 0.5).",
+      "Terra Directorate placed Quito Atelier on Earth (factory_luxury, capacity 1.2, condition 0.45).",
     ]);
     second.sim.db.prepare("DELETE FROM meta WHERE key = 'home_body_plants'").run();
     await second.close();
@@ -3144,8 +3144,8 @@ describe("facility sites and upkeep", () => {
       .prepare("SELECT message, payload_json AS payload FROM events WHERE type = 'world' AND message LIKE 'Skipped %' ORDER BY id")
       .all() as Array<{ message: string; payload: string }>;
     expect(skips.map((row) => row.message)).toEqual([
-      "Skipped Valles Biomass on mars: organics mine cap is 1 and the count is 1.",
-      "Skipped Quito Atelier on earth: site cap is 18 and 18 sites are occupied.",
+      "Skipped Valles Biomass on Mars: organics mine cap is 1 and the count is 1.",
+      "Skipped Quito Atelier on Earth: site cap is 18 and 18 sites are occupied.",
     ]);
     expect(JSON.parse(skips[0]?.payload ?? "{}").reason).toBe("mine_cap");
     expect(JSON.parse(skips[1]?.payload ?? "{}").reason).toBe("site_cap");
@@ -6064,8 +6064,8 @@ describe("city amenity", () => {
     }>;
     const amenityNotes = events.filter((event) => event.type === "shortage" && event.message.includes("City amenities"));
     expect(amenityNotes.map((event) => event.message).sort()).toEqual([
-      "Bare Hab is short on biotech at ganymede. City amenities are unmet, so the resident mint is reduced. Stock biotech in local storage.",
-      "Bare Hab is short on electronics at ganymede. City amenities are unmet, so the resident mint is reduced. Stock electronics in local storage.",
+      "Bare Hab is short on biotech at Ganymede. City amenities are unmet, so the resident mint is reduced. Stock biotech in local storage.",
+      "Bare Hab is short on electronics at Ganymede. City amenities are unmet, so the resident mint is reduced. Stock electronics in local storage.",
     ]);
     expect(amenityNotes.every((event) => !event.message.includes("condition is falling"))).toBe(true);
 
@@ -6104,7 +6104,7 @@ describe("facility maintenance and legacy condition", () => {
       type: string;
       message: string;
     }>;
-    expect(events.some((event) => event.type === "shortage" && event.message.includes("machinery_parts") && event.message.includes("vesta"))).toBe(true);
+    expect(events.some((event) => event.type === "shortage" && event.message.includes("machinery_parts") && event.message.includes("Vesta"))).toBe(true);
     expect(events.some((event) => event.type === "shortage" && event.message.includes("life_support"))).toBe(false);
   });
 

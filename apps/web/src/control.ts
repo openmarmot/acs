@@ -324,8 +324,11 @@ export interface GoodLineView {
 export interface OfferView {
   id: string;
   fromCorpId: string;
+  fromCorpName?: string | null;
   toCorpId: string;
+  toCorpName?: string | null;
   bodyId: string;
+  bodyName?: string | null;
   creditsOffered: number;
   creditsRequested: number;
   goodsOffered: GoodLineView[];
@@ -345,8 +348,11 @@ export const MAX_OFFER_DAYS = 730.5;
 export interface MailView {
   id: string;
   fromCorpId: string;
+  fromCorpName?: string | null;
   toCorpId: string;
+  toCorpName?: string | null;
   bodyId: string | null;
+  bodyName?: string | null;
   text: string;
   iso: string;
 }
@@ -663,8 +669,11 @@ function parseOffer(raw: unknown): OfferView | null {
   return {
     id,
     fromCorpId,
+    fromCorpName: asString(row.fromCorpName),
     toCorpId,
+    toCorpName: asString(row.toCorpName),
     bodyId,
+    bodyName: asString(row.bodyName),
     creditsOffered: asNumber(row.creditsOffered) ?? 0,
     creditsRequested: asNumber(row.creditsRequested) ?? 0,
     goodsOffered: asArray(row.goodsOffered).map(parseGoodLine).filter((line): line is GoodLineView => line !== null),
@@ -808,8 +817,11 @@ function parseMail(raw: unknown): MailView | null {
   return {
     id,
     fromCorpId,
+    fromCorpName: asString(row.fromCorpName),
     toCorpId,
+    toCorpName: asString(row.toCorpName),
     bodyId: asString(row.bodyId),
+    bodyName: asString(row.bodyName),
     text: row.text,
     iso: asString(row.iso) ?? "",
   };
@@ -1405,9 +1417,9 @@ export function offerReservePreview(draft: OfferDraft, toName: string): string {
 }
 
 export function offerSettleLines(offer: OfferView, names: Record<string, string>): string[] {
-  const from = names[offer.fromCorpId] ?? offer.fromCorpId;
-  const to = names[offer.toCorpId] ?? offer.toCorpId;
-  const where = bodyName(offer.bodyId);
+  const from = offer.fromCorpName?.trim() || names[offer.fromCorpId] || offer.fromCorpId;
+  const to = offer.toCorpName?.trim() || names[offer.toCorpId] || offer.toCorpId;
+  const where = offer.bodyName?.trim() || bodyName(offer.bodyId);
   const expires = offer.expiresIso
     ? `Expires ${whenLabel(offer.expiresIso)}.`
     : offer.expiresAt != null
@@ -1425,7 +1437,7 @@ export function offerSettleLines(offer: OfferView, names: Record<string, string>
 export function offerReleaseLines(offer: OfferView, action: "reject" | "cancel"): string[] {
   const verb = action === "reject" ? "Reject" : "Cancel";
   return [
-    `${verb} ${offer.id} at ${bodyName(offer.bodyId)}.`,
+    `${verb} ${offer.id} at ${offer.bodyName?.trim() || bodyName(offer.bodyId)}.`,
     `This releases the escrow: ${formatAmount(offer.reservedCredits)} cr and ${goodsPhrase(offer.reservedGoods)}.`,
   ];
 }

@@ -379,7 +379,7 @@ const routes: ApiRoute[] = [
     path: "/api/trades",
     authRequired: false,
     summary:
-      "Commodity fills, newest first, including dust fills that the event feed rolls into trade_digest. Filter with bodyId, commodity, corpId (buyer or seller), since (sim time), and limit (default 100, max 500).",
+      "Commodity fills, newest first, including dust fills that the event feed rolls into trade_digest. Filter with bodyId, commodity, corpId (buyer or seller), since (sim time), and limit (default 100, max 500). Each row has bodyName beside bodyId. buyerName and sellerName are the current names when the id is set, and the stored exchange name when that side is the local exchange.",
     exampleRequest: { query: { bodyId: "earth", commodity: "water_ice", corpId: "corp_x", since: 0, limit: 100 } },
     exampleResponse: {
       trades: [
@@ -387,8 +387,9 @@ const routes: ApiRoute[] = [
           id: 9,
           simTime: 820454400,
           iso: "2026-01-01T00:00:00.000Z",
-          message: "Helios Mining bought 2 t of water_ice from Terra Directorate at earth.",
+          message: "Helios Mining bought 2 t of water_ice from Terra Directorate at Earth.",
           bodyId: "earth",
+          bodyName: "Earth",
           commodity: "water_ice",
           tons: 2,
           price: 80,
@@ -569,7 +570,7 @@ const routes: ApiRoute[] = [
     path: "/api/me/briefing",
     authRequired: true,
     summary:
-      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, alerts, and recentEvents. alerts are {severity, type, key, message, count, firstSeen, lastSeen}, errors first. recentEvents is the last 20 warning and error events. corp has credits, unpaidFees, spendingBlocked, backstory, residents, residentCount, payrollPerDay, payrollPerPersonDay, and payrollBodies. Residents are effective city residents, round(capacity × condition), grouped by body with each city's name and count. payrollBodies include residents and laborPoolCovered. backstory is the persona, or an empty string. unpaidFees covers site fees and payroll the local exchange has not received. reservedCredits includes open buy orders, credit offers, and freight-contract escrow. A new buy or offer must leave 3 days of site fees and payroll unreserved. creditReservations lists those with kind order, offer, or contract. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
+      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, alerts, and recentEvents. alerts are {severity, type, key, message, count, firstSeen, lastSeen}, errors first, plus bodyName or fromCorpName beside any body or corp id on that alert. recentEvents is the last 20 warning and error events, with the same names. Offers include fromCorpName, toCorpName, and bodyName. Mail includes fromCorpName, toCorpName, and bodyName (null when bodyId is null). Names are looked up when you read them. corp has credits, unpaidFees, spendingBlocked, backstory, residents, residentCount, payrollPerDay, payrollPerPersonDay, and payrollBodies. Residents are effective city residents, round(capacity × condition), grouped by body with each city's name and count. payrollBodies include residents and laborPoolCovered. backstory is the persona, or an empty string. unpaidFees covers site fees and payroll the local exchange has not received. reservedCredits includes open buy orders, credit offers, and freight-contract escrow. A new buy or offer must leave 3 days of site fees and payroll unreserved. creditReservations lists those with kind order, offer, or contract. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
     exampleRequest: { headers: token },
     exampleResponse: {
       fleet: [{ id: "ship_x", name: "Runner", state: "orbiting", bodyId: "earth", from: null, to: null, tank: 80, cargo: 4, capacity: 50, dryMass: 40 }],
@@ -580,7 +581,7 @@ const routes: ApiRoute[] = [
           severity: "warning",
           type: "reservation_starving_plant",
           key: "reserve:fac_x:water_ice:order_x",
-          message: "Peak Electrolysis idle: needs 9.6 t water_ice, 80 t reserved by your ask order_x",
+          message: "Peak Electrolysis at Earth idle: needs 9.6 t water_ice, 80 t reserved by your ask order_x",
           count: 4,
           firstSeen: 820454400,
           lastSeen: 820454400,
@@ -623,7 +624,7 @@ const routes: ApiRoute[] = [
     path: "/api/me/events",
     authRequired: true,
     summary:
-      "Your feed, oldest first. since is exclusive over the events you can see. severity, types, and exclude are comma-separated filters. limit defaults to 200 and caps at 500. openIssues lists active warnings and errors with count, firstSeen, and lastSeen, ignoring since. Read openIssues and briefing alerts before paging. Commodity fills, including dust, are on GET /api/trades.",
+      "Your feed, oldest first. since is exclusive over the events you can see. severity, types, and exclude are comma-separated filters. limit defaults to 200 and caps at 500. openIssues lists active warnings and errors with count, firstSeen, and lastSeen, ignoring since, and includes the readable name beside any corp or body id (bodyName beside bodyId, fromCorpName beside fromCorpId). Read openIssues and briefing alerts before paging. Each event payload does the same, and participantNames matches participants. The message text names the corporation and the body. Names are looked up when you read them. Commodity fills, including dust, are on GET /api/trades.",
     exampleRequest: { headers: token, query: { since: 0, severity: "error,warning", limit: 200 } },
     exampleResponse: {
       events: [
@@ -632,7 +633,7 @@ const routes: ApiRoute[] = [
           simTime: 820454400,
           type: "reservation_starving_plant",
           severity: "warning",
-          message: "Peak Electrolysis idle: needs 9.6 t water_ice, 80 t reserved by your ask order_x",
+          message: "Peak Electrolysis at Earth idle: needs 9.6 t water_ice, 80 t reserved by your ask order_x",
           count: 4,
           eventKey: "reserve:fac_x:water_ice:order_x",
           firstSeen: 820368000,
@@ -656,9 +657,24 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/messages",
     authRequired: true,
-    summary: "Inbox, or box=sent for mail you sent.",
+    summary: "Inbox, or box=sent for mail you sent. Each note has fromCorpName, toCorpName, and bodyName beside the ids. bodyName is null when bodyId is null. Names are looked up when you read them.",
     exampleRequest: { headers: token, query: { box: "sent" } },
-    exampleResponse: { box: "sent", messages: [{ id: "msg_x", fromCorpId: "corp_a", toCorpId: "corp_b", text: "Propellant is on the pad.", simTime: 820454400 }] },
+    exampleResponse: {
+      box: "sent",
+      messages: [
+        {
+          id: "msg_x",
+          fromCorpId: "corp_a",
+          fromCorpName: "Helios Mining",
+          toCorpId: "corp_b",
+          toCorpName: "Luna Compact",
+          bodyId: "earth",
+          bodyName: "Earth",
+          text: "Propellant is on the pad.",
+          simTime: 820454400,
+        },
+      ],
+    },
   },
   {
     method: "POST",
@@ -868,7 +884,19 @@ const routes: ApiRoute[] = [
     summary:
       "Escrow an offer. expiresAt can be up to about 2 game-years out. Default is 5 game-days. Goods you would receive must fit after the goods you offer leave. Propellant fits in your warehouse, a bay, or a parked tank. Other commodities fit in your warehouse, a bay, or a parked hold.",
     exampleRequest: { headers: json, body: { toCorpId: "corp_other", bodyId: "earth", creditsOffered: 2000, goodsRequested: [{ commodity: "propellant", tons: 5 }] } },
-    exampleResponse: { id: "offer_x", status: "open", expiresAt: 820886400, reservedCredits: 2000, reservedGoods: [] },
+    exampleResponse: {
+      id: "offer_x",
+      fromCorpId: "corp_a",
+      fromCorpName: "Helios Mining",
+      toCorpId: "corp_other",
+      toCorpName: "Luna Compact",
+      bodyId: "earth",
+      bodyName: "Earth",
+      status: "open",
+      expiresAt: 820886400,
+      reservedCredits: 2000,
+      reservedGoods: [],
+    },
   },
   {
     method: "POST",
