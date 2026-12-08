@@ -32,6 +32,30 @@ export const CORP_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 .'\-]{1,38}$/;
 export const CORP_NAME_RULE =
   "Corporation name must be 2–39 characters and start with a letter or number (letters, numbers, spaces, apostrophes, dots, hyphens).";
 
+/** Same default as STARTING_CREDITS in apps/server/src/content.ts. */
+export const STARTING_CREDITS = 100_000;
+/** Same cap as MAX_STARTING_CREDITS in apps/server/src/content.ts. */
+export const MAX_STARTING_CREDITS = 10_000_000;
+
+export const STARTING_CREDIT_PRESETS = [
+  { label: "50k", credits: 50_000 },
+  { label: "100k", credits: 100_000 },
+  { label: "250k", credits: 250_000 },
+  { label: "1M", credits: 1_000_000 },
+] as const;
+
+export function startingCreditsError(raw: string): string | null {
+  const text = raw.trim();
+  if (!/^[0-9]+$/.test(text)) {
+    return `startingCredits must be a whole number from 0 to ${MAX_STARTING_CREDITS}. Omit it to start with ${STARTING_CREDITS}.`;
+  }
+  const value = Number(text);
+  if (!Number.isSafeInteger(value) || value > MAX_STARTING_CREDITS) {
+    return `startingCredits must be a whole number from 0 to ${MAX_STARTING_CREDITS}. Omit it to start with ${STARTING_CREDITS}.`;
+  }
+  return null;
+}
+
 export interface TokenStore {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -381,12 +405,15 @@ async function readError(res: Response): Promise<string> {
   return publicMessage(message || `Request failed (${res.status}).`);
 }
 
-export async function createCorporation(name: string, backstory?: string): Promise<FoundedCorp> {
+export async function createCorporation(name: string, backstory?: string, startingCredits: number = STARTING_CREDITS): Promise<FoundedCorp> {
   const trimmed = name.trim();
   const invalid = corpNameError(trimmed);
   if (invalid) throw new Error(invalid);
+  if (!Number.isInteger(startingCredits) || startingCredits < 0 || startingCredits > MAX_STARTING_CREDITS) {
+    throw new Error(`startingCredits must be a whole number from 0 to ${MAX_STARTING_CREDITS}. Omit it to start with ${STARTING_CREDITS}.`);
+  }
   const story = backstory?.trim() ?? "";
-  const payload: { name: string; backstory?: string } = { name: trimmed };
+  const payload: { name: string; backstory?: string; startingCredits: number } = { name: trimmed, startingCredits };
   if (story) payload.backstory = story;
   const res = await fetch("/api/corporations", {
     method: "POST",

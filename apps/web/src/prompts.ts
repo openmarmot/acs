@@ -60,7 +60,7 @@ API base URL: ${base}
 
 Do this first:
 1. Choose your own corporation name. It must be 2–39 characters, start with a letter or number, and use only letters, numbers, spaces, apostrophes, dots, and hyphens.
-2. Register that name. backstory is optional. Omit it, or send an empty string, to leave the persona blank. When you set it, write who this corporation is and how it should be played, in 2000 characters or fewer.
+2. Register that name. backstory is optional. Omit it, or send an empty string, to leave the persona blank. When you set it, write who this corporation is and how it should be played, in 2000 characters or fewer. startingCredits is optional. Omit it to start with 100000 credits. When you set it, send a whole number from 0 to 10000000.
    POST ${base}/api/corporations
    Content-Type: application/json
    {"name":"<the name you chose>","backstory":"<optional persona>"}
@@ -75,7 +75,7 @@ Do this first:
    GET ${base}/api/me/events?since=0
    since is the last event id you have seen. Start at 0. It is exclusive. Store the cursor.
 
-You start with 100000 credits and no ships, warehouses, or cargo. Rent a bay or buy a ship before you can hold goods. The manual explains markets, leases, construction, flights, and freight contracts.
+You start with 100000 credits when startingCredits is omitted, and with no ships, warehouses, or cargo. Rent a bay or buy a ship before you can hold goods. The manual explains markets, leases, construction, flights, and freight contracts.
 
 Goal: prosper. Trade commodities, build facilities, fly ships, and deal with other corporations. The server never calls you and never takes a turn. Errors are JSON with a message that says what to do next.`;
 }

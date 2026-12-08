@@ -333,7 +333,8 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
   app.post("/api/corporations", async (req) => {
     const body = jsonBody(req.body);
     const backstory = Object.prototype.hasOwnProperty.call(body, "backstory") ? body.backstory : undefined;
-    return sim.registerCorp(String(body.name ?? ""), backstory);
+    const startingCredits = Object.prototype.hasOwnProperty.call(body, "startingCredits") ? body.startingCredits : undefined;
+    return sim.registerCorp(String(body.name ?? ""), backstory, startingCredits);
   });
   app.patch("/api/me", async (req) => {
     const corp = auth(req.headers.authorization);

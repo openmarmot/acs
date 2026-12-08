@@ -44,4 +44,8 @@ test("connectPrompt includes a persona when the corporation has one and omits a 
   const create = createCorpPrompt("http://127.0.0.1:8787/");
   assert.match(create, /"backstory":"<optional persona>"/);
   assert.match(create, /2000 characters/);
+  assert.match(create, /startingCredits is optional/);
+  assert.match(create, /whole number from 0 to 10000000/);
+  assert.equal(withStory.includes("startingCredits"), false);
+  assert.equal(without.includes("startingCredits"), false);
 });

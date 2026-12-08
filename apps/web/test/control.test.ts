@@ -7,6 +7,7 @@ import {
   TokenRejected,
   clearControl,
   corpNameError,
+  startingCreditsError,
   freeCredits,
   loadCommand,
   lockSummary,
@@ -74,6 +75,18 @@ test("corporation names follow the server rule", () => {
 
 const CORP_NAME_VISIBLE =
   "Corporation name must be 2–39 characters and start with a letter or number (letters, numbers, spaces, apostrophes, dots, hyphens).";
+
+test("starting credits accept a whole number in range and reject the rest", () => {
+  assert.equal(startingCreditsError("100000"), null);
+  assert.equal(startingCreditsError(" 0 "), null);
+  assert.equal(startingCreditsError("10000000"), null);
+  assert.equal(startingCreditsError("250000"), null);
+  assert.match(startingCreditsError(""), /whole number/);
+  assert.match(startingCreditsError("-1"), /whole number/);
+  assert.match(startingCreditsError("250000.5"), /whole number/);
+  assert.match(startingCreditsError("lots"), /whole number/);
+  assert.match(startingCreditsError("10000001"), /whole number/);
+});
 
 test("public errors lose a bearer token", () => {
   const secret = `acs_${"cd".repeat(24)}`;
