@@ -4073,17 +4073,24 @@ export class Simulation {
     else run(this.db, "INSERT INTO body_mids (body_id, commodity, mid_price) VALUES (?, ?, ?)", bodyId, commodity, price);
   }
 
-  /** Unreserved warehouse and bay tonnes plus the exchange's own tonnes, including tonnes on its ask. */
-  private localUnreserved(bodyId: string, commodity: string): number {
-    const corp = get<{ n: number }>(
+  /**
+   * Tonnes anyone can buy on this body right now.
+   * The exchange's own body_stock counts once, including tonnes reserved on its asks.
+   * Those asks are that pile, so they are not added again as orders.
+   * Open corporation sell orders add their remaining tonnes.
+   * Unlisted warehouse, bay, and tank lots do not. Offers and contracts do not.
+   */
+  private marketStock(bodyId: string, commodity: string): number {
+    const held = this.readStock(bodyId, commodity);
+    const listed = get<{ n: number }>(
       this.db,
-      `SELECT COALESCE(SUM(l.tons - l.reserved_tons), 0) AS n
-       FROM lots l JOIN containers c ON c.id = l.container_id
-       WHERE c.body_id = ? AND l.commodity = ? AND c.kind IN ('warehouse_owner', 'bay')`,
+      `SELECT COALESCE(SUM(qty_remaining), 0) AS n
+       FROM orders
+       WHERE body_id = ? AND commodity = ? AND side = 'sell' AND status = 'open' AND exchange = 0`,
       bodyId,
       commodity,
     );
-    return tons(Math.max(0, corp?.n ?? 0) + this.readStock(bodyId, commodity).tons);
+    return tons(Math.max(0, held.tons) + Math.max(0, listed?.n ?? 0));
   }
 
   private metaValue(key: string): string | null {
@@ -4222,7 +4229,7 @@ export class Simulation {
    * Off-world import for a stocked legacy body. Tonnes appear and the purse is unchanged.
    * The caller already skipped inactive exchanges. Luxury goods are not imported.
    * The threshold and the tonnes use the live target, including taste and any demand event,
-   * which is the same target the mid drifts toward.
+   * which is the same target the mid drifts toward. The threshold reads marketStock.
    */
   private importExchange(bodyId: string): void {
     if (!isOpeningExchangeBody(bodyId)) return;
@@ -4230,7 +4237,7 @@ export class Simulation {
       if (!exchangeStocksCommodity(commodity)) continue;
       const target = this.stockTarget(bodyId, commodity);
       if (!(target > 0)) continue;
-      const visible = this.localUnreserved(bodyId, commodity);
+      const visible = this.marketStock(bodyId, commodity);
       if (visible + 1e-9 >= target * EXCHANGE_IMPORT_LINE) continue;
       const add = tons(target * EXCHANGE_IMPORT_FRACTION);
       if (add > 1e-9) this.addBodyStock(bodyId, commodity, add, 0);
@@ -4287,7 +4294,7 @@ export class Simulation {
       for (const commodity of COMMODITIES) {
         const reference = REFERENCE_PRICES[commodity];
         const mid = this.midPrice(bodyId, commodity);
-        const target = exchangeTargetMid(reference, this.stockTarget(bodyId, commodity), this.localUnreserved(bodyId, commodity));
+        const target = exchangeTargetMid(reference, this.stockTarget(bodyId, commodity), this.marketStock(bodyId, commodity));
         const drifted = driftExchangeMid(mid, target);
         const noisy = drifted * exchangeNoiseFactor(rng.next());
         this.setMid(bodyId, commodity, tons(clampExchangeMid(reference, noisy)));
@@ -4336,7 +4343,7 @@ export class Simulation {
     const bidFactor = exchangeWealthBidFactor(purse.credits, siteCapsFor(bodyId).sites);
     const rows = COMMODITIES.map((commodity) => {
       const target = this.stockTarget(bodyId, commodity);
-      const stock = this.localUnreserved(bodyId, commodity);
+      const stock = this.marketStock(bodyId, commodity);
       return { commodity, target, stock, scarcity: Math.max(0, target - stock) };
     });
     let weightSum = rows.reduce((sum, row) => sum + row.scarcity, 0);
