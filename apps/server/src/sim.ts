@@ -457,6 +457,54 @@ const SEVERITY_BY_TYPE: Record<string, Severity> = {
 
 const REJECTION_CODES = new Set(["insufficient_propellant", "insufficient_credits", "credits_negative"]);
 
+/**
+ * Actions assertCanSpend refuses while credits are below 0, and actions that
+ * stay open. Briefing `blockedActions` / `allowedActions` are this table, so
+ * the error and the briefing cannot list different gates.
+ */
+export const SPEND_ACTION_TABLE = {
+  buy: "blocked",
+  build: "blocked",
+  buy_asset: "blocked",
+  credit_offer: "blocked",
+  post_contract: "blocked",
+  sell: "allowed",
+  cancel_order: "allowed",
+  cancel_launch: "allowed",
+  read_markets: "allowed",
+  read_briefing: "allowed",
+} as const;
+
+export type SpendAction = keyof typeof SPEND_ACTION_TABLE;
+export type BlockedSpendAction = {
+  [K in SpendAction]: (typeof SPEND_ACTION_TABLE)[K] extends "blocked" ? K : never;
+}[SpendAction];
+
+export function spendActions(gate: "blocked" | "allowed"): SpendAction[] {
+  return (Object.keys(SPEND_ACTION_TABLE) as SpendAction[]).filter((action) => SPEND_ACTION_TABLE[action] === gate);
+}
+
+/** Credits below 0, with the same tolerance the rest of the ledger uses. Exactly 0 is not blocked. */
+export function creditsAreNegative(credits: number): boolean {
+  return credits < -1e-9;
+}
+
+export function neededToUnblock(credits: number): number {
+  return tons(Math.max(0, -credits));
+}
+
+/** One sentence for every negative-credit refusal and for the credits_negative event. */
+export function creditsNegativeMessage(credits: number): string {
+  return `Can't spend: credits are ${credits}. Buys, builds, credit offers and new contracts are paused until credits are above 0. Selling, cancelling orders, and all market and briefing reads still work.`;
+}
+
+export function creditBlockDetails(
+  credits: number,
+  reservedCredits: number,
+): { credits: number; reservedCredits: number; neededToUnblock: number } {
+  return { credits, reservedCredits, neededToUnblock: neededToUnblock(credits) };
+}
+
 const EVENT_SQL =
   "id, sim_time, type, message, payload_json AS payload, public, participants_json, event_key, count, first_seen, last_seen, severity, open";
 
@@ -1357,7 +1405,7 @@ export class Simulation {
         );
       }
       const reserve = quantity * price * (1 + FEE);
-      this.assertCanSpend(corp, reserve, `This buy reserves ${reserve.toFixed(2)} cr.`);
+      this.assertCanSpend(corp, reserve, "buy");
       const freeCredits = corp.credits - corp.reserved_credits;
       if (freeCredits + 1e-6 < reserve) {
         throw new ApiError(
@@ -1673,10 +1721,10 @@ export class Simulation {
       if (open) continue;
       if (row.side === "buy") {
         buyCorps.add(row.corp_id);
-        if (this.belowRunway(row.corp_id)) {
-          paused.add(row.corp_id);
-          continue;
-        }
+        const negative = creditsAreNegative(this.requireCorp(row.corp_id).credits);
+        if (this.belowRunway(row.corp_id)) paused.add(row.corp_id);
+        // Negative credits are reported on the standing order. Do not log a rejection every tick.
+        if (negative || paused.has(row.corp_id)) continue;
       }
       const have = this.available(row.corp_id, row.body_id, row.commodity);
       try {
@@ -2140,7 +2188,7 @@ export class Simulation {
     if (sellerId === corpId) throw new ApiError(400, "own_asset", "You already own that. Unlist it with POST /api/assets/unlist, or POST /api/assets/list with price null.");
     const fee = tons(price * FEE);
     const buyerPaid = tons(price + fee);
-    this.assertCanSpend(buyer, buyerPaid, `${label} costs ${price} cr plus ${fee.toFixed(2)} cr exchange fee.`);
+    this.assertCanSpend(buyer, buyerPaid, "buy_asset");
     const freeCredits = buyer.credits - buyer.reserved_credits;
     if (buyerPaid > 1e-9 && freeCredits + 1e-6 < buyerPaid) {
       const unpaid = tons(Math.max(0, buyer.unpaid_fees ?? 0));
@@ -2337,10 +2385,10 @@ export class Simulation {
   }
 
   /** credits >= 0 after the cost, and the unreserved balance covers it. */
-  private requireSpend(corp: Corp, cost: number, action: string): void {
+  private requireSpend(corp: Corp, cost: number, action: string, gate: BlockedSpendAction): void {
     const charge = tons(cost);
     if (charge <= 1e-9) return;
-    this.assertCanSpend(corp, charge, action);
+    this.assertCanSpend(corp, charge, gate);
     const freeCredits = tons(corp.credits - corp.reserved_credits);
     if (freeCredits + 1e-6 < charge) {
       const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
@@ -2417,12 +2465,12 @@ export class Simulation {
       }
     }
     const corp = this.requireCorp(corpId);
-    this.requireSpend(corp, creditsPaid, `${recipeId} costs ${creditsPaid} cr.`);
+    this.requireSpend(corp, creditsPaid, `${recipeId} costs ${creditsPaid} cr.`, "build");
     if (yard && shortfall > 0) {
       const owner = this.requireCorp(yard.owner_corp_id);
       const action = `${yard.name} posts ${recipe.shipClass} at ${creditsPaid} cr, under the fixed build cost of ${fixed} cr. The owner must cover ${shortfall} cr.`;
       try {
-        this.requireSpend(owner, shortfall, action);
+        this.requireSpend(owner, shortfall, action, "build");
       } catch (error) {
         if (error instanceof ApiError) {
           throw new ApiError(400, "yard_shortfall", `${error.message} The order was refused and nothing was charged.`, error.details);
@@ -2809,7 +2857,7 @@ export class Simulation {
     }
     const expiresAt = this.offerExpiry(input.expiresAt);
     const corp = this.requireCorp(corpId);
-    this.assertCanSpend(corp, creditsOffered, `Offering ${creditsOffered} cr.`);
+    this.assertCanSpend(corp, creditsOffered, "credit_offer");
     if (creditsOffered > 1e-9 && corp.credits - corp.reserved_credits + 1e-6 < creditsOffered) {
       const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
       throw new ApiError(
@@ -2884,7 +2932,7 @@ export class Simulation {
     const offered = JSON.parse(offer.goods_offered_json) as GoodLine[];
     const requested = JSON.parse(offer.goods_requested_json) as GoodLine[];
     const accepter = this.requireCorp(corpId);
-    this.assertCanSpend(accepter, offer.credits_requested, `Accepting requires ${offer.credits_requested} cr.`);
+    this.assertCanSpend(accepter, offer.credits_requested, "credit_offer");
     if (offer.credits_requested > 1e-9 && accepter.credits - accepter.reserved_credits + 1e-6 < offer.credits_requested) {
       const unpaid = tons(Math.max(0, accepter.unpaid_fees ?? 0));
       throw new ApiError(
@@ -3226,7 +3274,7 @@ export class Simulation {
     const escrow = tons(qty * rate);
     const corp = this.requireCorp(corpId);
     const action = `This contract reserves ${escrow.toFixed(2)} cr (${qty} t at ${rate} cr/t).`;
-    this.requireSpend(corp, escrow, action);
+    this.requireSpend(corp, escrow, action, "post_contract");
     const freeCredits = tons(corp.credits - corp.reserved_credits);
     if (freeCredits + 1e-6 < escrow) {
       throw new ApiError(
@@ -3736,27 +3784,15 @@ export class Simulation {
     run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(corp.credits - cost), corp.id);
   }
 
-  /** credits >= 0 and the balance after this cost stays >= 0. Free-credit checks stay at the caller. */
-  private assertCanSpend(corp: Corp, cost: number, action: string): void {
+  /**
+   * Refuse a table action while credits are below 0. A positive or zero balance
+   * that cannot cover the cost is left to the caller, as insufficient_credits.
+   */
+  private assertCanSpend(corp: Corp, cost: number, action: BlockedSpendAction): void {
+    if (SPEND_ACTION_TABLE[action] !== "blocked") return;
     if (cost <= 1e-9) return;
-    const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
-    if (corp.credits < -1e-9) {
-      throw new ApiError(
-        400,
-        "credits_negative",
-        `${action} Spending is blocked because credits are ${corp.credits.toFixed(2)}, below 0. Unpaid site fees are ${unpaid.toFixed(2)} cr. Incoming credits pay those fees first.`,
-        { credits: corp.credits, unpaidFees: unpaid, cost },
-      );
-    }
-    const after = tons(corp.credits - cost);
-    if (after < -1e-9) {
-      throw new ApiError(
-        400,
-        "credits_negative",
-        `${action} That would leave credits at ${after.toFixed(2)}, below 0. Credits are ${corp.credits.toFixed(2)} and unpaid site fees are ${unpaid.toFixed(2)} cr.`,
-        { credits: corp.credits, unpaidFees: unpaid, cost, balanceAfter: after },
-      );
-    }
+    if (!creditsAreNegative(corp.credits)) return;
+    throw new ApiError(400, "credits_negative", creditsNegativeMessage(corp.credits), creditBlockDetails(corp.credits, corp.reserved_credits));
   }
 
   private arrearsSentence(kind: "site fees" | "payroll", corp: Corp, nextUnpaid: number, charged: number, paid: number): string {
@@ -5680,7 +5716,7 @@ export class Simulation {
         credits: corp.credits,
         reservedCredits: corp.reserved_credits,
         unpaidFees: tons(Math.max(0, corp.unpaid_fees ?? 0)),
-        spendingBlocked: corp.credits <= 1e-9,
+        spending: this.spendingView(corp),
         creditReservations,
         goodsReservations,
         population: this.population(corp.id),
@@ -7168,6 +7204,27 @@ export class Simulation {
     });
   }
 
+  private spendingView(corp: Corp):
+    | { blocked: false }
+    | {
+        blocked: true;
+        reason: "credits_negative";
+        credits: number;
+        neededToUnblock: number;
+        blockedActions: SpendAction[];
+        allowedActions: SpendAction[];
+      } {
+    if (!creditsAreNegative(corp.credits)) return { blocked: false };
+    return {
+      blocked: true,
+      reason: "credits_negative",
+      credits: corp.credits,
+      neededToUnblock: neededToUnblock(corp.credits),
+      blockedActions: spendActions("blocked"),
+      allowedActions: spendActions("allowed"),
+    };
+  }
+
   private standingView(row: StandingRow): unknown {
     const have = this.available(row.corp_id, row.body_id, row.commodity);
     const open = get<Order>(this.db, "SELECT * FROM orders WHERE standing_id = ? AND status = 'open'", row.id);
@@ -7176,6 +7233,8 @@ export class Simulation {
     if (row.side === "buy") {
       if (have >= row.target_tons - 1e-6) {
         reason = "inventory is already at or above targetTons";
+      } else if (!open && creditsAreNegative(this.requireCorp(row.corp_id).credits)) {
+        reason = creditsNegativeMessage(this.requireCorp(row.corp_id).credits);
       } else {
         const ask = get<Order>(
           this.db,
@@ -8389,7 +8448,7 @@ export class Simulation {
 
   private syncCreditStates(): void {
     for (const corp of all<Corp>(this.db, "SELECT * FROM corporations")) {
-      const blocked = corp.credits <= 1e-9;
+      const blocked = creditsAreNegative(corp.credits);
       this.observeIssue({
         type: "credits_negative",
         key: `credits_negative:${corp.id}`,
@@ -8397,9 +8456,9 @@ export class Simulation {
         active: blocked,
         refresh: false,
         severity: "error",
-        message: `${corp.name} credits are ${corp.credits.toFixed(2)} cr. Spending is blocked.`,
-        resolvedMessage: `${corp.name} credits are back above 0. Spending is allowed.`,
-        payload: { credits: corp.credits },
+        message: creditsNegativeMessage(corp.credits),
+        resolvedMessage: `${corp.name} credits are ${corp.credits}. Buys, builds, credit offers, and new contracts can spend again.`,
+        payload: creditBlockDetails(corp.credits, corp.reserved_credits),
       });
     }
   }
