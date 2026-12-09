@@ -1,6 +1,6 @@
 import { simTimeToIso } from "@acs/astro";
 import { bodyChoiceLabel } from "./format";
-import { KindBadge, kindOf } from "./kindBadge";
+import { DepotMark, KindBadge, kindOf } from "./kindBadge";
 import { useEffect, useMemo, useState } from "react";
 import { BarChart, ChartFrame, DepthChart, LineChart, Sparkline, type LineSeries } from "./charts";
 import { commodityLabel, formatCredits } from "./control";
@@ -262,6 +262,7 @@ function MatrixTable(props: {
                     <button type="button" className="rowbtn namebtn" onClick={() => props.onSelect(cell)}>
                     {cell.bodyName}
                     <KindBadge kind={kindOf(cell.bodyId)} />
+                    {cell.depot && <DepotMark />}
                     {!cell.active && (
                       <span className="muted" data-exchange-state="inactive">
                         {" "}
@@ -434,6 +435,7 @@ function Comparison(props: {
                   <td>
                     {cell.bodyName}
                     <KindBadge kind={kindOf(cell.bodyId)} />
+                    {cell.depot && <DepotMark />}
                     {!cell.active && (
                       <span className="muted" data-exchange-state="inactive">
                         {" "}
@@ -753,7 +755,7 @@ export function MarketsOverview(props: {
   const bodies = useMemo(() => {
     const listed = marketBodies(markets.data?.markets ?? []);
     if (query.bodyId !== "all" && !listed.some((row) => row.id === query.bodyId)) {
-      return [{ id: query.bodyId, name: query.bodyId }, ...listed];
+      return [{ id: query.bodyId, name: query.bodyId, depot: false }, ...listed];
     }
     return listed;
   }, [markets.data, query.bodyId]);
@@ -842,6 +844,7 @@ export function MarketsOverview(props: {
               {bodies.map((body) => (
                 <option key={body.id} value={body.id}>
                   {bodyChoiceLabel({ name: body.name, kind: kindOf(body.id) ?? "" })}
+                  {body.depot ? " · depot" : ""}
                 </option>
               ))}
             </select>

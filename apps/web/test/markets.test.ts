@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COMMODITIES } from "../src/control.ts";
 import {
@@ -58,8 +59,15 @@ function quote(partial: {
   };
 }
 
-function book(bodyId: string, name: string, commodities: ReturnType<typeof quote>[], purse = 0, active = true): MarketBook {
-  return { bodyId, name, active, purse, tastes: {}, demandEvent: null, commodities };
+function book(
+  bodyId: string,
+  name: string,
+  commodities: ReturnType<typeof quote>[],
+  purse = 0,
+  active = true,
+  depot = false,
+): MarketBook {
+  return { bodyId, name, active, depot, purse, tastes: {}, demandEvent: null, commodities };
 }
 
 function query(partial: Partial<MatrixQuery> = {}): MatrixQuery {
@@ -122,6 +130,7 @@ test("market, history, trade, and book payloads drop bad rows and recompute the 
       { name: "Nowhere" },
       {
         bodyId: "vesta",
+        depot: true,
         commodities: [{ commodity: "water_ice", referencePrice: 80, midPrice: "70", bestBid: "9", bestAsk: 88 }],
       },
     ],
@@ -133,6 +142,7 @@ test("market, history, trade, and book payloads drop bad rows and recompute the 
   const earth = parsed?.markets[0];
   assert.equal(earth?.name, "Earth");
   assert.equal(earth?.active, true);
+  assert.equal(earth?.depot, false);
   assert.equal(earth?.purse, 1200);
   assert.equal(earth?.commodities.length, 2);
   assert.equal(earth?.commodities[0]?.spread, 20);
@@ -146,6 +156,7 @@ test("market, history, trade, and book payloads drop bad rows and recompute the 
   const vesta = parsed?.markets[1];
   assert.equal(vesta?.name, "vesta");
   assert.equal(vesta?.active, false);
+  assert.equal(vesta?.depot, true);
   assert.equal(vesta?.purse, 0);
   assert.equal(vesta?.commodities[0]?.midPrice, null);
   assert.equal(vesta?.commodities[0]?.bestBid, null);
@@ -295,10 +306,14 @@ test("the matrix filters and sorts, with missing prices last in either direction
   assert.deepEqual(choices.slice(0, COMMODITIES.length), [...COMMODITIES]);
   assert.deepEqual(choices.slice(COMMODITIES.length), ["alloy", "spice"]);
   assert.deepEqual(marketBodies(markets), [
-    { id: "earth", name: "Earth" },
-    { id: "mars", name: "Mars" },
-    { id: "moon", name: "Moon" },
+    { id: "earth", name: "Earth", depot: false },
+    { id: "mars", name: "Mars", depot: false },
+    { id: "moon", name: "Moon", depot: false },
   ]);
+  const depotBook = book("earth_l5", "Earth-Moon L5", [quote({ commodity: "propellant", exchangeStock: 80 })], 0, true, true);
+  const depotCell = buildMatrix([depotBook]).find((cell) => cell.commodity === "propellant");
+  assert.equal(depotCell?.depot, true);
+  assert.equal(marketBodies([depotBook])[0]?.depot, true);
 });
 
 test("arbitrage ranks the widest book and the cross-body bid against the ask", () => {
@@ -413,4 +428,14 @@ test("history sparklines and the trade tape keep time order", () => {
     { x: 30, y: 95 },
   ]);
   assert.deepEqual(tradeSeries(trades, "moon", "water_ice"), []);
+});
+
+test("markets and the briefing render a depot mark", () => {
+  const badge = readFileSync(new URL("../src/kindBadge.tsx", import.meta.url), "utf8");
+  const markets = readFileSync(new URL("../src/marketsPanel.tsx", import.meta.url), "utf8");
+  const command = readFileSync(new URL("../src/command.tsx", import.meta.url), "utf8");
+  assert.match(badge, /data-depot="true"/);
+  assert.match(badge, />\s*Depot\s*</);
+  assert.match(markets, /cell\.depot && <DepotMark \/>/);
+  assert.match(command, /site\.depot \? <DepotMark \/> : null/);
 });

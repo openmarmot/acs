@@ -147,6 +147,11 @@ button { cursor: pointer; }
   font-weight: 650;
   vertical-align: 1px;
 }
+.depot-badge {
+  border-color: rgba(230, 177, 90, 0.8);
+  color: #e6b15a;
+  background: rgba(68, 48, 18, 0.55);
+}
 .labels span[data-kind="station"] {
   color: #9fdfff;
   letter-spacing: 0.08em;

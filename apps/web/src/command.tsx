@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { DepotMark } from "./kindBadge";
 import { bodyLabel, formatTons, formatWhen } from "./format";
 import { displayColor } from "./shipShape";
 import {
@@ -291,6 +292,7 @@ export function CommandCenter(props: {
                     <section key={site.bodyId} className="loc" data-site={site.bodyId}>
                       <h4>
                         {bodyLabel(site.bodyId)}
+                        {site.depot ? <DepotMark /> : null}
                         <span className="muted"> · {formatTons(site.freeStorageTons)} t free</span>
                       </h4>
                       {site.stock.length === 0 && <p className="muted">Nothing stored.</p>}

@@ -8,7 +8,13 @@ import {
   BUILD,
   DEFAULT_SPEED,
   SEEDED_YARD_PRICES,
+  SHIP_ACCEL_CONDITION_BASE,
   SHIP_CLASSES,
+  SHIP_ISP_CONDITION_BASE,
+  accelConditionFactor,
+  effectiveAccel,
+  effectiveIsp,
+  ispConditionFactor,
   fixedBuildCredits,
   shipClassIds,
   worldRules,
@@ -108,6 +114,64 @@ describe("ship classes", () => {
     expect(BUILD.tug?.days).toBe(15);
     expect(BUILD.hauler?.days).toBe(30);
     expect(BUILD.tanker?.days).toBe(35);
+  });
+
+  it("keeps class ratings at condition 1 and uses 0.8875× Isp and 0.85× acceleration at the floor", () => {
+    expect(SHIP_ISP_CONDITION_BASE).toBe(0.85);
+    expect(SHIP_ACCEL_CONDITION_BASE).toBe(0.8);
+    expect(ispConditionFactor(1)).toBeCloseTo(1, 8);
+    expect(accelConditionFactor(1)).toBeCloseTo(1, 8);
+    expect(ispConditionFactor(0.25)).toBeCloseTo(0.8875, 8);
+    expect(accelConditionFactor(0.25)).toBeCloseTo(0.85, 8);
+    const rules = worldRules().shipCondition as {
+      ispConditionBase: number;
+      accelConditionBase: number;
+      ispFactor: string;
+      accelFactor: string;
+      effectiveIsp: string;
+      effectiveAccel: string;
+    };
+    expect(rules.ispConditionBase).toBe(SHIP_ISP_CONDITION_BASE);
+    expect(rules.accelConditionBase).toBe(SHIP_ACCEL_CONDITION_BASE);
+    expect(rules.ispFactor).toBe("0.85 + 0.15 * condition");
+    expect(rules.accelFactor).toBe("0.8 + 0.2 * condition");
+    expect(rules.effectiveIsp).toBe("shipClass.isp * (0.85 + 0.15 * condition)");
+    expect(rules.effectiveAccel).toBe("shipClass.accel * (0.8 + 0.2 * condition)");
+    for (const id of ["hopper", "hauler", "tanker"] as const) {
+      const spec = SHIP_CLASSES[id]!;
+      expect(effectiveIsp(spec.isp, 1)).toBeCloseTo(spec.isp, 8);
+      expect(effectiveAccel(spec.accel, 1)).toBeCloseTo(spec.accel, 8);
+      expect(effectiveIsp(spec.isp, 0.25)).toBeCloseTo(spec.isp * 0.8875, 6);
+      expect(effectiveAccel(spec.accel, 0.25)).toBeCloseTo(spec.accel * 0.85, 6);
+    }
+  });
+
+  it("softens empty exact-load propellant on Earth-Moon and Earth-Mars", () => {
+    const oldIsp = (condition: number) => 0.6 + 0.4 * condition;
+    const routes = [
+      ["earth", "moon"],
+      ["moon", "earth"],
+      ["earth", "mars"],
+    ] as const;
+    for (const [from, to] of routes) {
+      const option = planRoutes(from, to, DEFAULT_EPOCH_S).find((row) => row.kind === "min_delta_v");
+      expect(option).toBeTruthy();
+      const deltaV = option!.deltaV;
+      for (const id of ["hopper", "hauler", "tanker"] as const) {
+        const spec = SHIP_CLASSES[id]!;
+        const burn = (isp: number) => propellantForDeltaV(spec.dry, deltaV, isp).propellantTons;
+        const fresh = burn(spec.isp);
+        const half = burn(effectiveIsp(spec.isp, 0.5));
+        const floor = burn(effectiveIsp(spec.isp, 0.25));
+        expect(fresh).toBeCloseTo(burn(effectiveIsp(spec.isp, 1)), 8);
+        expect(floor).toBeCloseTo(burn(spec.isp * 0.8875), 6);
+        expect(half).toBeGreaterThan(fresh);
+        expect(floor).toBeGreaterThan(half);
+        expect(floor).toBeLessThan(burn(spec.isp * oldIsp(0.25)));
+        expect(half).toBeLessThan(burn(spec.isp * oldIsp(0.5)));
+        expect(fresh).toBeCloseTo(burn(spec.isp * oldIsp(1)), 8);
+      }
+    }
   });
 
   it("burns less propellant in high-Isp hulls and more in low-Isp hulls on the same route and payload", () => {
