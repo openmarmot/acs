@@ -267,6 +267,8 @@ function cityRows(value: unknown): CorpDetail["residents"][number]["cities"] {
       residents: countOf(row.residents),
       luxuryNeedPerDay: num(row.luxuryNeedPerDay) ?? 0,
       luxuryFulfillment: num(row.luxuryFulfillment) ?? 0,
+      amenity: num(row.amenity) ?? 0,
+      taxPerDay: num(row.taxPerDay) ?? 0,
     });
   }
   return rows;
@@ -324,6 +326,7 @@ export function parseCorpDetail(body: unknown): CorpDetail | null {
     residentCount: countOf(body.residentCount),
     payrollPerDay: num(body.payrollPerDay) ?? 0,
     payrollPerPersonDay: num(body.payrollPerPersonDay) ?? 0,
+    cityTaxPerDay: num(body.cityTaxPerDay) ?? 0,
     payrollBodies: payrollBodies(body.payrollBodies),
     shipCount: countOf(body.shipCount),
     facilityCount: countOf(body.facilityCount),

@@ -96,6 +96,8 @@ import {
   effectiveIsp,
   cityAmenityScale,
   cityResidentCount,
+  cityTaxPerDay,
+  cityTaxPurseScale,
   cityRecoveryPerDay,
   luxuryFulfillment,
   maintenanceRepairPace,
@@ -3949,7 +3951,8 @@ export class Simulation {
   }
 
   /**
-   * Daily payroll for total population. Same purse, negative-credit, and
+   * Daily payroll for facility workers and crews. Residents are not billed, and
+   * only workers set the per-person rate. Same purse, negative-credit, and
    * body-id repayment path as site fees. A private payroll event is written
    * when payroll itself opens the arrears, or when it shorts on the same tick
    * site fees opened them.
@@ -3958,12 +3961,12 @@ export class Simulation {
     if (days <= 0) return;
     const corps = all<Corp>(this.db, "SELECT * FROM corporations ORDER BY id ASC");
     for (const corp of corps) {
-      const population = this.population(corp.id);
-      if (population <= 0) continue;
-      const rate = payrollPerPersonDay(population);
+      const workers = this.payrollWorkers(corp.id);
+      const rate = payrollPerPersonDay(workers);
       const assignment = [...this.payrollAssignment(corp.id).entries()]
         .filter(([, people]) => people > 0)
         .sort((a, b) => a[0].localeCompare(b[0]));
+      if (assignment.length === 0) continue;
       const prevUnpaid = tons(Math.max(0, this.requireCorp(corp.id).unpaid_fees ?? 0));
       let charged = 0;
       let paid = 0;
@@ -3993,7 +3996,8 @@ export class Simulation {
           corpId: corp.id,
           public: false,
           payload: {
-            population,
+            workers,
+            population: this.population(corp.id),
             perPersonPerDay: tons(rate),
             charged,
             paid,
@@ -4006,6 +4010,147 @@ export class Simulation {
       );
     }
     for (const corp of all<{ id: string }>(this.db, "SELECT id FROM corporations")) this.releaseOverReserved(corp.id, "payroll");
+  }
+
+  /**
+   * Each city pays its owner CITY_TAX_PER_RESIDENT_DAY × residents × amenity scale,
+   * taken from that body's purse. The scale is the mint's amenity scale. The purse
+   * pays in full at or above CITY_TAX_PURSE_FLOOR of its mint cap, and scales linearly
+   * to 0 when empty. The withdrawal never takes the purse negative.
+   * One info event per corporation per sim day, covering every city, not one per tick.
+   */
+  private payCityTax(days: number): void {
+    if (days <= 0) return;
+    const cities = all<Facility>(this.db, "SELECT * FROM facilities WHERE kind = 'city' AND active = 1 ORDER BY body_id ASC, id ASC");
+    const byBody = new Map<string, Facility[]>();
+    for (const city of cities) {
+      const list = byBody.get(city.body_id) ?? [];
+      list.push(city);
+      byBody.set(city.body_id, list);
+    }
+    const paid = new Map<string, { credits: number; cities: Array<{ facilityId: string; name: string; bodyId: string; residents: number; amenity: number; credits: number }> }>();
+    for (const [bodyId, rows] of [...byBody.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const purse = Math.max(0, this.readPurse(bodyId).credits);
+      const scale = cityTaxPurseScale(purse, exchangePurseCap(siteCapsFor(bodyId).sites));
+      const amenityOf = new Map<string, number>();
+      const charges: Array<{ city: Facility; residents: number; amenity: number; wanted: number }> = [];
+      for (const city of rows) {
+        const residents = cityResidentCount(city.capacity, city.condition);
+        if (residents <= 0) continue;
+        let amenity = amenityOf.get(city.owner_corp_id);
+        if (amenity === undefined) {
+          amenity = this.cityAmenityFulfillment(city.owner_corp_id, bodyId, days);
+          amenityOf.set(city.owner_corp_id, amenity);
+        }
+        charges.push({ city, residents, amenity, wanted: cityTaxPerDay(residents, amenity) * scale * days });
+      }
+      const wantedSum = charges.reduce((total, row) => total + row.wanted, 0);
+      if (wantedSum > purse && wantedSum > 0) {
+        const factor = purse / wantedSum;
+        for (const row of charges) row.wanted *= factor;
+      }
+      let remaining = purse;
+      const taken: Array<{ city: Facility; residents: number; amenity: number; pay: number }> = [];
+      for (const row of charges) {
+        let pay = this.meteredAmount(`citytax:${row.city.id}`, row.wanted);
+        if (pay > remaining) pay = remaining;
+        pay = tons(pay);
+        remaining = tons(Math.max(0, remaining - pay));
+        taken.push({ city: row.city, residents: row.residents, amenity: row.amenity, pay });
+      }
+      const spend = tons(taken.reduce((total, row) => total + row.pay, 0));
+      if (spend > 1e-12) this.spendPurse(bodyId, spend, 0);
+      for (const row of taken) {
+        if (row.pay > 1e-12) this.receiveCredits(row.city.owner_corp_id, row.pay);
+        const bucket = paid.get(row.city.owner_corp_id) ?? { credits: 0, cities: [] };
+        bucket.credits = tons(bucket.credits + row.pay);
+        bucket.cities.push({
+          facilityId: row.city.id,
+          name: row.city.name,
+          bodyId,
+          residents: row.residents,
+          amenity: tons(row.amenity),
+          credits: row.pay,
+        });
+        paid.set(row.city.owner_corp_id, bucket);
+      }
+    }
+    for (const corpId of [...paid.keys()].sort()) {
+      const bucket = paid.get(corpId);
+      if (!bucket || bucket.cities.length === 0) continue;
+      this.recordCityTax(corpId, bucket.credits, bucket.cities, days);
+    }
+  }
+
+  private cityTaxMessage(name: string, credits: number, cityCount: number): string {
+    const places = cityCount === 1 ? "1 city" : `${cityCount} cities`;
+    if (credits <= 1e-9) return `${name} collected 0.00 cr in city tax from ${places}. The local purse was too low to pay.`;
+    return `${name} collected ${credits.toFixed(2)} cr in city tax from ${places}.`;
+  }
+
+  /** One city_tax row per corporation per sim day. Later ticks of that day update it. */
+  private recordCityTax(
+    corpId: string,
+    tickCredits: number,
+    tickCities: Array<{ facilityId: string; name: string; bodyId: string; residents: number; amenity: number; credits: number }>,
+    days: number,
+  ): void {
+    const corp = this.requireCorp(corpId);
+    const key = `city_tax:${corpId}`;
+    // The clock is already at the end of the step. Bucket by the step's start so a
+    // tick that lands on midnight stays with the day it finished, and four ticks are one event.
+    const stepStart = this.simTime - days * 86400;
+    const day = Math.floor(stepStart / 86400);
+    const existing = get<EventRow>(this.db, "SELECT * FROM events WHERE event_key = ? ORDER BY id DESC LIMIT 1", key);
+    let credits = tons(tickCredits);
+    const merged = new Map<string, { facilityId: string; name: string; bodyId: string; residents: number; amenity: number; credits: number }>();
+    let sameDay = false;
+    if (existing) {
+      const prev = JSON.parse(existing.payload_json) as {
+        day?: number;
+        credits?: number;
+        cities?: Array<{ facilityId: string; name: string; bodyId: string; residents: number; amenity: number; credits: number }>;
+      };
+      sameDay = prev.day === day;
+      if (sameDay) {
+        credits = tons((Number(prev.credits) || 0) + tickCredits);
+        for (const row of prev.cities ?? []) {
+          if (row.facilityId) merged.set(row.facilityId, { ...row });
+        }
+      }
+    }
+    for (const row of tickCities) {
+      const prior = merged.get(row.facilityId);
+      if (!prior) merged.set(row.facilityId, { ...row });
+      else {
+        prior.credits = tons(prior.credits + row.credits);
+        prior.residents = row.residents;
+        prior.amenity = row.amenity;
+        prior.name = row.name;
+      }
+    }
+    const cities = [...merged.values()].sort((a, b) => a.bodyId.localeCompare(b.bodyId) || a.facilityId.localeCompare(b.facilityId));
+    const message = this.cityTaxMessage(corp.name, credits, cities.length);
+    const payload = { day, credits, cities };
+    if (existing && sameDay) {
+      run(
+        this.db,
+        "UPDATE events SET message = ?, payload_json = ?, last_seen = ?, severity = 'info' WHERE id = ?",
+        message,
+        JSON.stringify(payload),
+        this.simTime,
+        existing.id,
+      );
+      return;
+    }
+    this.log("city_tax", message, {
+      corpId,
+      public: false,
+      severity: "info",
+      eventKey: key,
+      coalesce: false,
+      payload,
+    });
   }
 
   private sitePlantKind(site: SiteRow): string | null {
@@ -4904,10 +5049,13 @@ export class Simulation {
     this.settleInactiveExchanges();
     const siteFeeCrossed = this.chargeSiteFees(days);
     this.chargePayroll(days, siteFeeCrossed);
+    // Fees and payroll are in the purse. City tax pays the owner from that purse, then the
+    // mint fills whatever room is left under the cap. The tax never drives the purse negative.
+    this.payCityTax(days);
     this.syncCreditStates();
     // Condition is whatever the plants have at the start of this step. Fees and payroll
-    // have already entered the purse, so they can sit above the mint cap and they shrink
-    // the room the mint may still fill. Quotes refresh afterward and can bid the new credits.
+    // have already entered the purse, and city tax has already left, so they can sit above
+    // the mint cap and they change the room the mint may still fill. Quotes refresh afterward.
     this.mintExchangePurses(days);
     this.refreshExchange();
     this.openNewExchanges();
@@ -5137,6 +5285,36 @@ export class Simulation {
     return { luxuryNeedPerDay: tons(need), luxuryFulfillment: tons(coverage.fulfillment) };
   }
 
+  /**
+   * Payable city tax for one full day at the current purse and amenity.
+   * Sibling cities on the body share the purse, and the sum is clamped so the
+   * displayed tax does not exceed the credits on hand.
+   */
+  private cityTaxViews(bodyId: string): Map<string, { taxPerDay: number; amenity: number }> {
+    const cities = all<Facility>(
+      this.db,
+      "SELECT * FROM facilities WHERE body_id = ? AND kind = 'city' AND active = 1 ORDER BY id ASC",
+      bodyId,
+    );
+    const purse = Math.max(0, this.readPurse(bodyId).credits);
+    const scale = cityTaxPurseScale(purse, exchangePurseCap(siteCapsFor(bodyId).sites));
+    const amenityOf = new Map<string, number>();
+    const rows = cities.map((city) => {
+      const residents = cityResidentCount(city.capacity, city.condition);
+      let amenity = amenityOf.get(city.owner_corp_id);
+      if (amenity === undefined) {
+        amenity = residents > 0 ? this.cityAmenityFulfillment(city.owner_corp_id, bodyId, 1) : 0;
+        amenityOf.set(city.owner_corp_id, amenity);
+      }
+      return { id: city.id, amenity, nominal: cityTaxPerDay(residents, amenity) * scale };
+    });
+    const sum = rows.reduce((total, row) => total + row.nominal, 0);
+    const clamp = sum > purse && sum > 0 ? purse / sum : 1;
+    const out = new Map<string, { taxPerDay: number; amenity: number }>();
+    for (const row of rows) out.set(row.id, { amenity: tons(row.amenity), taxPerDay: tons(row.nominal * clamp) });
+    return out;
+  }
+
   /** Effective residents of active cities at one body. Missing cities are 0. */
   residentCount(corpId: string, bodyId: string): number {
     let n = 0;
@@ -5185,6 +5363,8 @@ export class Simulation {
       residents: number;
       luxuryNeedPerDay: number;
       luxuryFulfillment: number;
+      amenity: number;
+      taxPerDay: number;
     }>;
   }> {
     const grouped = new Map<
@@ -5197,13 +5377,22 @@ export class Simulation {
         residents: number;
         luxuryNeedPerDay: number;
         luxuryFulfillment: number;
+        amenity: number;
+        taxPerDay: number;
       }>
     >();
+    const taxByBody = new Map<string, Map<string, { taxPerDay: number; amenity: number }>>();
     for (const city of this.cityFacilities(corpId)) {
       const residents = cityResidentCount(city.capacity, city.condition);
       if (residents <= 0 && city.capacity <= 0) continue;
       const luxury = this.cityLuxuryFields(city);
-      const row = { id: city.id, name: city.name, condition: city.condition, capacity: city.capacity, residents, ...luxury };
+      let taxes = taxByBody.get(city.body_id);
+      if (!taxes) {
+        taxes = this.cityTaxViews(city.body_id);
+        taxByBody.set(city.body_id, taxes);
+      }
+      const tax = taxes.get(city.id) ?? { taxPerDay: 0, amenity: 0 };
+      const row = { id: city.id, name: city.name, condition: city.condition, capacity: city.capacity, residents, ...luxury, ...tax };
       const list = grouped.get(city.body_id) ?? [];
       list.push(row);
       grouped.set(city.body_id, list);
@@ -5332,9 +5521,8 @@ export class Simulation {
     for (const ship of all<{ body_id: string }>(this.db, "SELECT body_id FROM ships WHERE owner_corp_id = ? AND state = 'orbiting'", corpId)) {
       ids.add(ship.body_id);
     }
-    for (const row of this.residentRows(corpId)) ids.add(row.bodyId);
     for (const bodyId of ids) {
-      const n = this.people(corpId, bodyId);
+      const n = this.localFacilityWorkers(corpId, bodyId) + this.orbitingCrew(corpId, bodyId);
       if (n > 0) charges.set(bodyId, n);
     }
     const home = this.homeBody(corpId);
@@ -5346,13 +5534,32 @@ export class Simulation {
     return charges;
   }
 
+  /** Facility workers only. This is the headcount that sets the per-person payroll rate. */
+  private payrollWorkers(corpId: string): number {
+    let n = 0;
+    for (const fac of all<{ kind: string }>(this.db, "SELECT kind FROM facilities WHERE owner_corp_id = ? AND active = 1", corpId)) {
+      n += WORKERS[fac.kind] ?? 20;
+    }
+    return n;
+  }
+
+  private orbitingCrew(corpId: string, bodyId: string): number {
+    return (
+      get<{ n: number }>(
+        this.db,
+        "SELECT COALESCE(SUM(crew), 0) AS n FROM ships WHERE owner_corp_id = ? AND body_id = ? AND state = 'orbiting'",
+        corpId,
+        bodyId,
+      )?.n ?? 0
+    );
+  }
+
   private payrollView(corpId: string): {
     payrollPerPersonDay: number;
     payrollPerDay: number;
     payrollBodies: Array<{ bodyId: string; people: number; residents: number; laborPoolCovered: number; perDay: number }>;
   } {
-    const population = this.population(corpId);
-    const rate = payrollPerPersonDay(population);
+    const rate = payrollPerPersonDay(this.payrollWorkers(corpId));
     const payrollBodies = [...this.payrollAssignment(corpId).entries()]
       .filter(([, people]) => people > 0)
       .sort((a, b) => a[0].localeCompare(b[0]))
@@ -5432,6 +5639,9 @@ export class Simulation {
     const orderRows = orders.map((order) => this.orderFillView(order));
     const creditReservations = this.creditReservations(corpId);
     const goodsReservations = this.goodsReservations(corpId);
+    const residents = this.residentRows(corp.id);
+    const residentCount = residents.reduce((sum, row) => sum + row.count, 0);
+    const cityTaxPerDay = tons(residents.reduce((sum, row) => sum + row.cities.reduce((citySum, city) => citySum + city.taxPerDay, 0), 0));
     return {
       sim: this.clockView(),
       inventoryNote:
@@ -5447,8 +5657,9 @@ export class Simulation {
         creditReservations,
         goodsReservations,
         population: this.population(corp.id),
-        residents: this.residentRows(corp.id),
-        residentCount: this.residentRows(corp.id).reduce((sum, row) => sum + row.count, 0),
+        residents,
+        residentCount,
+        cityTaxPerDay,
         ...this.payrollView(corp.id),
         backstory: corp.backstory ?? "",
       },
@@ -6184,7 +6395,13 @@ export class Simulation {
       askPrice: f.ask_price,
       condition: f.condition,
       active: f.active === 1,
-      ...(f.kind === "city" ? { residents: cityResidentCount(f.capacity, f.condition), ...this.cityLuxuryFields(f) } : {}),
+      ...(f.kind === "city"
+        ? {
+            residents: cityResidentCount(f.capacity, f.condition),
+            ...this.cityLuxuryFields(f),
+            ...(this.cityTaxViews(f.body_id).get(f.id) ?? { taxPerDay: 0, amenity: 0 }),
+          }
+        : {}),
     }));
     const warehouses = all<Warehouse>(this.db, "SELECT * FROM warehouses").map((w) => ({
       id: w.id,
@@ -6252,6 +6469,9 @@ export class Simulation {
     return {
       ...row,
       residents: this.residentRows(corp.id),
+      cityTaxPerDay: tons(
+        this.residentRows(corp.id).reduce((sum, place) => sum + place.cities.reduce((citySum, city) => citySum + city.taxPerDay, 0), 0),
+      ),
       shipCount: row.ships,
       facilityCount: row.facilities,
       ships: ships.map((s) => this.shipView(s)),
@@ -6311,6 +6531,7 @@ export class Simulation {
       "credit_squeeze",
       "ship_stranded",
       "payroll",
+      "city_tax",
       "site_fee",
       "action_rejected",
       "order_cancelled",
@@ -6357,7 +6578,13 @@ export class Simulation {
       inputs: production.inputs,
       tonnesPerDay: production.tonnesPerDay,
       productionNote: production.note,
-      ...(fac.kind === "city" ? { residents: cityResidentCount(fac.capacity, fac.condition), ...this.cityLuxuryFields(fac) } : {}),
+      ...(fac.kind === "city"
+        ? {
+            residents: cityResidentCount(fac.capacity, fac.condition),
+            ...this.cityLuxuryFields(fac),
+            ...(this.cityTaxViews(fac.body_id).get(fac.id) ?? { taxPerDay: 0, amenity: 0 }),
+          }
+        : {}),
       inventory: null,
       askPrice: fac.ask_price,
       forSale: fac.ask_price == null ? null : { askPrice: fac.ask_price },
@@ -7035,7 +7262,7 @@ export class Simulation {
         output: null,
         inputs: {},
         tonnesPerDay: null,
-        note: `A city does not produce a commodity. Effective residents are round(capacity × condition) = round(${fac.capacity} × ${fac.condition}) = ${residents}. Those residents are on the payroll and consume life_support, biotech, and electronics. Condition follows life_support and machinery_parts, the same gate as any other plant, and is repaired with machinery_parts. A shortage of biotech or electronics does not change condition. It scales the resident mint. They also draw luxury_goods. A shortage of luxury goods does not change condition. luxuryNeedPerDay and luxuryFulfillment are on this facility.`,
+        note: `A city does not produce a commodity. Effective residents are round(capacity × condition) = round(${fac.capacity} × ${fac.condition}) = ${residents}. Residents are not on the payroll. They consume life_support, biotech, and electronics. Condition follows life_support and machinery_parts, the same gate as any other plant, and is repaired with machinery_parts. A shortage of biotech or electronics does not change condition. It scales the resident mint and the city tax. They also draw luxury_goods. A shortage of luxury goods does not change condition. luxuryNeedPerDay, luxuryFulfillment, amenity, and taxPerDay are on this facility.`,
       };
     }
     return {
@@ -7408,6 +7635,8 @@ export class Simulation {
     residents?: number;
     luxuryNeedPerDay?: number;
     luxuryFulfillment?: number;
+    amenity?: number;
+    taxPerDay?: number;
     prices?: Record<string, number | null>;
     busy?: boolean;
   } {
@@ -7425,7 +7654,13 @@ export class Simulation {
       capacity: fac.capacity,
       tonnesPerDay: production.tonnesPerDay,
       output: production.output,
-      ...(city ? { residents: cityResidentCount(fac.capacity, fac.condition), ...this.cityLuxuryFields(fac) } : {}),
+      ...(city
+        ? {
+            residents: cityResidentCount(fac.capacity, fac.condition),
+            ...this.cityLuxuryFields(fac),
+            ...(this.cityTaxViews(fac.body_id).get(fac.id) ?? { taxPerDay: 0, amenity: 0 }),
+          }
+        : {}),
       ...(shipyard ? { prices: this.priceView(fac), busy: this.yardJob(fac.id) != null } : {}),
     };
   }

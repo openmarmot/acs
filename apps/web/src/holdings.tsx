@@ -122,6 +122,8 @@ interface FacilityRow {
   residents?: number;
   luxuryNeedPerDay?: number;
   luxuryFulfillment?: number;
+  amenity?: number;
+  taxPerDay?: number;
 }
 
 interface WarehouseRow extends SpaceStationFacts {
@@ -1509,6 +1511,7 @@ export function BodyHoldings(props: {
                 · {row.kind.replaceAll("_", " ")} · {row.ownerName}
                 {row.kind === "city" && typeof row.residents === "number" ? ` · ${row.residents.toLocaleString()} residents` : ""}
                 {row.kind === "city" ? ` · ${luxuryLine(row.luxuryNeedPerDay ?? 0, row.luxuryFulfillment ?? 0)}` : ""}
+                {row.kind === "city" ? ` · tax ${formatCredits(row.taxPerDay ?? 0)} cr/day` : ""}
                 {row.askPrice != null ? ` · listed ${formatCredits(row.askPrice)} cr` : ""}
                 {row.active ? "" : " · idle"}
               </span>

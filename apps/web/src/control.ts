@@ -303,6 +303,7 @@ export interface BriefingView {
     residentCount: number;
     payrollPerDay: number;
     payrollPerPersonDay: number;
+    cityTaxPerDay: number;
   };
   alerts: string[];
   facilitySites: FacilityBodyView[];
@@ -768,6 +769,7 @@ export function parseBriefing(value: unknown): BriefingView | null {
       residentCount: asNumber(corp.residentCount) ?? 0,
       payrollPerDay: asNumber(corp.payrollPerDay) ?? 0,
       payrollPerPersonDay: asNumber(corp.payrollPerPersonDay) ?? 0,
+      cityTaxPerDay: asNumber(corp.cityTaxPerDay) ?? 0,
     },
     alerts: asArray(root.alerts)
       .map((alert) => {

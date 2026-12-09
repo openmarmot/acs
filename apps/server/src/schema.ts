@@ -5,6 +5,8 @@ import {
   BIOTECH_PER_PERSON_DAY,
   CITY_AMENITY_MIN,
   CITY_RESIDENT_CAPACITY,
+  CITY_TAX_PER_RESIDENT_DAY,
+  CITY_TAX_PURSE_FLOOR,
   ELECTRONICS_PER_RESIDENT_DAY,
   LUXURY_MINT_BONUS,
   LUXURY_PER_RESIDENT_DAY,
@@ -240,6 +242,8 @@ const routes: ApiRoute[] = [
           luxuryRecoveryBonus: LUXURY_RECOVERY_BONUS,
           luxuryMintBonus: LUXURY_MINT_BONUS,
           amenityMin: CITY_AMENITY_MIN,
+          taxPerResidentDay: CITY_TAX_PER_RESIDENT_DAY,
+          taxPurseFloor: CITY_TAX_PURSE_FLOOR,
           seeded: [
             { corp: "Terra Directorate", bodyId: "earth", name: "Quito Hab", residents: 450 },
             { corp: "Mars Authority", bodyId: "mars", name: "Hellas Domes", residents: 500 },
@@ -506,7 +510,7 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/corporations/:id",
     authRequired: false,
-    summary: "Public profile, including backstory, city residents by body, daily payroll, and each facility's capacity and tonnesPerDay. backstory is the persona, or an empty string.",
+    summary: "Public profile, including backstory, city residents by body, each city's taxPerDay, cityTaxPerDay, daily payroll, and each facility's capacity and tonnesPerDay. backstory is the persona, or an empty string. Residents are not on the payroll.",
     exampleRequest: { path: { id: "corp_x" } },
     exampleResponse: {
       id: "corp_x",
@@ -517,7 +521,8 @@ const routes: ApiRoute[] = [
       facilityCount: 1,
       population: 4000,
       residentCount: 450,
-      residents: [{ bodyId: "earth", count: 450, cities: [{ id: "fac_city", name: "Quito Hab", condition: 0.45, capacity: 1000, residents: 450, luxuryNeedPerDay: 0.09, luxuryFulfillment: 0 }] }],
+      residents: [{ bodyId: "earth", count: 450, cities: [{ id: "fac_city", name: "Quito Hab", condition: 0.45, capacity: 1000, residents: 450, luxuryNeedPerDay: 0.09, luxuryFulfillment: 0, amenity: 0, taxPerDay: 225 }] }],
+      cityTaxPerDay: 225,
       payrollPerPersonDay: 3.6,
       payrollPerDay: 14400,
       payrollBodies: [{ bodyId: "earth", people: 4000, perDay: 14400 }],
@@ -530,7 +535,7 @@ const routes: ApiRoute[] = [
     path: "/api/facilities/:id",
     authRequired: false,
     summary:
-      "One facility. capacity is this plant's stored rate at condition 1, not the build recipe. tonnesPerDay multiplies by condition, and by deposit richness for a mine, before population efficiency. The sim uses max(outputFloor, condition × efficiency) in place of condition × efficiency. outputFloor is 0.25 on population.efficiency. Richness stays outside that floor. Inputs and free storage can still limit a transform. An efficiency above 1 is kept. The city resident mint does not use this floor. Legacy seeded plants start below 1. A newly built plant starts at 1. refinery_propellant output is stored in the owner's warehouse, then a rented bay, and stops when that ground room is full. It does not enter a ship tank or a dry hold. A city includes residents, luxuryNeedPerDay, and luxuryFulfillment.",
+      "One facility. capacity is this plant's stored rate at condition 1, not the build recipe. tonnesPerDay multiplies by condition, and by deposit richness for a mine, before population efficiency. The sim uses max(outputFloor, condition × efficiency) in place of condition × efficiency. outputFloor is 0.25 on population.efficiency. Richness stays outside that floor. Inputs and free storage can still limit a transform. An efficiency above 1 is kept. The city resident mint does not use this floor. Legacy seeded plants start below 1. A newly built plant starts at 1. refinery_propellant output is stored in the owner's warehouse, then a rented bay, and stops when that ground room is full. It does not enter a ship tank or a dry hold. A city includes residents, luxuryNeedPerDay, luxuryFulfillment, amenity, and taxPerDay. Residents are not on the payroll. taxPerDay is what the purse would pay the owner for that city today.",
     exampleRequest: { path: { id: "fac_x" } },
     exampleResponse: { id: "fac_x", name: "Peak Electrolysis", kind: "refinery_propellant", capacity: 6, tonnesPerDay: 3, condition: 0.5, output: "propellant", inputs: { water_ice: 1.6 } },
   },
@@ -582,7 +587,7 @@ const routes: ApiRoute[] = [
     path: "/api/me/briefing",
     authRequired: true,
     summary:
-      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, alerts, and recentEvents. alerts are {severity, type, key, message, count, firstSeen, lastSeen}, errors first, plus bodyName or fromCorpName beside any body or corp id on that alert. recentEvents is the last 20 warning and error events, with the same names. Offers include fromCorpName, toCorpName, and bodyName. Mail includes fromCorpName, toCorpName, and bodyName (null when bodyId is null). Names are looked up when you read them. corp has credits, unpaidFees, spendingBlocked, backstory, residents, residentCount, payrollPerDay, payrollPerPersonDay, and payrollBodies. Residents are effective city residents, round(capacity × condition), grouped by body with each city's name and count. payrollBodies include residents and laborPoolCovered. backstory is the persona, or an empty string. unpaidFees covers site fees and payroll the local exchange has not received. reservedCredits includes open buy orders, credit offers, and freight-contract escrow. A new buy or offer must leave 3 days of site fees and payroll unreserved. creditReservations lists those with kind order, offer, or contract. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
+      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, alerts, and recentEvents. alerts are {severity, type, key, message, count, firstSeen, lastSeen}, errors first, plus bodyName or fromCorpName beside any body or corp id on that alert. recentEvents is the last 20 warning and error events, with the same names. Offers include fromCorpName, toCorpName, and bodyName. Mail includes fromCorpName, toCorpName, and bodyName (null when bodyId is null). Names are looked up when you read them. corp has credits, unpaidFees, spendingBlocked, backstory, residents, residentCount, cityTaxPerDay, payrollPerDay, payrollPerPersonDay, and payrollBodies. Residents are effective city residents, round(capacity × condition), grouped by body with each city's name, count, amenity, and taxPerDay. Residents are not on the payroll and do not change the per-person rate. cityTaxPerDay is what the local purses would pay this corporation for its cities today. payrollBodies include residents and laborPoolCovered. The residents figure is the cover for half-pay workers, not a payroll headcount. backstory is the persona, or an empty string. unpaidFees covers site fees and payroll the local exchange has not received. reservedCredits includes open buy orders, credit offers, and freight-contract escrow. A new buy or offer must leave 3 days of site fees and payroll unreserved. creditReservations lists those with kind order, offer, or contract. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
     exampleRequest: { headers: token },
     exampleResponse: {
       fleet: [{ id: "ship_x", name: "Runner", state: "orbiting", bodyId: "earth", from: null, to: null, tank: 80, cargo: 4, capacity: 50, dryMass: 40 }],

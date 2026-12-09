@@ -48,7 +48,7 @@ interface Clock {
 interface Snapshot {
   clock: Clock;
   ships: Array<ShipView & { ownerName: string; ownerId: string; crew?: number }>;
-  facilities: Array<{ id: string; name: string; kind: string; bodyId: string; ownerId: string; ownerName: string; askPrice: number | null; condition: number; active: boolean; residents?: number; luxuryNeedPerDay?: number; luxuryFulfillment?: number }>;
+  facilities: Array<{ id: string; name: string; kind: string; bodyId: string; ownerId: string; ownerName: string; askPrice: number | null; condition: number; active: boolean; residents?: number; luxuryNeedPerDay?: number; luxuryFulfillment?: number; amenity?: number; taxPerDay?: number }>;
   shipyards?: Array<{
     id: string;
     name: string;

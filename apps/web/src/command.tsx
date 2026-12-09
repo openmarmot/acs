@@ -250,7 +250,8 @@ export function CommandCenter(props: {
                 <b>{formatCredits(freeCredits(briefing.corp.credits, briefing.corp.reservedCredits))}</b> free ·{" "}
                 <b data-unpaid-fees={briefing.corp.unpaidFees}>{formatCredits(briefing.corp.unpaidFees)}</b> unpaid fees ·{" "}
                 <b data-residents={briefing.corp.residentCount}>{briefing.corp.residentCount.toLocaleString()}</b> residents ·{" "}
-                <b data-payroll={briefing.corp.payrollPerDay}>{formatCredits(briefing.corp.payrollPerDay)}</b> cr/day payroll
+                <b data-payroll={briefing.corp.payrollPerDay}>{formatCredits(briefing.corp.payrollPerDay)}</b> cr/day payroll ·{" "}
+                <b data-city-tax={briefing.corp.cityTaxPerDay}>{formatCredits(briefing.corp.cityTaxPerDay)}</b> cr/day city tax
                 {briefing.corp.spendingBlocked ? <span className="warn"> · spending blocked</span> : null}
               </p>
             )}
