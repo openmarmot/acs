@@ -68,6 +68,7 @@ import {
   EXCHANGE_OPENING_BODIES,
   PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
+  SHIP_DOCKED_PARTS_PER_DAY,
   SHIP_CONDITION_DROP_PER_DAY,
   SHIP_CONDITION_FLOOR,
   SHIP_RECOVER_PER_DAY,
@@ -297,6 +298,21 @@ interface ObserverFlight {
   tofSeconds: number;
 }
 
+interface ShipUpkeepView {
+  lifeSupportTonnesPerDay: number;
+  machineryPartsTonnesPerDay: number;
+  lifeSupportFulfillment: number;
+  machineryPartsFulfillment: number;
+  /** min(lifeSupportFulfillment, machineryPartsFulfillment). The hull's own gate. */
+  fulfillment: number;
+  shortfall: {
+    lifeSupportTonnesPerDay: number;
+    machineryPartsTonnesPerDay: number;
+  };
+  /** Null when the current rate is not moving the hull toward the floor. 0 at the floor. */
+  daysToFloor: number | null;
+}
+
 interface ObserverShip {
   id: string;
   name: string;
@@ -319,6 +335,7 @@ interface ObserverShip {
   askPrice: number | null;
   forSale: { askPrice: number } | null;
   flight: ObserverFlight | null;
+  upkeep: ShipUpkeepView;
 }
 
 interface CorpLocation {
@@ -573,6 +590,12 @@ export class Simulation {
   private stepIssueKeys = new Set<string>();
   /** Wall time of the last last-active write, so a fast poll does not hit SQLite every call. */
   private activityWriteAt = new Map<string, number>();
+  /**
+   * Life support and machinery parts counted as drawn by ships since this process started.
+   * Includes docked upkeep, port repair, and in-transit hold draws. Not stored.
+   */
+  shipLifeSupportConsumed = 0;
+  shipMachineryPartsConsumed = 0;
   /** Fills recorded by the matcher so the order that caused them can quote the fee. */
   private pendingFills: TradeFill[] = [];
   /** First history check of this process. Later ticks only compare the sim day. */
@@ -5070,9 +5093,13 @@ export class Simulation {
         const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ? AND body_id = ? AND active = 1", corp.id, bodyId);
         const ships = all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ? AND body_id = ? AND state = 'orbiting'", corp.id, bodyId);
         const people = this.people(corp.id, bodyId);
+        const crew = ships.reduce((sum, ship) => sum + Math.max(0, ship.crew), 0);
+        // Ship upkeep lands before facility and city inputs on this tick. Crew life support
+        // and docked parts are not part of the body maintenance gate.
+        const shipFulfillment = this.drawOrbitingShipUpkeep(ships, days);
         const residents = this.residentCount(corp.id, bodyId);
         const others = Math.max(0, people - residents);
-        const lifeNeed = people * LIFE_PER_PERSON_DAY * days;
+        const lifeNeed = Math.max(0, people - crew) * LIFE_PER_PERSON_DAY * days;
         const elecNeed = (others * ELEC_PER_PERSON_DAY + residents * ELECTRONICS_PER_RESIDENT_DAY) * days;
         const bioNeed = people * BIOTECH_PER_PERSON_DAY * days;
         const luxuryNeed = residents * LUXURY_PER_RESIDENT_DAY * days;
@@ -5081,7 +5108,7 @@ export class Simulation {
         const bioGot = this.drawUpkeep(corp.id, bodyId, "biotech", bioNeed);
         const luxuryGot = this.drawUpkeep(corp.id, bodyId, "luxury_goods", luxuryNeed);
         const luxuryFill = luxuryFulfillment(luxuryGot, luxuryNeed);
-        const partsNeed = (facilities.length * PARTS_PER_FACILITY_DAY + ships.length * PARTS_PER_SHIP_DAY) * days;
+        const partsNeed = facilities.length * PARTS_PER_FACILITY_DAY * days;
         const partsGot = this.drawUpkeep(corp.id, bodyId, "machinery_parts", partsNeed);
         const lifeFulfill = quantumFraction(lifeNeed, lifeGot);
         const partsFulfill = quantumFraction(partsNeed, partsGot);
@@ -5113,7 +5140,7 @@ export class Simulation {
             run(this.db, "UPDATE facilities SET condition = ? WHERE id = ?", condition, fac.id);
           }
         }
-        this.applyOrbitingShipCondition(corp.id, bodyId, ships, days, maintFulfill);
+        this.applyOrbitingShipCondition(corp.id, bodyId, ships, days, shipFulfillment);
         const lifeShort = lifeNeed > 0.01 && lifeGot < lifeNeed * 0.5;
         const partsShort = partsNeed > 0.01 && partsGot < partsNeed * 0.5;
         if (lifeShort) {
@@ -6880,11 +6907,89 @@ export class Simulation {
       cargoCapacity: ship.cargo_capacity,
       cargo: this.zeroFill(this.holdInventory(this.hold(ship.id).id)),
       condition: clampShipCondition(ship.condition ?? 1),
+      upkeep: this.shipUpkeepView(ship),
       role: SHIP_CLASSES[ship.class]?.role ?? null,
       askPrice: ship.ask_price,
       forSale: ship.ask_price == null ? null : { askPrice: ship.ask_price },
       flight: this.flightFields(ship, plan),
     };
+  }
+
+  /**
+   * One day's upkeep against stock on hand, and how fast that rate reaches the floor.
+   * Orbiting ships count the hold plus owner storage. Transit ships count the hold only.
+   */
+  private shipUpkeepView(ship: Ship): ShipUpkeepView {
+    const inTransit = ship.state === "in_transit";
+    const lifePerDay = Math.max(0, ship.crew) * LIFE_PER_PERSON_DAY;
+    const partsPerDay = inTransit ? PARTS_PER_SHIP_DAY : SHIP_DOCKED_PARTS_PER_DAY;
+    const lifeOnHand = this.shipUpkeepOnHand(ship, "life_support", !inTransit);
+    const partsOnHand = this.shipUpkeepOnHand(ship, "machinery_parts", !inTransit);
+    const lifeFulfill = this.upkeepCover(lifePerDay, lifeOnHand);
+    const partsFulfill = this.upkeepCover(partsPerDay, partsOnHand);
+    const fulfillment = Math.min(lifeFulfill, partsFulfill);
+    const condition = clampShipCondition(ship.condition ?? 1);
+    return {
+      lifeSupportTonnesPerDay: tons(lifePerDay),
+      machineryPartsTonnesPerDay: tons(partsPerDay),
+      lifeSupportFulfillment: tons(lifeFulfill),
+      machineryPartsFulfillment: tons(partsFulfill),
+      fulfillment: tons(fulfillment),
+      shortfall: {
+        lifeSupportTonnesPerDay: tons(Math.max(0, lifePerDay - lifeOnHand)),
+        machineryPartsTonnesPerDay: tons(Math.max(0, partsPerDay - partsOnHand)),
+      },
+      daysToFloor: this.daysToConditionFloor(ship, condition, fulfillment, lifeFulfill, partsFulfill, partsOnHand, partsPerDay),
+    };
+  }
+
+  /** Unreserved tonnes the next upkeep draw can see. Storage excludes this ship's hold. */
+  private shipUpkeepOnHand(ship: Ship, commodity: string, includeStorage: boolean): number {
+    const hold = get<Container>(this.db, "SELECT * FROM containers WHERE ship_id = ? AND kind = 'hold'", ship.id);
+    const holdTons = hold ? this.unreservedTons(hold.id, commodity) : 0;
+    const storage = includeStorage ? this.available(ship.owner_corp_id, ship.body_id, commodity, ship.id) : 0;
+    return holdTons + storage;
+  }
+
+  private upkeepCover(need: number, onHand: number): number {
+    if (!(need > 0)) return 1;
+    return quantumFraction(need, Math.min(need, Math.max(0, onHand)));
+  }
+
+  /**
+   * Days from `condition` to the floor at the rate stock on hand would produce.
+   * Orbiting: decay only below the repair threshold. Transit: wear plus the upkeep drop,
+   * with spare hold parts (after the rest of the filed coast) cancelling the wear.
+   */
+  private daysToConditionFloor(
+    ship: Ship,
+    condition: number,
+    fulfillment: number,
+    lifeFulfill: number,
+    partsFulfill: number,
+    partsOnHand: number,
+    partsPerDay: number,
+  ): number | null {
+    const gap = condition - SHIP_CONDITION_FLOOR;
+    if (gap <= 1e-9) return 0;
+    let drop = 0;
+    if (ship.state === "in_transit") {
+      const neglect = Math.max(0, 1 - Math.min(lifeFulfill, partsFulfill));
+      let wear = SHIP_TRANSIT_WEAR_PER_DAY;
+      if (lifeFulfill >= 1 && partsFulfill >= 1) {
+        const plan = this.plan(ship);
+        const coastDays = plan && Number.isFinite(plan.arriveAt) ? Math.max(0, (plan.arriveAt - this.simTime) / 86400) : 0;
+        const spare = Math.max(0, partsOnHand - partsPerDay * coastDays);
+        const wearCost = SHIP_TRANSIT_WEAR_PER_DAY * SHIP_REPAIR_PARTS_PER_CONDITION;
+        if (!(wearCost > 1e-15) || spare >= wearCost - 1e-12) wear = 0;
+        else wear *= 1 - spare / wearCost;
+      }
+      drop = wear + (neglect > 1e-9 ? SHIP_CONDITION_DROP_PER_DAY * neglect : 0);
+    } else if (fulfillment < CONDITION_REPAIR_THRESHOLD) {
+      drop = SHIP_CONDITION_DROP_PER_DAY * (1 - fulfillment);
+    }
+    if (!(drop > 1e-15)) return null;
+    return tons(gap / drop);
   }
 
   private shipView(ship: Ship): unknown {
@@ -6899,6 +7004,7 @@ export class Simulation {
       dryMassTons: ship.dry_mass_tons,
       ispS: ship.isp_s,
       condition: clampShipCondition(ship.condition ?? 1),
+      upkeep: this.shipUpkeepView(ship),
       tank: ship.tank_tons,
       tankTons: ship.tank_tons,
       tankCapacity: ship.tank_capacity,
@@ -7515,17 +7621,59 @@ export class Simulation {
   }
 
   /**
-   * Orbiting hulls decay when the maintenance gate is below CONDITION_REPAIR_THRESHOLD
+   * Docked and orbiting hulls draw crew life support and docked parts before facilities.
+   * Hold first, then the owner's storage at this body, excluding that hold so it is not taken twice.
+   * Ships share scarce storage in id order. The returned gate is min(life, parts) for each hull.
+   */
+  private drawOrbitingShipUpkeep(ships: Ship[], days: number): Map<string, number> {
+    const out = new Map<string, number>();
+    if (ships.length === 0 || !(days > 0)) return out;
+    const ordered = [...ships].sort((a, b) => a.id.localeCompare(b.id));
+    for (const ship of ordered) {
+      const lifeNeed = Math.max(0, ship.crew) * LIFE_PER_PERSON_DAY * days;
+      const partsNeed = SHIP_DOCKED_PARTS_PER_DAY * days;
+      const lifeGot = this.drawShipCommodity(ship, "life_support", lifeNeed);
+      const partsGot = this.drawShipCommodity(ship, "machinery_parts", partsNeed);
+      out.set(ship.id, Math.min(quantumFraction(lifeNeed, lifeGot), quantumFraction(partsNeed, partsGot)));
+    }
+    return out;
+  }
+
+  /** One orbiting ship's upkeep commodity: its hold, then owner storage that is not that hold. */
+  private drawShipCommodity(ship: Ship, commodity: string, want: number): number {
+    if (!(want > 0)) return 0;
+    const hold = get<Container>(this.db, "SELECT * FROM containers WHERE ship_id = ? AND kind = 'hold'", ship.id);
+    const holdAvail = hold ? this.unreservedTons(hold.id, commodity) : 0;
+    const storageAvail = this.available(ship.owner_corp_id, ship.body_id, commodity, ship.id);
+    const got = this.drawMetered(`ship-upkeep:${ship.id}:${commodity}`, want, holdAvail + storageAvail, (qty) => {
+      const fromHold = this.drawHold(ship.id, commodity, qty);
+      const rest = qty - fromHold;
+      if (rest <= 1e-12) return fromHold;
+      return fromHold + this.draw(ship.owner_corp_id, ship.body_id, commodity, rest, ship.id);
+    });
+    this.noteShipGoods(commodity, got);
+    return got;
+  }
+
+  private noteShipGoods(commodity: string, amount: number): void {
+    if (!(amount > 0)) return;
+    if (commodity === "life_support") this.shipLifeSupportConsumed += amount;
+    else if (commodity === "machinery_parts") this.shipMachineryPartsConsumed += amount;
+  }
+
+  /**
+   * Orbiting hulls decay when their own upkeep is below CONDITION_REPAIR_THRESHOLD
    * and recover above it. The pace is maintenanceRepairPace, and the spare
    * machinery_parts draw scales with that pace. Any active shipyard on the body,
    * whoever owns it, doubles the repair rate and the parts draw.
+   * The body's facility gate is not an input.
    */
   private applyOrbitingShipCondition(
     corpId: string,
     bodyId: string,
     ships: Ship[],
     days: number,
-    maintFulfill: number,
+    fulfillment: Map<string, number>,
   ): void {
     if (ships.length === 0 || days <= 0) return;
     const yard = get<{ id: string }>(
@@ -7534,9 +7682,10 @@ export class Simulation {
       bodyId,
     );
     const factor = yard ? SHIPYARD_REPAIR_FACTOR : 1;
-    const pace = maintenanceRepairPace(maintFulfill);
     const ordered = [...ships].sort((a, b) => a.id.localeCompare(b.id));
     for (const ship of ordered) {
+      const maintFulfill = fulfillment.get(ship.id) ?? 0;
+      const pace = maintenanceRepairPace(maintFulfill);
       let condition = clampShipCondition(ship.condition ?? 1);
       if (pace <= 0) {
         if (maintFulfill < CONDITION_REPAIR_THRESHOLD) {
@@ -7550,6 +7699,7 @@ export class Simulation {
           this.available(corpId, bodyId, "machinery_parts"),
           (qty) => this.draw(corpId, bodyId, "machinery_parts", qty),
         );
+        this.noteShipGoods("machinery_parts", repairGot);
         const fraction = quantumFraction(repairNeed, repairGot);
         condition = Math.min(1, condition + SHIP_RECOVER_PER_DAY * factor * days * pace * fraction);
       }
@@ -7604,6 +7754,7 @@ export class Simulation {
     capacity: number;
     dryMass: number;
     condition: number;
+    upkeep: ShipUpkeepView;
   } {
     const plan = this.plan(ship);
     return {
@@ -7618,6 +7769,7 @@ export class Simulation {
       capacity: ship.cargo_capacity,
       dryMass: ship.dry_mass_tons,
       condition: clampShipCondition(ship.condition ?? 1),
+      upkeep: this.shipUpkeepView(ship),
     };
   }
 
@@ -7705,6 +7857,7 @@ export class Simulation {
       const avail = hold ? this.unreservedTons(hold.id, line.commodity) : 0;
       const got = this.drawMetered(`transit:${ship.id}:${line.commodity}`, line.need, avail, (qty) => this.drawHold(ship.id, line.commodity, qty));
       drawn.set(line.commodity, got);
+      this.noteShipGoods(line.commodity, got);
       if (quantumFraction(line.need, got) < 1) short.push(line.commodity);
     }
     const lifeNeed = ship.crew * LIFE_PER_PERSON_DAY * days;
@@ -7733,6 +7886,7 @@ export class Simulation {
           (qty) => this.drawHold(ship.id, "machinery_parts", qty),
         );
         uncovered = wear * (1 - quantumFraction(repairNeed, repairGot));
+        this.noteShipGoods("machinery_parts", repairGot);
       }
     }
     const storedDeparture = this.plan(ship)?.conditionAtDeparture;

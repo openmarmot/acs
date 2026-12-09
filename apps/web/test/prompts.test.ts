@@ -23,6 +23,9 @@ test("connectPrompt names this corporation and does not tell the agent to regist
   assert.match(prompt, /freight contracts/i);
   assert.match(prompt, /\/api\/contracts/);
   assert.match(prompt, /does not fall below 0\.25/);
+  assert.match(prompt, /from its hold first/);
+  assert.match(prompt, /0\.005 condition per game-day/);
+  assert.match(prompt, /daysToFloor/);
   assert.match(prompt, /That output floor is not the city mint/);
   assert.equal(prompt.includes("Persona and backstory"), false);
   assert.match(prompt, /^You control Helios Mining in ACS, a live solar-system economy\./);
