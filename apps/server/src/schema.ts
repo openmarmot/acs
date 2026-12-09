@@ -34,7 +34,10 @@ import {
   EXCHANGE_CONSUME_FLOOR,
   EXCHANGE_CONSUME_FRACTION,
   EXCHANGE_DAILY_NOISE,
+  EXCHANGE_DEPOT_BODIES,
+  EXCHANGE_DEPOT_COMMODITIES,
   EXCHANGE_IMPORT_FRACTION,
+  EXCHANGE_IMPORT_FRACTION_DEPOT,
   EXCHANGE_IMPORT_LINE,
   EXCHANGE_OPENING_BODIES,
   EXCHANGE_OPENING_EXCLUDED,
@@ -175,8 +178,11 @@ const routes: ApiRoute[] = [
         consumeFloorTons: EXCHANGE_CONSUME_FLOOR,
         importFraction: EXCHANGE_IMPORT_FRACTION,
         importLineFraction: EXCHANGE_IMPORT_LINE,
+        importFractionDepot: EXCHANGE_IMPORT_FRACTION_DEPOT,
         openingStockBodies: [...EXCHANGE_OPENING_BODIES],
         openingStockExcluded: [...EXCHANGE_OPENING_EXCLUDED],
+        depotBodies: [...EXCHANGE_DEPOT_BODIES],
+        depotCommodities: [...EXCHANGE_DEPOT_COMMODITIES],
         tasteMin: EXCHANGE_TASTE_MIN,
         tasteMax: EXCHANGE_TASTE_MAX,
         demandEventDailyChance: EXCHANGE_EVENT_DAILY_CHANCE,
@@ -289,10 +295,11 @@ const routes: ApiRoute[] = [
     path: "/api/markets/:bodyId",
     authRequired: false,
     summary:
-      "Order book, reference price, local mid price, taste, target stock, warehouse space, asset listings, shipyards (id, name, owner, posted prices, busy), and facilitySites (cap, occupied, unclaimed) at one body. Local exchange orders have marketMaker true, corpId null, and ownerName Local Exchange. A surplus bid also has surplus true. depth.surplusBidCount and depth.surplusBidTons count those bids. localExchange.active is true only while a site on that body is in use (owned plot, facility, warehouse or rented bay, or a ship orbiting there). localExchange.inactiveReason is no_sites_in_use when the body has a site cap and nothing is in use, and null otherwise. localExchange.purse is that body's exchange credits. localExchange.bidFactor is the live scarcity bid factor for that purse. localExchange also publishes richBidFactor, surplusBidFactor, surplusBidShare, and surplusStockCap. localExchange.tastes is the seeded multiplier per commodity. localExchange.demandEvent is the active shortage or glut, or null.",
+      "Order book, reference price, local mid price, taste, target stock, warehouse space, asset listings, shipyards (id, name, owner, posted prices, busy), and facilitySites (cap, occupied, unclaimed) at one body. depot is true on a depot body (Earth-Moon L5). Local exchange orders have marketMaker true, corpId null, and ownerName Local Exchange. A surplus bid also has surplus true. depth.surplusBidCount and depth.surplusBidTons count those bids. localExchange.active is true only while a site on that body is in use (owned plot, facility, warehouse or rented bay, or a ship orbiting there). localExchange.inactiveReason is no_sites_in_use when the body has a site cap and nothing is in use, and null otherwise. localExchange.purse is that body's exchange credits. localExchange.bidFactor is the live scarcity bid factor for that purse. localExchange also publishes richBidFactor, surplusBidFactor, surplusBidShare, and surplusStockCap. localExchange.tastes is the seeded multiplier per commodity. localExchange.demandEvent is the active shortage or glut, or null.",
     exampleRequest: { path: { bodyId: "earth" } },
     exampleResponse: {
       bodyId: "earth",
+      depot: false,
       fee: 0.01,
       localExchange: {
         name: "Local Exchange",
@@ -332,7 +339,7 @@ const routes: ApiRoute[] = [
     path: "/api/markets",
     authRequired: false,
     summary:
-      "Every local exchange in one response: whether it is active, purse, live bidFactor, richBidFactor, surplusBidFactor, surplusBidShare, surplusStockCap, tastes, any active demand event, reference and mid prices, target stock, exchange stock, best bid and ask, spread, and bid/ask depth. active is false and inactiveReason is no_sites_in_use when no site on that body is in use; the book is then empty. worldSeed is the stored seed. Public.",
+      "Every local exchange in one response: whether it is active, whether it is a depot, purse, live bidFactor, richBidFactor, surplusBidFactor, surplusBidShare, surplusStockCap, tastes, any active demand event, reference and mid prices, target stock, exchange stock, best bid and ask, spread, and bid/ask depth. active is false and inactiveReason is no_sites_in_use when no site on that body is in use; the book is then empty. worldSeed is the stored seed. Public.",
     exampleRequest: null,
     exampleResponse: {
       simTime: 820454400,
@@ -342,6 +349,7 @@ const routes: ApiRoute[] = [
         {
           bodyId: "earth",
           name: "Earth",
+          depot: false,
           localExchange: {
             name: "Local Exchange",
             active: true,

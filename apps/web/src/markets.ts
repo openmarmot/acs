@@ -43,6 +43,7 @@ export interface MarketBook {
   bodyId: string;
   name: string;
   active: boolean;
+  depot: boolean;
   purse: number;
   tastes: Record<string, number>;
   demandEvent: DemandEventView | null;
@@ -131,6 +132,7 @@ export interface MatrixCell {
   bodyId: string;
   bodyName: string;
   active: boolean;
+  depot: boolean;
   purse: number;
   commodity: string;
   referencePrice: number;
@@ -353,6 +355,7 @@ function parseMarket(row: unknown): MarketBook | null {
     bodyId,
     name,
     active: exchange.active === true,
+    depot: row.depot === true,
     purse: num(exchange.purse) ?? 0,
     tastes,
     demandEvent: parseDemandEvent(exchange.demandEvent),
@@ -539,6 +542,7 @@ export function buildMatrix(markets: readonly MarketBook[]): MatrixCell[] {
         bodyId: market.bodyId,
         bodyName: market.name,
         active: market.active,
+        depot: market.depot,
         purse: market.purse,
         commodity: quote.commodity,
         referencePrice: quote.referencePrice,
@@ -569,13 +573,13 @@ export function commodityChoices(cells: readonly MatrixCell[]): string[] {
   return [...MARKET_COMMODITIES, ...[...extras].sort((a, b) => a.localeCompare(b))];
 }
 
-export function marketBodies(markets: readonly MarketBook[]): Array<{ id: string; name: string }> {
+export function marketBodies(markets: readonly MarketBook[]): Array<{ id: string; name: string; depot: boolean }> {
   const seen = new Set<string>();
-  const rows: Array<{ id: string; name: string }> = [];
+  const rows: Array<{ id: string; name: string; depot: boolean }> = [];
   for (const market of markets) {
     if (seen.has(market.bodyId)) continue;
     seen.add(market.bodyId);
-    rows.push({ id: market.bodyId, name: market.name });
+    rows.push({ id: market.bodyId, name: market.name, depot: market.depot });
   }
   rows.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   return rows;

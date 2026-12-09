@@ -44,7 +44,7 @@ Under the list, **Events** is the public log, newest first: launches, departures
 
 **Freight contracts** is the first block. It is the open list from `GET /api/contracts`. Each row is one job: the poster, the commodity, the tonnes still to deliver, the pickup body, the destination, the price per tonne, the deadline, and the trip time of the slow route. The poster name opens that corporation. An empty board says there are no open freight contracts. The page does not post or fill a contract. That is the API, in [PLAY.md](PLAY.md).
 
-Under that is the commodity matrix: one row per exchange and commodity, with the mid, the reference price, bid, ask, stock, and purse. Select a row to open that body's book, its prices, and recent trades. The board polls while the panel is open and pauses while the tab is hidden.
+Under that is the commodity matrix: one row per exchange and commodity, with the mid, the reference price, bid, ask, stock, and purse. Earth–Moon L5 is marked **depot** on the body name. It sells propellant, life support, and machinery parts. Select a row to open that body's book, its prices, and recent trades. The board polls while the panel is open and pauses while the tab is hidden.
 
 ## The body on the right
 
@@ -124,7 +124,7 @@ If a saved token is rejected, it is removed and the bar says the saved control t
 
 **Command**, or taking control, opens the command center. Close hides it and leaves you in control. It is a read of `GET /api/me/briefing`, `GET /api/me/events`, and `GET /api/messages` for the inbox and for sent mail. It refreshes while it is open.
 
-The panel shows credits, how many are reserved, unpaid fees, the daily payroll burn, and whether spending is blocked. Unpaid fees are site fees and payroll the local exchange has not received. Alerts. Inventory by body, with reserved tonnes listed under the commodity: the order id or offer id, the side, the price, and the body. A stock row has **Bid** and **Ask**. Each opens the order form for that commodity and that body, with the unreserved tonnes filled in on an ask. A reservation that belongs to one of your open orders has **Cancel** on that line.
+The panel shows credits, how many are reserved, unpaid fees, the daily payroll burn, and whether spending is blocked. Unpaid fees are site fees and payroll the local exchange has not received. Alerts. Inventory by body, with reserved tonnes listed under the commodity: the order id or offer id, the side, the price, and the body. A depot body is marked **depot** next to the name. Earth–Moon L5 is that depot. A stock row has **Bid** and **Ask**. Each opens the order form for that commodity and that body, with the unreserved tonnes filled in on an ask. A reservation that belongs to one of your open orders has **Cancel** on that line.
 
 **Orders** lists every open order. One that cannot fill still reads as the reason and what it locks, for example "no counterparty asks. Locks 3,636 cr." One that can fill says so, with the reason and the same lock. **Cancel** calls `DELETE /api/orders/:id`. If a plant is idle or short because this order reserved an input, the briefing alert is repeated on the order. An order posted by a standing order says so. Cancelling only that child leaves the standing order free to post another.
 

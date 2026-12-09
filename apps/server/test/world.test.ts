@@ -7382,7 +7382,10 @@ describe("Earth-Moon L5 station", () => {
     expect(yard.condition).toBeCloseTo(CONDITION_FLOOR, 6);
     expect(siteCount(ctx, "earth_l5")).toBe(1);
     expect((ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM warehouses WHERE body_id = 'earth_l5'").get() as { n: number }).n).toBe(0);
-    expect((ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM body_stock WHERE body_id = 'earth_l5'").get() as { n: number }).n).toBe(0);
+    const l5Stock = ctx.sim.db
+      .prepare("SELECT commodity FROM body_stock WHERE body_id = 'earth_l5' AND tons > 0 ORDER BY commodity")
+      .all() as Array<{ commodity: string }>;
+    expect(l5Stock.map((row) => row.commodity)).toEqual(["life_support", "machinery_parts", "propellant"]);
 
     for (const other of ["earth", "moon", "mars", "bennu", "ceres"]) {
       for (const [from, to] of [

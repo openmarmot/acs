@@ -17,3 +17,12 @@ export function KindBadge(props: { kind: string | null | undefined }) {
     </span>
   );
 }
+
+/** Amber mark for a depot exchange: propellant, life support, and parts. */
+export function DepotMark() {
+  return (
+    <span className="kind-badge depot-badge" data-depot="true">
+      Depot
+    </span>
+  );
+}
