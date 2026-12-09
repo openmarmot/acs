@@ -24,6 +24,7 @@ import {
   LEGACY_SHIP_CONDITION,
   PARTS_PER_FACILITY_DAY,
   PARTS_PER_SHIP_DAY,
+  SHIP_DOCKED_PARTS_PER_DAY,
   SHIP_ACCEL_CONDITION_BASE,
   SHIP_CONDITION_DROP_PER_DAY,
   SHIP_CONDITION_FLOOR,
@@ -250,6 +251,7 @@ const routes: ApiRoute[] = [
       upkeep: {
         machineryPartsTonnesPerFacilityPerDay: PARTS_PER_FACILITY_DAY,
         machineryPartsTonnesPerShipPerDay: PARTS_PER_SHIP_DAY,
+        dockedMachineryPartsTonnesPerShipPerDay: SHIP_DOCKED_PARTS_PER_DAY,
       },
       condition: {
         floor: CONDITION_FLOOR,
