@@ -674,6 +674,14 @@ th { color: var(--dim); font-weight: 500; }
 .ticket select:focus,
 .ticket textarea:focus { outline: 1px solid var(--amber); border-color: var(--amber); }
 .ticket textarea { min-height: 72px; resize: vertical; }
+.ticket input[type="checkbox"] {
+  display: inline-block;
+  width: auto;
+  margin: 0 8px 0 0;
+  padding: 0;
+  vertical-align: middle;
+}
+.one-way-accept { display: flex; align-items: flex-start; gap: 0; margin-top: 8px; font-size: 13px; color: var(--amber); }
 .goods-edit { margin: 10px 0 0; padding: 0; border: 0; }
 .goods-edit legend { font-size: 12px; color: var(--dim); }
 .goods-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.7fr) auto; gap: 6px; align-items: end; }

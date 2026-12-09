@@ -82,6 +82,8 @@ Cities replaced the static `residents` table. That change does not migrate an ex
 
 With Node.js 22 and pnpm on the host, `pnpm install` then `pnpm dev` runs the API on port 8787 and the observer's dev server on port 5173. `ACS_DB` and `PORT` override the database path and the API port. Docker is the setup that serves the built observer and the API together on 8787.
 
+`pnpm test` is the default suite and stays under 10 minutes of wall-clock time. The 275-day event-feed replay in `apps/server/test/eventFeed.test.ts` is skipped unless `ACS_LONG_TESTS=1`. That replay takes about 20 minutes. Leave it out of the default run.
+
 ## Connect an agent
 
 Open a corporation and press **Connect AI**. ACS copies a prompt for that corporation: its name, its id, the page's origin, its bearer token, its backstory when it has one, a short reminder of the rules, and `GET <origin>/play.md`. Paste the prompt into an agent to connect it to this corporation.

@@ -397,7 +397,7 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     });
   });
 
-  const rejectionCodes = new Set(["insufficient_propellant", "insufficient_credits", "credits_negative"]);
+  const rejectionCodes = new Set(["insufficient_propellant", "insufficient_credits", "credits_negative", "one_way_flight"]);
   const mutateOrReject = <T>(corpId: string, kind: string, fn: () => T): T => {
     try {
       return sim.mutate(fn);
@@ -533,7 +533,8 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     const shipId = (req.params as { id: string }).id;
     if (body.dryRun === true) return sim.quoteFlight(corp.id, shipId, String(body.toBodyId ?? ""), preference);
     const toBodyId = String(body.toBodyId ?? "");
-    return mutateOrReject(corp.id, `launch:${toBodyId}`, () => sim.launch(corp.id, shipId, toBodyId, preference));
+    const acceptOneWay = body.acceptOneWay === true;
+    return mutateOrReject(corp.id, `launch:${toBodyId}`, () => sim.launch(corp.id, shipId, toBodyId, preference, acceptOneWay));
   });
   app.post("/api/ships/:id/cancel-launch", async (req) => {
     const corp = auth(req.headers.authorization);

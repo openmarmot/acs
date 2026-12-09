@@ -38,7 +38,7 @@ A worn hull can still depart. Effective Isp is `isp * (0.85 + 0.15 * condition)`
 
 Legacy facilities start worn: Terra Directorate on Earth at condition `0.45`, and the seeded plants on the Moon and on Mars at `0.50`. Below maintenance `0.5`, condition falls by `0.10` per game-day times `(1 - maintenance)`, with no recovery. At or above `0.5` there is no decay, and condition recovers by spending extra `machinery_parts` at `0.02` per game-day times `(maintenance - 0.5) / 0.5`. Full maintenance is `0.02` per game-day (`0.20` t/day, about 28 days and `5.5` t to climb from `0.45` to `1`). At `0.5` condition holds. The repair draw scales by that same factor. A plant you build still starts at `1`.
 
-The propellant burn now counts leftover tank mass. A fuller tank burns more than an exact load. Quotes, `dryRun`, and launches use that same number. Launch clears `askPrice`.
+A flight quote reports the trip home. `tankAfterArrival` is the tank at the end of the selected leg. `returnLeg` is the propellant to fly back to the origin empty, on the `min_delta_v` route, at the projected arrival condition. That condition includes transit wear, and spare `machinery_parts` in the hold offset that wear. Fuel you carry beyond the outbound burn is extra mass. `destinationFuel` is `{exchangeActive, exchangeStock, exchangeAsk, corpAsks, refineries, depot}` at the destination. `depot` is true on a depot body. While the exchange is active, propellant for sale is `exchangeStock` plus `corpAsks`. The exchange's own asks are that stock and are not added again. An inactive exchange sells nothing. `oneWay` is true when `tankAfterArrival` is below `returnLeg` and the propellant for sale does not cover the gap. `inactiveDestination` is true when that exchange is not active. `POST` launch rejects a one-way flight with `one_way_flight` unless the body has `acceptOneWay: true`. That rejection is an `action_rejected` event. Quotes, `dryRun`, and launches use the same burn. Launch clears `askPrice`. This does not change the database schema.
 
 A hold leaves site inventory when the flight is filed, even if `departAt` is still ahead. Colony upkeep cannot draw it. The crew draws it in transit.
 
@@ -260,9 +260,9 @@ curl -s "http://127.0.0.1:8787/api/ships/SHIP_ID/quote?to=moon&preference=min_de
   -H "authorization: Bearer $ACS_TOKEN"
 ```
 
-Or `POST /api/ships/SHIP_ID/launch` with `"dryRun": true`. The quote has `dryRun: true`, `feasible`, `tankTons`, `tankCapacity`, `fuelCapacity`, `cargoTons`, `cargoCapacity`, `dryMassTons`, `ispS` (the class rating), `condition`, `effectiveIspS`, `effectiveAccel`, `selected`, and `options`. Each option has `propellantBurn`, `tankAfter`, `shortfall`, `departAt`, `arriveAt`, `departIso`, `arriveIso`, `effectiveIspS`, `effectiveAccel`, and `coastRate`. The burn uses `effectiveIspS`. `coastRate` is `0.8 + 0.2 * condition`, and the coast is the Lambert time divided by that rate. `feasible: false` is still HTTP 200. `shortfall` is the tonnes still to load to reach an exact load. Launch files that same leg.
+Or `POST /api/ships/SHIP_ID/launch` with `"dryRun": true`. The quote has `dryRun: true`, `feasible`, `tankTons`, `tankCapacity`, `fuelCapacity`, `cargoTons`, `cargoCapacity`, `dryMassTons`, `ispS` (the class rating), `condition`, `effectiveIspS`, `effectiveAccel`, `tankAfterArrival`, `returnLeg`, `destinationFuel`, `oneWay`, `inactiveDestination`, `selected`, and `options`. Each option has `propellantBurn`, `tankAfter`, `shortfall`, `departAt`, `arriveAt`, `departIso`, `arriveIso`, `effectiveIspS`, `effectiveAccel`, and `coastRate`. The burn uses `effectiveIspS`. `coastRate` is `0.8 + 0.2 * condition`, and the coast is the Lambert time divided by that rate. `feasible: false` is still HTTP 200. `shortfall` is the tonnes the tank is still short of the burn. `tankAfterArrival` matches the selected leg's `tankAfter`. `returnLeg` is tonnes, not a second route object. `destinationFuel.exchangeStock` is the exchange pile. `exchangeAsk` is the tonnes on the exchange's own propellant asks. `corpAsks` is the tonnes on corporation propellant asks. `refineries` is how many `refinery_propellant` plants are there. `depot` uses the depot-body list. Launch files that same leg.
 
-Launch files the plan and burns immediately, including the arrival burn. The response is that same selected leg, plus `dryRun: false`, `shipId`, `fromBodyId`, `toBodyId`, and `askPrice: null`. Launch clears any ask price. If `departAt` is ahead, the ship waits in orbit (`departing`), then coasts. You cannot steer it after departure. The hold is already off the site inventory.
+Launch files the plan and burns immediately, including the arrival burn. The response is that same selected leg, plus `dryRun: false`, `shipId`, `fromBodyId`, `toBodyId`, `askPrice: null`, and the same `tankAfterArrival`, `returnLeg`, `destinationFuel`, `oneWay`, and `inactiveDestination` as the quote. Launch clears any ask price. If `departAt` is ahead, the ship waits in orbit (`departing`), then coasts. You cannot steer it after departure. The hold is already off the site inventory. A launch with `oneWay: true` is rejected unless the body also has `"acceptOneWay": true`.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/ships/SHIP_ID/launch \
@@ -277,7 +277,9 @@ curl -s -X POST http://127.0.0.1:8787/api/ships/SHIP_ID/cancel-launch \
   -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json'
 ```
 
-`insufficient_propellant` tells you the exact-load tonnes, the tank, and the delta-v. Wet mass is hull plus cargo plus the propellant in the tank. Leftover propellant is payload, so a fuller-than-needed tank burns more than that exact load. The tank must hold at least the exact load. Load more, or unload cargo.
+`insufficient_propellant` tells you the burn, the tank, the delta-v, and `returnLeg`. Wet mass is hull plus cargo plus the propellant in the tank. Fuel you carry beyond the burn is extra mass. The tank must hold at least the burn. Load more, or unload cargo.
+
+`one_way_flight` means you would arrive short of `returnLeg` and the destination does not have enough propellant for sale to cover the gap. The message states the arrival tank, the return tonnes, and what is for sale. Send `acceptOneWay: true` to file it anyway. The rejection is an `action_rejected` event.
 
 ## Offers and messages
 

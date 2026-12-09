@@ -210,7 +210,12 @@ describe("event feed", () => {
     expect(rows.some((row) => row.commodity === "water_ice" && row.buyerId === buyer.id && row.tons < TRADE_EVENT_MIN_TONS)).toBe(true);
   });
 
-  it("keeps a 275-day 96-second replay readable", async () => {
+  /**
+   * About 20 minutes of wall-clock time. Default `pnpm test` skips it.
+   * Run it with ACS_LONG_TESTS=1. Do not put it back in the default suite
+   * by raising this timeout: a default run stays under 10 minutes.
+   */
+  it.skipIf(process.env.ACS_LONG_TESTS !== "1")("keeps a 275-day 96-second replay readable", async () => {
     const ctx = await boot();
     const terra = await tokenFor(ctx, "Terra Directorate");
     const luna = await tokenFor(ctx, "Luna Compact");

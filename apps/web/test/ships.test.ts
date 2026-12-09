@@ -109,6 +109,8 @@ test("a quote keeps the server burn, tank, departure, and arrival and does not i
   assert.equal(ordered[0]?.arrivalConditionWithParts, 1);
   assert.equal(ordered[0]?.arrivalConditionWithoutParts, 0.997);
   assert.equal(quote.selected.arrivalConditionWithParts, 1);
+  assert.equal(quote.oneWay, false);
+  assert.equal(quote.returnLeg, null);
   assert.equal(flightKindLabel("min_delta_v"), "Minimum Δv");
   assert.equal(flightKindLabel("faster"), "Faster");
 
@@ -215,12 +217,44 @@ test("ship actions hit load, unload, quote, launch, cancel, list, and unlist", a
     assert.equal(seen[5]?.url, "/api/ships/ship_runner/cancel-launch");
     assert.deepEqual(JSON.parse(seen[6]?.body ?? ""), { assetType: "ship", assetId: "ship_runner", price: 12345 });
     assert.deepEqual(JSON.parse(seen[7]?.body ?? ""), { assetType: "ship", assetId: "ship_runner" });
+    await launchShip("acs_ok", "ship_runner", "moon", "min_delta_v", true);
+    assert.deepEqual(JSON.parse(seen[8]?.body ?? ""), { toBodyId: "moon", preference: "min_delta_v", acceptOneWay: true });
 
     await assert.rejects(() => moveShipCargo("acs_ok", "ship_full", "load", "propellant", 1), /The tank is full at 160 t\./);
     await assert.rejects(() => quoteShip("acs_no", "ship_runner", "moon"), (err: unknown) => err instanceof TokenRejected);
   } finally {
     globalThis.fetch = previous;
   }
+});
+
+test("a quote keeps return fuel and destination fuel from the server", () => {
+  const quote = parseFlightQuote({
+    fromBodyId: "earth",
+    toBodyId: "moon",
+    selected: minLeg,
+    options: [minLeg],
+    tankAfterArrival: 4.5,
+    returnLeg: 23.9,
+    oneWay: true,
+    inactiveDestination: false,
+    destinationFuel: {
+      exchangeActive: true,
+      exchangeStock: 0,
+      exchangeAsk: 0,
+      corpAsks: 12,
+      refineries: 1,
+      depot: false,
+    },
+  });
+  assert.ok(quote);
+  assert.equal(quote.tankAfterArrival, 4.5);
+  assert.equal(quote.returnLeg, 23.9);
+  assert.equal(quote.oneWay, true);
+  assert.equal(quote.inactiveDestination, false);
+  assert.equal(quote.destinationFuel?.exchangeStock, 0);
+  assert.equal(quote.destinationFuel?.corpAsks, 12);
+  assert.equal(quote.destinationFuel?.refineries, 1);
+  assert.equal(quote.destinationFuel?.depot, false);
 });
 
 test("a ship action view keeps the owner, the ask, and a filed burn", () => {
