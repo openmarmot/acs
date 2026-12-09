@@ -70,13 +70,19 @@ import {
   residentMintScale,
   payrollBillPeople,
   SEEDED_YARD_PRICES,
+  SHIP_ACCEL_CONDITION_BASE,
   SHIP_CLASSES,
   SHIP_CONDITION_DROP_PER_DAY,
   SHIP_CONDITION_FLOOR,
+  SHIP_ISP_CONDITION_BASE,
   SHIP_RECOVER_PER_DAY,
   SHIP_REPAIR_PARTS_PER_CONDITION,
   SHIP_REPAIR_PARTS_PER_DAY,
   SHIP_TRANSIT_WEAR_PER_DAY,
+  accelConditionFactor,
+  effectiveAccel,
+  effectiveIsp,
+  ispConditionFactor,
   projectTransitArrival,
   SHIPYARD_REPAIR_FACTOR,
   SITE_CAPS,
@@ -1564,7 +1570,8 @@ describe("acs world", () => {
     const body = quote.json();
     const dry = body.dryMassTons + body.cargoTons;
     const isp = body.effectiveIspS as number;
-    expect(isp).toBeCloseTo(body.ispS * (0.6 + 0.4 * body.condition), 6);
+    expect(isp).toBeCloseTo(effectiveIsp(body.ispS, body.condition), 6);
+    expect(isp).toBeCloseTo(body.ispS * (SHIP_ISP_CONDITION_BASE + (1 - SHIP_ISP_CONDITION_BASE) * body.condition), 6);
     expect(body.condition).toBeCloseTo(0.5, 6);
     const exact = propellantForDeltaV(dry, body.selected.deltaV, isp);
     const wet = propellantForLoadedTank(dry, body.tankTons, body.selected.deltaV, isp);
@@ -6326,24 +6333,30 @@ describe("seeded cislunar hoppers", () => {
       expect(body.selected.propellantBurn).toBeGreaterThan(0);
       expect(body.selected.tofSeconds).toBeGreaterThan(0);
     };
-    const expectOverTank = (body: Quote, condition: number) => {
+    const expectFits = (body: Quote, condition: number) => {
       expectCargoQuote(body, condition);
-      expect(body.selected.feasible).toBe(false);
-      expect(body.feasible).toBe(false);
-      expect(body.selected.propellantBurn).toBeGreaterThan(body.tankTons);
-      expect(body.selected.shortfall).toBeCloseTo(body.selected.propellantBurn - body.tankTons, 4);
+      expect(body.selected.feasible).toBe(true);
+      expect(body.feasible).toBe(true);
+      expect(body.selected.shortfall).toBe(0);
+      expect(body.selected.propellantBurn).toBeLessThanOrEqual(body.tankTons);
+      expect(body.selected.tankAfter).toBeGreaterThan(0);
+      const isp = effectiveIsp(SHIP_CLASSES.hopper!.isp, condition);
+      const wet = propellantForLoadedTank(SHIP_CLASSES.hopper!.dry + body.cargoTons, body.tankTons, body.selected.deltaV, isp);
+      expect(wet.feasible).toBe(true);
+      expect(body.selected.propellantBurn).toBeCloseTo(wet.propellantTons, 4);
+      expect(body.selected.tankAfter).toBeCloseTo(wet.tankAfter, 4);
       expect(body.selected.tofSeconds).toBeLessThan(30 * 86400);
     };
 
     await loadCargo(terra, kourou.id);
     const earthMoon = await quoteLeg(terra, kourou.id, "moon");
     const earthL5 = await quoteLeg(terra, kourou.id, "earth_l5");
-    expectOverTank(earthMoon, LEGACY_SHIP_CONDITION["Terra Directorate"] ?? 0);
-    expectOverTank(earthL5, LEGACY_SHIP_CONDITION["Terra Directorate"] ?? 0);
+    expectFits(earthMoon, LEGACY_SHIP_CONDITION["Terra Directorate"] ?? 0);
+    expectFits(earthL5, LEGACY_SHIP_CONDITION["Terra Directorate"] ?? 0);
 
     await loadCargo(luna, shackleton.id);
     const moonEarth = await quoteLeg(luna, shackleton.id, "earth");
-    expectOverTank(moonEarth, LEGACY_SHIP_CONDITION["Luna Compact"] ?? 0);
+    expectFits(moonEarth, LEGACY_SHIP_CONDITION["Luna Compact"] ?? 0);
     const moonL5 = await quoteLeg(luna, shackleton.id, "earth_l5");
     expectCargoQuote(moonL5, LEGACY_SHIP_CONDITION["Luna Compact"] ?? 0);
     expect(moonL5.selected.feasible).toBe(true);
@@ -6518,15 +6531,25 @@ describe("ship condition, transit wear, and port repair", () => {
       ],
     });
     expect(rules.json().shipCondition.note).toMatch(/repairThreshold/);
+    expect(rules.json().shipCondition.note).toMatch(/ispConditionBase/);
     expect(rules.json().condition.repairThreshold).toBe(0.5);
-    expect(rules.json().shipCondition.effectiveIsp).toMatch(/0\.6 \+ 0\.4 \* condition/);
-    expect(rules.json().shipCondition.effectiveAccel).toMatch(/0\.5 \+ 0\.5 \* condition/);
+    expect(rules.json().shipCondition.ispConditionBase).toBe(SHIP_ISP_CONDITION_BASE);
+    expect(rules.json().shipCondition.accelConditionBase).toBe(SHIP_ACCEL_CONDITION_BASE);
+    expect(rules.json().shipCondition.ispFactor).toBe("0.85 + 0.15 * condition");
+    expect(rules.json().shipCondition.accelFactor).toBe("0.8 + 0.2 * condition");
+    expect(rules.json().shipCondition.effectiveIsp).toBe("shipClass.isp * (0.85 + 0.15 * condition)");
+    expect(rules.json().shipCondition.effectiveAccel).toBe("shipClass.accel * (0.8 + 0.2 * condition)");
     expect(rules.json().shipClasses.hauler.accel).toBe(SHIP_CLASSES.hauler?.accel);
     const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
     const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
     expect(recipes.exampleResponse.shipCondition.floor).toBe(0.25);
     expect(recipes.exampleResponse.shipCondition.transitWearPerDay).toBe(0.001);
     expect(recipes.exampleResponse.shipCondition.repairPartsTonnesPerCondition).toBe(1.5);
+    expect(recipes.exampleResponse.shipCondition.ispConditionBase).toBe(SHIP_ISP_CONDITION_BASE);
+    expect(recipes.exampleResponse.shipCondition.accelConditionBase).toBe(SHIP_ACCEL_CONDITION_BASE);
+    expect(recipes.exampleResponse.shipCondition.effectiveIsp).toBe("shipClass.isp * (0.85 + 0.15 * condition)");
+    expect(recipes.exampleResponse.shipCondition.effectiveAccel).toBe("shipClass.accel * (0.8 + 0.2 * condition)");
+    expect(recipes.exampleResponse.shipCondition.transitTime).toBe("lambertTimeOfFlight / (0.8 + 0.2 * condition)");
     expect(SHIP_REPAIR_PARTS_PER_DAY).toBeCloseTo(0.075, 6);
     expect(SHIP_REPAIR_PARTS_PER_DAY / SHIP_RECOVER_PER_DAY).toBeCloseTo(SHIP_REPAIR_PARTS_PER_CONDITION, 6);
 
@@ -6628,14 +6651,17 @@ describe("ship condition, transit wear, and port repair", () => {
     const worn = await quote("ship_worn");
     expect(fresh.condition).toBeCloseTo(1, 6);
     expect(worn.condition).toBeCloseTo(0.5, 6);
+    const halfIsp = SHIP_ISP_CONDITION_BASE + (1 - SHIP_ISP_CONDITION_BASE) * 0.5;
+    const halfAccel = SHIP_ACCEL_CONDITION_BASE + (1 - SHIP_ACCEL_CONDITION_BASE) * 0.5;
     expect(fresh.effectiveIspS).toBeCloseTo(fresh.ispS, 6);
-    expect(worn.effectiveIspS).toBeCloseTo(worn.ispS * 0.8, 6);
-    expect(worn.effectiveAccel).toBeCloseTo(SHIP_CLASSES.hauler!.accel * 0.75, 6);
+    expect(fresh.effectiveAccel).toBeCloseTo(SHIP_CLASSES.hauler!.accel, 6);
+    expect(worn.effectiveIspS).toBeCloseTo(worn.ispS * halfIsp, 6);
+    expect(worn.effectiveAccel).toBeCloseTo(SHIP_CLASSES.hauler!.accel * halfAccel, 6);
     expect(fresh.selected.deltaV).toBeCloseTo(worn.selected.deltaV, 6);
     expect(worn.selected.propellantBurn).toBeGreaterThan(fresh.selected.propellantBurn);
-    expect(worn.selected.tofSeconds).toBeCloseTo(fresh.selected.tofSeconds / 0.75, 3);
+    expect(worn.selected.tofSeconds).toBeCloseTo(fresh.selected.tofSeconds / halfAccel, 3);
     expect(worn.selected.arriveAt).toBeGreaterThan(fresh.selected.arriveAt);
-    expect(worn.selected.coastRate).toBeCloseTo(0.75, 6);
+    expect(worn.selected.coastRate).toBeCloseTo(halfAccel, 6);
     expect(fresh.selected.coastRate).toBeCloseTo(1, 6);
     for (const id of ["ship_fresh", "ship_worn"]) {
       const quoted = id === "ship_fresh" ? fresh : worn;
@@ -6653,6 +6679,7 @@ describe("ship condition, transit wear, and port repair", () => {
       expect(launch.json().effectiveIspS).toBeCloseTo(quoted.effectiveIspS, 6);
       expect(launch.json().arrivalConditionWithParts).toBeCloseTo(quoted.selected.arrivalConditionWithParts, 6);
       expect(launch.json().arrivalConditionWithoutParts).toBeCloseTo(quoted.selected.arrivalConditionWithoutParts, 6);
+      expect(launch.json().effectiveAccel).toBeCloseTo(quoted.effectiveAccel, 6);
       const projected = projectTransitArrival({
         condition: quoted.condition,
         days: quoted.selected.tofSeconds / 86400,
@@ -6662,6 +6689,52 @@ describe("ship condition, transit wear, and port repair", () => {
       });
       expect(quoted.selected.arrivalConditionWithParts).toBeCloseTo(projected.withParts, 6);
       expect(quoted.selected.arrivalConditionWithoutParts).toBeCloseTo(projected.withoutParts, 6);
+    }
+  });
+
+  it("quotes class Isp and acceleration at condition 1 and 0.8875× / 0.85× at the floor", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Condition Curves");
+    const classes = ["hopper", "hauler", "tanker"] as const;
+    for (const classId of classes) {
+      const spec = SHIP_CLASSES[classId]!;
+      for (const condition of [1, 0.25] as const) {
+        const id = `ship_${classId}_${condition}`;
+        ctx.sim.db
+          .prepare(
+            "INSERT INTO ships (id, owner_corp_id, name, class, state, body_id, dry_mass_tons, isp_s, tank_tons, tank_capacity, cargo_capacity, crew, ask_price, flight_json, condition, created_sim_time) VALUES (?, ?, ?, ?, 'orbiting', 'earth', ?, ?, 0, ?, ?, ?, NULL, NULL, ?, ?)",
+          )
+          .run(id, corp.id, id, classId, spec.dry, spec.isp, spec.tank, spec.cargo, spec.crew, condition, ctx.sim.simTime);
+        ctx.sim.db
+          .prepare(
+            "INSERT INTO containers (id, kind, body_id, owner_corp_id, capacity_tons, warehouse_id, lease_id, ship_id) VALUES (?, 'hold', 'earth', ?, ?, NULL, NULL, ?)",
+          )
+          .run(`box_${id}`, corp.id, spec.cargo, id);
+        const res = await ctx.app.inject({
+          method: "GET",
+          url: `/api/ships/${id}/quote?to=moon&preference=min_delta_v`,
+          headers: auth(corp.token),
+        });
+        expect(res.statusCode, res.body).toBe(200);
+        const body = res.json();
+        const ispFactor = condition === 1 ? 1 : 0.8875;
+        const accelFactor = condition === 1 ? 1 : 0.85;
+        expect(body.cargoTons).toBeCloseTo(0, 6);
+        expect(body.condition).toBeCloseTo(condition, 6);
+        expect(ispConditionFactor(condition)).toBeCloseTo(ispFactor, 8);
+        expect(accelConditionFactor(condition)).toBeCloseTo(accelFactor, 8);
+        expect(body.effectiveIspS).toBeCloseTo(spec.isp * ispFactor, 6);
+        expect(body.effectiveAccel).toBeCloseTo(spec.accel * accelFactor, 6);
+        expect(body.effectiveIspS).toBeCloseTo(effectiveIsp(spec.isp, condition), 6);
+        expect(body.effectiveAccel).toBeCloseTo(effectiveAccel(spec.accel, condition), 6);
+        expect(body.selected.effectiveIspS).toBeCloseTo(body.effectiveIspS, 6);
+        expect(body.selected.effectiveAccel).toBeCloseTo(body.effectiveAccel, 6);
+        expect(body.selected.coastRate).toBeCloseTo(accelFactor, 6);
+        const exact = propellantForDeltaV(spec.dry, body.selected.deltaV, body.effectiveIspS);
+        expect(body.selected.propellantBurn).toBeCloseTo(exact.propellantTons, 4);
+        expect(body.selected.shortfall).toBeCloseTo(exact.propellantTons, 4);
+        expect(body.selected.feasible).toBe(false);
+      }
     }
   });
 

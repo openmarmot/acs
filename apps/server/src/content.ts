@@ -585,6 +585,16 @@ export const PARTS_PER_SHIP_DAY = 0.02;
 /** Ship condition never falls below this. A worn hull can still depart. */
 export const SHIP_CONDITION_FLOOR = 0.25;
 /**
+ * Isp retained at condition 0.
+ * The factor is this plus (1 - this) times condition: 1 at a fresh hull, 0.925 at 0.5, 0.8875 at the floor.
+ */
+export const SHIP_ISP_CONDITION_BASE = 0.85;
+/**
+ * Acceleration and coast rate retained at condition 0.
+ * The factor is this plus (1 - this) times condition: 1 at a fresh hull, 0.9 at 0.5, 0.85 at the floor.
+ */
+export const SHIP_ACCEL_CONDITION_BASE = 0.8;
+/**
  * Condition lost per game-day when ship upkeep fulfillment is 0.
  * Upkeep fulfillment is the minimum of life_support and routine machinery_parts fulfillment.
  * Below CONDITION_REPAIR_THRESHOLD the loss is scaled by (1 - fulfillment). At or above it there is no decay.
@@ -640,14 +650,16 @@ export function clampShipCondition(condition: number): number {
   return Math.min(1, Math.max(SHIP_CONDITION_FLOOR, condition));
 }
 
-/** 1 at condition 1, 0.8 at 0.5, 0.7 at the floor. */
+/** 1 at condition 1, 0.925 at 0.5, 0.8875 at the floor. */
 export function ispConditionFactor(condition: number): number {
-  return 0.6 + 0.4 * clampShipCondition(condition);
+  const c = clampShipCondition(condition);
+  return SHIP_ISP_CONDITION_BASE + (1 - SHIP_ISP_CONDITION_BASE) * c;
 }
 
-/** 1 at condition 1, 0.75 at 0.5, 0.625 at the floor. */
+/** 1 at condition 1, 0.9 at 0.5, 0.85 at the floor. */
 export function accelConditionFactor(condition: number): number {
-  return 0.5 + 0.5 * clampShipCondition(condition);
+  const c = clampShipCondition(condition);
+  return SHIP_ACCEL_CONDITION_BASE + (1 - SHIP_ACCEL_CONDITION_BASE) * c;
 }
 
 /** Nameplate Isp scaled by condition. Fuel burns use this. */
@@ -796,7 +808,7 @@ export interface ShipClass {
   isp: number;
   /**
    * Rated acceleration at condition 1, m/s².
-   * A worn hull's effective acceleration is this times (0.5 + 0.5 * condition).
+   * A worn hull's effective acceleration is this times (0.8 + 0.2 * condition).
    */
   accel: number;
   crew: number;
@@ -1242,17 +1254,19 @@ export function worldRules(): Record<string, unknown> {
       repairPartsTonnesPerDay: SHIP_REPAIR_PARTS_PER_DAY,
       shipyardRepairPartsTonnesPerDay: SHIP_REPAIR_PARTS_PER_DAY * SHIPYARD_REPAIR_FACTOR,
       repairPartsTonnesPerCondition: SHIP_REPAIR_PARTS_PER_CONDITION,
-      ispFactor: "0.6 + 0.4 * condition",
-      accelFactor: "0.5 + 0.5 * condition",
-      effectiveIsp: "shipClass.isp * (0.6 + 0.4 * condition)",
-      effectiveAccel: "shipClass.accel * (0.5 + 0.5 * condition)",
+      ispConditionBase: SHIP_ISP_CONDITION_BASE,
+      accelConditionBase: SHIP_ACCEL_CONDITION_BASE,
+      ispFactor: "0.85 + 0.15 * condition",
+      accelFactor: "0.8 + 0.2 * condition",
+      effectiveIsp: "shipClass.isp * (0.85 + 0.15 * condition)",
+      effectiveAccel: "shipClass.accel * (0.8 + 0.2 * condition)",
       transitTime: "lambertTimeOfFlight / accelFactor",
       legacySeed: [
         { owner: "Terra Directorate", condition: LEGACY_SHIP_CONDITION["Terra Directorate"] },
         { owner: "Luna Compact", condition: LEGACY_SHIP_CONDITION["Luna Compact"] },
         { owner: "Mars Authority", condition: LEGACY_SHIP_CONDITION["Mars Authority"] },
       ],
-      note: "Ship condition stays in [floor, 1]. A ship built later starts at 1. legacySeed is the condition of hulls placed at the start of a world. While orbiting, upkeep fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. Below condition.repairThreshold, the ship loses condition by dropPerDayAtZeroUpkeep * days * (1 - upkeep fulfillment), and not below floor, with no recovery. At or above repairThreshold there is no decay. The pace is (upkeep - repairThreshold) / (1 - repairThreshold): 0 at the threshold, 1 at full upkeep. A fulfillment within 1e-6 of 1 counts as full. While in transit, each tick wears the hull by transitWearPerDay * days. After that tick's routine life_support and machinery_parts hold draws are met, the ship draws spare machinery_parts from its own hold to cancel the wear, at repairPartsTonnesPerCondition tonnes per 1.0 condition. Machinery_parts still required for routine upkeep through the rest of the filed coast are not spare and are not spent on this draw. If the spare runs short, the uncovered fraction of that tick's wear applies. The draw does not raise condition above the condition at departure. The same upkeep drop applies when a routine life_support or machinery_parts hold draw is short. In-transit wear does not use repairThreshold. Electronics shortages do not move ship condition, and ships in transit do not draw biotech. A hull already at floor does not draw transit repair parts. Recovery that raises condition runs only while orbiting, condition is below 1, and upkeep is above repairThreshold. The ship then draws up to repairPartsTonnesPerDay * pace extra machinery_parts from local storage (shipyardRepairPartsTonnesPerDay * pace when any active shipyard stands on that body, any owner). Both daily rates are repairPartsTonnesPerCondition times the matching recovery rate, and the shipyard factor doubles recovery and the parts draw together. The pace scales both. Condition rises by recoveryPerDay * pace * days * (repair drawn / repair needed), or shipyardRecoveryPerDay * pace when that yard is present, up to 1. If that extra draw is 0, condition holds. A ship already at 1 does not draw port repair parts. Low condition never blocks departure. effectiveIsp and effectiveAccel scale the nameplate ratings. Quote and launch both burn with effectiveIsp and stretch the Lambert coast by 1 / accelFactor, so a worn hull burns more propellant and takes longer than a fresh hull of the same class on the same leg. Each quoted leg and the launch response also report arrivalConditionWithParts and arrivalConditionWithoutParts for that coast. The first spends the hold's current spare machinery_parts on transit wear. The second does not. At condition 1 both thrust factors are 1.",
+      note: "Ship condition stays in [floor, 1]. A ship built later starts at 1. legacySeed is the condition of hulls placed at the start of a world. While orbiting, upkeep fulfillment is the minimum of life_support fulfillment and routine machinery_parts fulfillment at that body. Below condition.repairThreshold, the ship loses condition by dropPerDayAtZeroUpkeep * days * (1 - upkeep fulfillment), and not below floor, with no recovery. At or above repairThreshold there is no decay. The pace is (upkeep - repairThreshold) / (1 - repairThreshold): 0 at the threshold, 1 at full upkeep. A fulfillment within 1e-6 of 1 counts as full. While in transit, each tick wears the hull by transitWearPerDay * days. After that tick's routine life_support and machinery_parts hold draws are met, the ship draws spare machinery_parts from its own hold to cancel the wear, at repairPartsTonnesPerCondition tonnes per 1.0 condition. Machinery_parts still required for routine upkeep through the rest of the filed coast are not spare and are not spent on this draw. If the spare runs short, the uncovered fraction of that tick's wear applies. The draw does not raise condition above the condition at departure. The same upkeep drop applies when a routine life_support or machinery_parts hold draw is short. In-transit wear does not use repairThreshold. Electronics shortages do not move ship condition, and ships in transit do not draw biotech. A hull already at floor does not draw transit repair parts. Recovery that raises condition runs only while orbiting, condition is below 1, and upkeep is above repairThreshold. The ship then draws up to repairPartsTonnesPerDay * pace extra machinery_parts from local storage (shipyardRepairPartsTonnesPerDay * pace when any active shipyard stands on that body, any owner). Both daily rates are repairPartsTonnesPerCondition times the matching recovery rate, and the shipyard factor doubles recovery and the parts draw together. The pace scales both. Condition rises by recoveryPerDay * pace * days * (repair drawn / repair needed), or shipyardRecoveryPerDay * pace when that yard is present, up to 1. If that extra draw is 0, condition holds. A ship already at 1 does not draw port repair parts. Low condition never blocks departure. effectiveIsp and effectiveAccel scale the nameplate ratings. Quote and launch both burn with effectiveIsp and stretch the Lambert coast by 1 / accelFactor, so a worn hull burns more propellant and takes longer than a fresh hull of the same class on the same leg. Each quoted leg and the launch response also report arrivalConditionWithParts and arrivalConditionWithoutParts for that coast. The first spends the hold's current spare machinery_parts on transit wear. The second does not. At condition 1 both thrust factors are 1. ispConditionBase and accelConditionBase are those factors at condition 0, and each factor is base + (1 - base) * condition.",
     },
     depositsNote:
       "Deposits do not deplete. Mine output in tonnes per day is capacity * richness * max(population.efficiency.outputFloor, condition * population.efficiency). Richness 0, or a missing deposit, means that mine cannot be built on that body. GET /api/world/bodies lists richness and depositsDeplete: false.",
