@@ -112,28 +112,6 @@ function markerDot(): THREE.CanvasTexture {
   return texture;
 }
 
-function selectionRing(): THREE.Line {
-  const points: THREE.Vector3[] = [];
-  const segments = 72;
-  for (let i = 0; i <= segments; i++) {
-    const angle = (i / segments) * Math.PI * 2;
-    points.push(new THREE.Vector3(Math.cos(angle), Math.sin(angle), 0));
-  }
-  const material = new THREE.LineBasicMaterial({
-    color: 0xf0d7a4,
-    transparent: true,
-    opacity: 0.92,
-    depthTest: false,
-    depthWrite: false,
-    toneMapped: false,
-  });
-  const ring = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), material);
-  ring.frustumCulled = false;
-  ring.renderOrder = 6;
-  ring.raycast = () => undefined;
-  return ring;
-}
-
 export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, hooks: SceneHooks): () => void {
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -199,9 +177,6 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     node.pivot.add(sprite);
     markers.set(body.id, sprite);
   }
-
-  const ring = selectionRing();
-  scene.add(ring);
 
   const dynamic = new THREE.Group();
   scene.add(dynamic);
@@ -522,22 +497,6 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
       node.pickRadius = Math.max(node.pickRadius, diameter * 0.55);
     }
 
-    const ringId = highlight ? null : focusId;
-    const ringNode = ringId ? byId.get(ringId) : undefined;
-    if (!ringNode?.pivot.visible) {
-      ring.visible = false;
-    } else {
-      ringNode.pivot.getWorldPosition(world);
-      const marker = markers.get(ringNode.id);
-      const markerRadius = marker?.visible ? marker.scale.x * 0.62 : 0;
-      ring.position.copy(world);
-      const ringDist = Math.max(camera.position.distanceTo(world), 1e-3);
-      const ringFloor = worldLengthForPixels(ringDist, camera.fov, height, MIN_MARKER_PX) * 0.7;
-      ring.scale.setScalar(Math.max(ringNode.shown * 1.55, markerRadius, ringFloor));
-      ring.lookAt(camera.position);
-      ring.visible = true;
-    }
-
     if (pointerNdc) {
       const hoverId = shipField.hovered();
       if (hoverId) {
@@ -664,7 +623,6 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     const savedTarget = controls.target.clone();
     for (const node of nodes) node.pivot.position.sub(origin);
     sunLight.position.sub(origin);
-    ring.position.sub(origin);
     shipField.beginRelative(origin);
     uploadOrbits(origin);
     camera.position.set(0, 0, 0);
@@ -686,7 +644,6 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     camera.updateMatrixWorld(true);
     for (const node of nodes) node.pivot.position.add(origin);
     sunLight.position.add(origin);
-    ring.position.add(origin);
     shipField.endRelative();
   };
   tick();
@@ -704,8 +661,6 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
     scene.remove(shipField.root);
     for (const sprite of markers.values()) sprite.material.dispose();
     dot.dispose();
-    ring.geometry.dispose();
-    (ring.material as THREE.Material).dispose();
     disposeBodies(nodes);
     disposeStarfield(stars);
     renderer.dispose();
