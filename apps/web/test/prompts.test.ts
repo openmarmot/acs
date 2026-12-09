@@ -32,6 +32,12 @@ test("connectPrompt names this corporation and does not tell the agent to regist
   assert.match(prompt, /acceptOneWay/);
   assert.match(prompt, /one_way_flight/);
   assert.equal(prompt.includes("exact load"), false);
+  assert.match(prompt, /POST \/api\/facilities\/<id>\/idle/);
+  assert.match(prompt, /POST \/api\/facilities\/<id>\/resume/);
+  assert.match(prompt, /idleSinceDay/);
+  assert.match(prompt, /credits_negative/);
+  assert.match(prompt, /Do not treat this as a full lockout/);
+  assert.match(prompt, /neededToUnblock/);
   assert.equal(prompt.includes("Persona and backstory"), false);
   assert.match(prompt, /^You control Helios Mining in ACS, a live solar-system economy\./);
   assert.equal(prompt.includes("already control"), false);

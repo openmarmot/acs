@@ -278,7 +278,11 @@ export interface FacilityPlotView {
   facilityName: string | null;
   condition: number | null;
   mineRight: string | null;
+  active: boolean | null;
+  idleSinceDay: number | null;
   dailyFee: number;
+  idleDailyFee: number;
+  runningDailyFee: number;
   askPrice: number | null;
 }
 
@@ -719,7 +723,11 @@ function parseFacilityPlot(raw: unknown, bodyId: string): FacilityPlotView | nul
     facilityName: asString(row.facilityName),
     condition: asNumber(row.condition),
     mineRight: asString(row.mineRight),
+    active: typeof row.active === "boolean" ? row.active : null,
+    idleSinceDay: asNumber(row.idleSinceDay),
     dailyFee: asNumber(row.dailyFee) ?? 0,
+    idleDailyFee: asNumber(row.idleDailyFee) ?? 0,
+    runningDailyFee: asNumber(row.runningDailyFee) ?? asNumber(row.dailyFee) ?? 0,
     askPrice: asNumber(row.askPrice),
   };
 }
@@ -751,6 +759,8 @@ export function parseBriefing(value: unknown): BriefingView | null {
   const id = asString(corp.id);
   const name = asString(corp.name);
   if (!id || !name) return null;
+  const spending = asRecord(corp.spending);
+  const creditBalance = asNumber(corp.credits) ?? 0;
   const orders = asArray(root.orders).map(parseOrder).filter((order): order is OrderView => order !== null);
   const standingOrders = asArray(root.standingOrders).map(parseStanding).filter((row): row is StandingOrderView => row !== null);
   const offerBook = asRecord(root.offers);
@@ -764,7 +774,7 @@ export function parseBriefing(value: unknown): BriefingView | null {
       credits: asNumber(corp.credits) ?? 0,
       reservedCredits: asNumber(corp.reservedCredits) ?? 0,
       unpaidFees: asNumber(corp.unpaidFees) ?? 0,
-      spendingBlocked: corp.spendingBlocked === true || (asNumber(corp.credits) ?? 0) <= 1e-9,
+      spendingBlocked: spending ? spending.blocked === true : corp.spendingBlocked === true || creditBalance < -1e-9,
       population: asNumber(corp.population) ?? 0,
       residentCount: asNumber(corp.residentCount) ?? 0,
       payrollPerDay: asNumber(corp.payrollPerDay) ?? 0,
@@ -2467,6 +2477,20 @@ export async function setShipyardPrices(
   const parsed = parseShipPrices(body?.prices);
   if (!id || !parsed) throw new Error("The server did not describe the shipyard prices.");
   return { id, prices: parsed };
+}
+
+export async function setFacilityRunning(
+  token: string,
+  facilityId: string,
+  running: boolean,
+): Promise<{ id: string; active: boolean; idleSinceDay: number | null }> {
+  const action = running ? "resume" : "idle";
+  const { res, body } = await sendJson(token, `/api/facilities/${encodeURIComponent(facilityId)}/${action}`, "POST", {});
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const row = asRecord(body);
+  const id = row ? asString(row.id) : null;
+  if (!id || typeof row?.active !== "boolean") throw new Error("The server did not describe the facility.");
+  return { id, active: row.active === true, idleSinceDay: asNumber(row.idleSinceDay) };
 }
 
 export async function scrapFacility(token: string, facilityId: string): Promise<{ id: string; siteId: string; mineRight: string | null }> {

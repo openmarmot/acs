@@ -34,6 +34,7 @@ export interface CorpLocation {
     kind: string;
     condition: number;
     active: boolean;
+    idleSinceDay?: number | null;
     askPrice: number | null;
     residents?: number;
     luxuryNeedPerDay?: number;
@@ -238,7 +239,7 @@ function LocationBlock(props: {
             {row.kind === "city" && typeof row.residents === "number" ? ` · ${row.residents.toLocaleString()} residents` : ""}
             {row.kind === "city" ? ` · ${luxuryLine(row.luxuryNeedPerDay ?? 0, row.luxuryFulfillment ?? 0)}` : ""}
             {row.kind === "city" ? ` · tax ${formatCredits(row.taxPerDay ?? 0)} cr/day` : ""}
-            {row.active ? "" : " · idle"}
+            {row.active ? "" : ` · idle${typeof row.idleSinceDay === "number" ? ` since day ${row.idleSinceDay}` : ""}`}
             {row.askPrice != null ? ` · listed ${Math.round(row.askPrice).toLocaleString()} cr` : ""}
           </span>
         </button>

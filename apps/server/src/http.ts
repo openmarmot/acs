@@ -302,6 +302,14 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
     const corp = auth(req.headers.authorization);
     return sim.mutate(() => sim.scrapFacility(corp.id, (req.params as { id: string }).id));
   });
+  app.post("/api/facilities/:id/idle", async (req) => {
+    const corp = auth(req.headers.authorization);
+    return sim.mutate(() => sim.idleFacility(corp.id, (req.params as { id: string }).id));
+  });
+  app.post("/api/facilities/:id/resume", async (req) => {
+    const corp = auth(req.headers.authorization);
+    return sim.mutate(() => sim.resumeFacility(corp.id, (req.params as { id: string }).id));
+  });
   app.patch("/api/facilities/:id/shipyard-prices", async (req) => {
     const corp = auth(req.headers.authorization);
     const body = jsonBody(req.body);

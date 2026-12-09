@@ -179,6 +179,25 @@ test("briefing inventory merges reserved tonnes by order and drops any token", (
   assert.equal(view.offers.incoming[0]?.expiresIso, "2026-01-06T00:00:00.000Z");
   assert.equal(view.fleet[0]?.name, "Directorate Runner");
   assert.equal(freeCredits(view.corp.credits, view.corp.reservedCredits), 46364);
+  assert.equal(view.corp.spendingBlocked, false);
+});
+
+test("briefing spending.blocked is the command-center lock, and zero credits is not a lock", () => {
+  const blocked = parseBriefing({
+    corp: {
+      id: "corp_x",
+      name: "Broke",
+      credits: -42400,
+      spending: { blocked: true, reason: "credits_negative", credits: -42400, neededToUnblock: 42400 },
+    },
+  });
+  assert.equal(blocked?.corp.spendingBlocked, true);
+  const open = parseBriefing({
+    corp: { id: "corp_y", name: "Even", credits: 0, spending: { blocked: false } },
+  });
+  assert.equal(open?.corp.spendingBlocked, false);
+  const legacy = parseBriefing({ corp: { id: "corp_z", name: "Old", credits: -3, spendingBlocked: true } });
+  assert.equal(legacy?.corp.spendingBlocked, true);
 });
 
 test("briefing keeps a depot mark only on the site that has one", () => {

@@ -88,7 +88,9 @@ import {
   STARTING_CREDITS,
   TRANSFORMS,
   WORKERS,
+  SITE_FEE_ADDON,
   dailySiteFee,
+  facilityFeeView,
   depositOf,
   facilityScrappable,
   scrapRefusalMessage,
@@ -208,6 +210,7 @@ interface Facility {
   name: string;
   capacity: number;
   active: number;
+  idle_since: number | null;
   ask_price: number | null;
   condition: number;
   created_sim_time: number;
@@ -350,6 +353,10 @@ interface CorpLocation {
     kind: string;
     condition: number;
     active: boolean;
+    idleSinceDay: number | null;
+    dailyFee: number;
+    idleDailyFee: number;
+    runningDailyFee: number;
     askPrice: number | null;
     capacity: number;
     tonnesPerDay: number | null;
@@ -457,6 +464,54 @@ const SEVERITY_BY_TYPE: Record<string, Severity> = {
 };
 
 const REJECTION_CODES = new Set(["insufficient_propellant", "insufficient_credits", "credits_negative", "one_way_flight"]);
+
+/**
+ * Actions assertCanSpend refuses while credits are below 0, and actions that
+ * stay open. Briefing `blockedActions` / `allowedActions` are this table, so
+ * the error and the briefing cannot list different gates.
+ */
+export const SPEND_ACTION_TABLE = {
+  buy: "blocked",
+  build: "blocked",
+  buy_asset: "blocked",
+  credit_offer: "blocked",
+  post_contract: "blocked",
+  sell: "allowed",
+  cancel_order: "allowed",
+  cancel_launch: "allowed",
+  read_markets: "allowed",
+  read_briefing: "allowed",
+} as const;
+
+export type SpendAction = keyof typeof SPEND_ACTION_TABLE;
+export type BlockedSpendAction = {
+  [K in SpendAction]: (typeof SPEND_ACTION_TABLE)[K] extends "blocked" ? K : never;
+}[SpendAction];
+
+export function spendActions(gate: "blocked" | "allowed"): SpendAction[] {
+  return (Object.keys(SPEND_ACTION_TABLE) as SpendAction[]).filter((action) => SPEND_ACTION_TABLE[action] === gate);
+}
+
+/** Credits below 0, with the same tolerance the rest of the ledger uses. Exactly 0 is not blocked. */
+export function creditsAreNegative(credits: number): boolean {
+  return credits < -1e-9;
+}
+
+export function neededToUnblock(credits: number): number {
+  return tons(Math.max(0, -credits));
+}
+
+/** One sentence for every negative-credit refusal and for the credits_negative event. */
+export function creditsNegativeMessage(credits: number): string {
+  return `Can't spend: credits are ${credits}. Buys, builds, credit offers and new contracts are paused until credits are above 0. Selling, cancelling orders, and all market and briefing reads still work.`;
+}
+
+export function creditBlockDetails(
+  credits: number,
+  reservedCredits: number,
+): { credits: number; reservedCredits: number; neededToUnblock: number } {
+  return { credits, reservedCredits, neededToUnblock: neededToUnblock(credits) };
+}
 
 const EVENT_SQL =
   "id, sim_time, type, message, payload_json AS payload, public, participants_json, event_key, count, first_seen, last_seen, severity, open";
@@ -1358,7 +1413,7 @@ export class Simulation {
         );
       }
       const reserve = quantity * price * (1 + FEE);
-      this.assertCanSpend(corp, reserve, `This buy reserves ${reserve.toFixed(2)} cr.`);
+      this.assertCanSpend(corp, reserve, "buy");
       const freeCredits = corp.credits - corp.reserved_credits;
       if (freeCredits + 1e-6 < reserve) {
         throw new ApiError(
@@ -1674,10 +1729,10 @@ export class Simulation {
       if (open) continue;
       if (row.side === "buy") {
         buyCorps.add(row.corp_id);
-        if (this.belowRunway(row.corp_id)) {
-          paused.add(row.corp_id);
-          continue;
-        }
+        const negative = creditsAreNegative(this.requireCorp(row.corp_id).credits);
+        if (this.belowRunway(row.corp_id)) paused.add(row.corp_id);
+        // Negative credits are reported on the standing order. Do not log a rejection every tick.
+        if (negative || paused.has(row.corp_id)) continue;
       }
       const have = this.available(row.corp_id, row.body_id, row.commodity);
       try {
@@ -2141,7 +2196,7 @@ export class Simulation {
     if (sellerId === corpId) throw new ApiError(400, "own_asset", "You already own that. Unlist it with POST /api/assets/unlist, or POST /api/assets/list with price null.");
     const fee = tons(price * FEE);
     const buyerPaid = tons(price + fee);
-    this.assertCanSpend(buyer, buyerPaid, `${label} costs ${price} cr plus ${fee.toFixed(2)} cr exchange fee.`);
+    this.assertCanSpend(buyer, buyerPaid, "buy_asset");
     const freeCredits = buyer.credits - buyer.reserved_credits;
     if (buyerPaid > 1e-9 && freeCredits + 1e-6 < buyerPaid) {
       const unpaid = tons(Math.max(0, buyer.unpaid_fees ?? 0));
@@ -2338,10 +2393,10 @@ export class Simulation {
   }
 
   /** credits >= 0 after the cost, and the unreserved balance covers it. */
-  private requireSpend(corp: Corp, cost: number, action: string): void {
+  private requireSpend(corp: Corp, cost: number, action: string, gate: BlockedSpendAction): void {
     const charge = tons(cost);
     if (charge <= 1e-9) return;
-    this.assertCanSpend(corp, charge, action);
+    this.assertCanSpend(corp, charge, gate);
     const freeCredits = tons(corp.credits - corp.reserved_credits);
     if (freeCredits + 1e-6 < charge) {
       const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
@@ -2418,12 +2473,12 @@ export class Simulation {
       }
     }
     const corp = this.requireCorp(corpId);
-    this.requireSpend(corp, creditsPaid, `${recipeId} costs ${creditsPaid} cr.`);
+    this.requireSpend(corp, creditsPaid, `${recipeId} costs ${creditsPaid} cr.`, "build");
     if (yard && shortfall > 0) {
       const owner = this.requireCorp(yard.owner_corp_id);
       const action = `${yard.name} posts ${recipe.shipClass} at ${creditsPaid} cr, under the fixed build cost of ${fixed} cr. The owner must cover ${shortfall} cr.`;
       try {
-        this.requireSpend(owner, shortfall, action);
+        this.requireSpend(owner, shortfall, action, "build");
       } catch (error) {
         if (error instanceof ApiError) {
           throw new ApiError(400, "yard_shortfall", `${error.message} The order was refused and nothing was charged.`, error.details);
@@ -2827,7 +2882,7 @@ export class Simulation {
     }
     const expiresAt = this.offerExpiry(input.expiresAt);
     const corp = this.requireCorp(corpId);
-    this.assertCanSpend(corp, creditsOffered, `Offering ${creditsOffered} cr.`);
+    this.assertCanSpend(corp, creditsOffered, "credit_offer");
     if (creditsOffered > 1e-9 && corp.credits - corp.reserved_credits + 1e-6 < creditsOffered) {
       const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
       throw new ApiError(
@@ -2902,7 +2957,7 @@ export class Simulation {
     const offered = JSON.parse(offer.goods_offered_json) as GoodLine[];
     const requested = JSON.parse(offer.goods_requested_json) as GoodLine[];
     const accepter = this.requireCorp(corpId);
-    this.assertCanSpend(accepter, offer.credits_requested, `Accepting requires ${offer.credits_requested} cr.`);
+    this.assertCanSpend(accepter, offer.credits_requested, "credit_offer");
     if (offer.credits_requested > 1e-9 && accepter.credits - accepter.reserved_credits + 1e-6 < offer.credits_requested) {
       const unpaid = tons(Math.max(0, accepter.unpaid_fees ?? 0));
       throw new ApiError(
@@ -3244,7 +3299,7 @@ export class Simulation {
     const escrow = tons(qty * rate);
     const corp = this.requireCorp(corpId);
     const action = `This contract reserves ${escrow.toFixed(2)} cr (${qty} t at ${rate} cr/t).`;
-    this.requireSpend(corp, escrow, action);
+    this.requireSpend(corp, escrow, action, "post_contract");
     const freeCredits = tons(corp.credits - corp.reserved_credits);
     if (freeCredits + 1e-6 < escrow) {
       throw new ApiError(
@@ -3754,27 +3809,15 @@ export class Simulation {
     run(this.db, "UPDATE corporations SET credits = ? WHERE id = ?", tons(corp.credits - cost), corp.id);
   }
 
-  /** credits >= 0 and the balance after this cost stays >= 0. Free-credit checks stay at the caller. */
-  private assertCanSpend(corp: Corp, cost: number, action: string): void {
+  /**
+   * Refuse a table action while credits are below 0. A positive or zero balance
+   * that cannot cover the cost is left to the caller, as insufficient_credits.
+   */
+  private assertCanSpend(corp: Corp, cost: number, action: BlockedSpendAction): void {
+    if (SPEND_ACTION_TABLE[action] !== "blocked") return;
     if (cost <= 1e-9) return;
-    const unpaid = tons(Math.max(0, corp.unpaid_fees ?? 0));
-    if (corp.credits < -1e-9) {
-      throw new ApiError(
-        400,
-        "credits_negative",
-        `${action} Spending is blocked because credits are ${corp.credits.toFixed(2)}, below 0. Unpaid site fees are ${unpaid.toFixed(2)} cr. Incoming credits pay those fees first.`,
-        { credits: corp.credits, unpaidFees: unpaid, cost },
-      );
-    }
-    const after = tons(corp.credits - cost);
-    if (after < -1e-9) {
-      throw new ApiError(
-        400,
-        "credits_negative",
-        `${action} That would leave credits at ${after.toFixed(2)}, below 0. Credits are ${corp.credits.toFixed(2)} and unpaid site fees are ${unpaid.toFixed(2)} cr.`,
-        { credits: corp.credits, unpaidFees: unpaid, cost, balanceAfter: after },
-      );
-    }
+    if (!creditsAreNegative(corp.credits)) return;
+    throw new ApiError(400, "credits_negative", creditsNegativeMessage(corp.credits), creditBlockDetails(corp.credits, corp.reserved_credits));
   }
 
   private arrearsSentence(kind: "site fees" | "payroll", corp: Corp, nextUnpaid: number, charged: number, paid: number): string {
@@ -4194,10 +4237,18 @@ export class Simulation {
     });
   }
 
+  /** Sim day the plant was idled. Null while it is running. */
+  private idleSinceDay(fac: Facility): number | null {
+    if (fac.active === 1 || fac.idle_since == null || !Number.isFinite(Number(fac.idle_since))) return null;
+    return Math.floor(Number(fac.idle_since) / 86400);
+  }
+
+  /** Kind that sets the site fee. An idle plant pays the empty-site base, so this is null. */
   private sitePlantKind(site: SiteRow): string | null {
     if (!site.facility_id) return null;
     const fac = get<Facility>(this.db, "SELECT * FROM facilities WHERE id = ?", site.facility_id);
-    return fac?.kind ?? null;
+    if (!fac || fac.active !== 1) return null;
+    return fac.kind;
   }
 
   private occupiedSiteCount(bodyId: string): number {
@@ -4339,22 +4390,28 @@ export class Simulation {
     facilityName: string | null;
     condition: number | null;
     mineRight: string | null;
+    active: boolean | null;
+    idleSinceDay: number | null;
     dailyFee: number;
+    idleDailyFee: number;
+    runningDailyFee: number;
     askPrice: number | null;
     forSale: { askPrice: number } | null;
   } {
-    const kind = this.sitePlantKind(site);
     const fac = site.facility_id ? get<Facility>(this.db, "SELECT * FROM facilities WHERE id = ?", site.facility_id) : undefined;
+    const fees = facilityFeeView(fac?.kind ?? null, fac?.active === 1);
     return {
       id: site.id,
       bodyId: site.body_id,
       empty: site.facility_id == null,
       facilityId: site.facility_id,
-      facilityKind: kind,
+      facilityKind: fac?.kind ?? null,
       facilityName: fac?.name ?? null,
       condition: fac?.condition ?? null,
+      active: fac ? fac.active === 1 : null,
+      idleSinceDay: fac ? this.idleSinceDay(fac) : null,
       mineRight: site.mine_right,
-      dailyFee: dailySiteFee(kind),
+      ...fees,
       askPrice: site.ask_price,
       forSale: site.ask_price == null ? null : { askPrice: site.ask_price },
     };
@@ -5622,6 +5679,45 @@ export class Simulation {
     };
   }
 
+  /**
+   * Payroll bill if this body's facility-worker headcount moved by `workerDelta`.
+   * The rate is facility workers only, so crews on every body are rebilled at the new rate.
+   * A null adjustment is the bill the briefing shows.
+   */
+  private projectedPayrollPerDay(corpId: string, adjust: { bodyId: string; workerDelta: number } | null): number {
+    const delta = adjust?.workerDelta ?? 0;
+    const workers = Math.max(0, this.payrollWorkers(corpId) + delta);
+    const rate = payrollPerPersonDay(workers);
+    const assignment = this.payrollAssignment(corpId);
+    if (adjust && delta !== 0) {
+      const nextPeople = Math.max(0, (assignment.get(adjust.bodyId) ?? 0) + delta);
+      if (nextPeople > 0) assignment.set(adjust.bodyId, nextPeople);
+      else assignment.delete(adjust.bodyId);
+    }
+    let total = 0;
+    for (const [bodyId, people] of [...assignment.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      if (people <= 0) continue;
+      let local = this.localFacilityWorkers(corpId, bodyId);
+      if (adjust && adjust.bodyId === bodyId) local = Math.max(0, local + delta);
+      const residents = this.residentCount(corpId, bodyId);
+      total += tons(rate * payrollBillPeople(people, local, residents));
+    }
+    return tons(total);
+  }
+
+  /** Site-fee add-on plus the payroll those workers stop costing, or start costing again. */
+  private facilityIdleSavings(fac: Facility): { siteFeeAddon: number; payrollAvoided: number; dailySavings: number } {
+    const head = WORKERS[fac.kind] ?? 20;
+    const siteFeeAddon = SITE_FEE_ADDON[fac.kind] ?? 0;
+    const now = this.projectedPayrollPerDay(fac.owner_corp_id, null);
+    const next = this.projectedPayrollPerDay(fac.owner_corp_id, {
+      bodyId: fac.body_id,
+      workerDelta: fac.active === 1 ? -head : head,
+    });
+    const payrollAvoided = tons(Math.abs(now - next));
+    return { siteFeeAddon, payrollAvoided, dailySavings: tons(siteFeeAddon + payrollAvoided) };
+  }
+
   briefing(corpId: string): unknown {
     const corp = this.requireCorp(corpId);
     const bodies = new Set<string>();
@@ -5698,7 +5794,7 @@ export class Simulation {
         credits: corp.credits,
         reservedCredits: corp.reserved_credits,
         unpaidFees: tons(Math.max(0, corp.unpaid_fees ?? 0)),
-        spendingBlocked: corp.credits <= 1e-9,
+        spending: this.spendingView(corp),
         creditReservations,
         goodsReservations,
         population: this.population(corp.id),
@@ -6440,6 +6536,8 @@ export class Simulation {
       askPrice: f.ask_price,
       condition: f.condition,
       active: f.active === 1,
+      idleSinceDay: this.idleSinceDay(f),
+      ...facilityFeeView(f.kind, f.active === 1),
       ...(f.kind === "city"
         ? {
             residents: cityResidentCount(f.capacity, f.condition),
@@ -6570,6 +6668,8 @@ export class Simulation {
       "construction_done",
       "construction_cancelled",
       "shipyard_prices",
+      "facility_idled",
+      "facility_resumed",
       "lease",
       "seizure",
       "credits_negative",
@@ -6619,6 +6719,8 @@ export class Simulation {
       capacity: fac.capacity,
       condition: fac.condition,
       active: fac.active === 1,
+      idleSinceDay: this.idleSinceDay(fac),
+      ...facilityFeeView(fac.kind, fac.active === 1),
       output: production.output,
       inputs: production.inputs,
       tonnesPerDay: production.tonnesPerDay,
@@ -7186,6 +7288,27 @@ export class Simulation {
     });
   }
 
+  private spendingView(corp: Corp):
+    | { blocked: false }
+    | {
+        blocked: true;
+        reason: "credits_negative";
+        credits: number;
+        neededToUnblock: number;
+        blockedActions: SpendAction[];
+        allowedActions: SpendAction[];
+      } {
+    if (!creditsAreNegative(corp.credits)) return { blocked: false };
+    return {
+      blocked: true,
+      reason: "credits_negative",
+      credits: corp.credits,
+      neededToUnblock: neededToUnblock(corp.credits),
+      blockedActions: spendActions("blocked"),
+      allowedActions: spendActions("allowed"),
+    };
+  }
+
   private standingView(row: StandingRow): unknown {
     const have = this.available(row.corp_id, row.body_id, row.commodity);
     const open = get<Order>(this.db, "SELECT * FROM orders WHERE standing_id = ? AND status = 'open'", row.id);
@@ -7194,6 +7317,8 @@ export class Simulation {
     if (row.side === "buy") {
       if (have >= row.target_tons - 1e-6) {
         reason = "inventory is already at or above targetTons";
+      } else if (!open && creditsAreNegative(this.requireCorp(row.corp_id).credits)) {
+        reason = creditsNegativeMessage(this.requireCorp(row.corp_id).credits);
       } else {
         const ask = get<Order>(
           this.db,
@@ -7355,6 +7480,18 @@ export class Simulation {
   }
 
   private facilityProduction(fac: Facility): { output: string | null; inputs: Record<string, number>; tonnesPerDay: number | null; note: string } {
+    const nominal = this.runningFacilityProduction(fac);
+    if (fac.active === 1) return nominal;
+    const frozen = " This plant is idle. It has no output and draws no inputs, and its condition is frozen until it is resumed.";
+    if (nominal.tonnesPerDay == null) return { ...nominal, note: `${nominal.note}${frozen}` };
+    return {
+      ...nominal,
+      tonnesPerDay: 0,
+      note: `This plant is idle and produces nothing until it is resumed. Nominal output at this condition would be ${nominal.tonnesPerDay} t/day. ${nominal.note}`,
+    };
+  }
+
+  private runningFacilityProduction(fac: Facility): { output: string | null; inputs: Record<string, number>; tonnesPerDay: number | null; note: string } {
     const mine = MINE_OUTPUT[fac.kind];
     if (mine) {
       const richness = depositOf(fac.body_id, mine);
@@ -7885,6 +8022,10 @@ export class Simulation {
     kind: string;
     condition: number;
     active: boolean;
+    idleSinceDay: number | null;
+    dailyFee: number;
+    idleDailyFee: number;
+    runningDailyFee: number;
     askPrice: number | null;
     forSale: { askPrice: number } | null;
     capacity: number;
@@ -7907,6 +8048,8 @@ export class Simulation {
       kind: fac.kind,
       condition: fac.condition,
       active: fac.active === 1,
+      idleSinceDay: this.idleSinceDay(fac),
+      ...facilityFeeView(fac.kind, fac.active === 1),
       askPrice: fac.ask_price,
       forSale: fac.ask_price == null ? null : { askPrice: fac.ask_price },
       capacity: fac.capacity,
@@ -8141,7 +8284,10 @@ export class Simulation {
       });
   }
 
-  /** Plants that cannot run at their daily rate because reserved stock is what blocks an input. */
+  /**
+   * Plants that cannot run at their daily rate because reserved stock is what blocks an input.
+   * Idle plants are not in this list, so they do not raise "idle" or "short" input alerts.
+   */
   private reservationAlertDetails(corpId: string): Array<{ key: string; message: string; payload: Record<string, unknown> }> {
     const alerts: Array<{ key: string; message: string; payload: Record<string, unknown> }> = [];
     const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ? AND active = 1", corpId);
@@ -8495,7 +8641,7 @@ export class Simulation {
 
   private syncCreditStates(): void {
     for (const corp of all<Corp>(this.db, "SELECT * FROM corporations")) {
-      const blocked = corp.credits <= 1e-9;
+      const blocked = creditsAreNegative(corp.credits);
       this.observeIssue({
         type: "credits_negative",
         key: `credits_negative:${corp.id}`,
@@ -8503,9 +8649,9 @@ export class Simulation {
         active: blocked,
         refresh: false,
         severity: "error",
-        message: `${corp.name} credits are ${corp.credits.toFixed(2)} cr. Spending is blocked.`,
-        resolvedMessage: `${corp.name} credits are back above 0. Spending is allowed.`,
-        payload: { credits: corp.credits },
+        message: creditsNegativeMessage(corp.credits),
+        resolvedMessage: `${corp.name} credits are ${corp.credits}. Buys, builds, credit offers, and new contracts can spend again.`,
+        payload: creditBlockDetails(corp.credits, corp.reserved_credits),
       });
     }
   }
@@ -9006,6 +9152,82 @@ export class Simulation {
       payload: { facilityId: fac.id, prices: next },
     });
     return { id: fac.id, prices: next };
+  }
+
+  idleFacility(corpId: string, facilityId: string): unknown {
+    return this.setFacilityRunning(corpId, facilityId, false);
+  }
+
+  resumeFacility(corpId: string, facilityId: string): unknown {
+    return this.setFacilityRunning(corpId, facilityId, true);
+  }
+
+  /**
+   * Idle or resume one plant. Idempotent: the current state is returned and no event is written
+   * when the plant is already in the requested state. The economy applies the change on its next step.
+   */
+  private setFacilityRunning(corpId: string, facilityId: string, running: boolean): unknown {
+    const fac = this.facility(facilityId);
+    if (fac.owner_corp_id !== corpId) {
+      throw new ApiError(
+        403,
+        "not_owner",
+        running ? "You can only resume a facility you own." : "You can only idle a facility you own.",
+      );
+    }
+    if ((fac.active === 1) === running) return this.facilityDetail(fac.id);
+    if (!running) {
+      if (fac.kind === "city") {
+        throw new ApiError(400, "cannot_idle_city", "Cities cannot be idled. Residents stay, and the city keeps drawing upkeep.");
+      }
+      if (fac.kind === "shipyard") {
+        const building = this.yardJob(fac.id);
+        if (building) {
+          throw new ApiError(400, "yard_busy", `${fac.name} is building ${building.id}. Cancel that ship before idling the yard.`);
+        }
+      }
+    }
+    const savings = this.facilityIdleSavings(fac);
+    if (running) run(this.db, "UPDATE facilities SET active = 1, idle_since = NULL WHERE id = ?", fac.id);
+    else {
+      run(this.db, "UPDATE facilities SET active = 0, idle_since = ? WHERE id = ?", this.simTime, fac.id);
+      this.clearPlantShortfalls(fac);
+    }
+    this.burnCache.delete(corpId);
+    const corp = this.requireCorp(corpId);
+    const body = this.bodyName(fac.body_id);
+    const money = `${savings.dailySavings} cr (site fee add-on ${savings.siteFeeAddon} cr plus payroll ${savings.payrollAvoided} cr)`;
+    const message = running
+      ? `${corp.name} resumed ${fac.name} at ${body}. Daily cost returns: ${money}.`
+      : `${corp.name} idled ${fac.name} at ${body}. Daily savings ${money}.`;
+    this.log(running ? "facility_resumed" : "facility_idled", message, {
+      corpId,
+      public: false,
+      coalesce: false,
+      payload: {
+        facilityId: fac.id,
+        name: fac.name,
+        bodyId: fac.body_id,
+        dailySavings: savings.dailySavings,
+        siteFeeAddon: savings.siteFeeAddon,
+        payrollAvoided: savings.payrollAvoided,
+      },
+    });
+    return this.facilityDetail(fac.id);
+  }
+
+  /** Drop open input-shortfall alerts for a plant that is no longer running. */
+  private clearPlantShortfalls(fac: Facility): void {
+    const open = all<{ event_key: string }>(
+      this.db,
+      "SELECT event_key FROM events WHERE type = 'reservation_starving_plant' AND open = 1 AND corp_id = ? AND event_key LIKE ?",
+      fac.owner_corp_id,
+      `reserve:${fac.id}:%`,
+    );
+    for (const row of open) {
+      if (!row.event_key) continue;
+      this.resolveKey(fac.owner_corp_id, row.event_key, "reservation_starving_plant", `${fac.name} is idle, so reserved stock is no longer starving it.`);
+    }
   }
 
   scrapFacility(corpId: string, facilityId: string): { id: string; siteId: string; mineRight: string | null } {
