@@ -252,7 +252,7 @@ export function CommandCenter(props: {
                 <b data-residents={briefing.corp.residentCount}>{briefing.corp.residentCount.toLocaleString()}</b> residents ·{" "}
                 <b data-payroll={briefing.corp.payrollPerDay}>{formatCredits(briefing.corp.payrollPerDay)}</b> cr/day payroll ·{" "}
                 <b data-city-tax={briefing.corp.cityTaxPerDay}>{formatCredits(briefing.corp.cityTaxPerDay)}</b> cr/day city tax
-                {briefing.corp.spendingBlocked ? <span className="warn"> · spending blocked</span> : null}
+                {briefing.corp.spendingBlocked ? <span className="warn"> · can't spend (sell and cancel still work)</span> : null}
               </p>
             )}
           </div>

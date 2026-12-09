@@ -759,6 +759,8 @@ export function parseBriefing(value: unknown): BriefingView | null {
   const id = asString(corp.id);
   const name = asString(corp.name);
   if (!id || !name) return null;
+  const spending = asRecord(corp.spending);
+  const creditBalance = asNumber(corp.credits) ?? 0;
   const orders = asArray(root.orders).map(parseOrder).filter((order): order is OrderView => order !== null);
   const standingOrders = asArray(root.standingOrders).map(parseStanding).filter((row): row is StandingOrderView => row !== null);
   const offerBook = asRecord(root.offers);
@@ -772,7 +774,7 @@ export function parseBriefing(value: unknown): BriefingView | null {
       credits: asNumber(corp.credits) ?? 0,
       reservedCredits: asNumber(corp.reservedCredits) ?? 0,
       unpaidFees: asNumber(corp.unpaidFees) ?? 0,
-      spendingBlocked: corp.spendingBlocked === true || (asNumber(corp.credits) ?? 0) <= 1e-9,
+      spendingBlocked: spending ? spending.blocked === true : corp.spendingBlocked === true || creditBalance < -1e-9,
       population: asNumber(corp.population) ?? 0,
       residentCount: asNumber(corp.residentCount) ?? 0,
       payrollPerDay: asNumber(corp.payrollPerDay) ?? 0,

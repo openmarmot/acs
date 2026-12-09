@@ -78,6 +78,7 @@ import {
   SHIP_CLASSES,
   SHIP_CONDITION_DROP_PER_DAY,
   SHIP_CONDITION_FLOOR,
+  SHIP_DOCKED_PARTS_PER_DAY,
   SHIP_ISP_CONDITION_BASE,
   SHIP_RECOVER_PER_DAY,
   SHIP_REPAIR_PARTS_PER_CONDITION,
@@ -116,6 +117,7 @@ import {
 import { LUNA_COLOR, MARS_COLOR, TERRA_COLOR, colorDistance, nextCorpColor } from "../src/colors.js";
 import { openDatabase } from "../src/db.js";
 import { createApp, type AppContext } from "../src/http.js";
+import { creditsNegativeMessage } from "../src/sim.js";
 
 const open: AppContext[] = [];
 
@@ -3556,7 +3558,7 @@ describe("facility sites and upkeep", () => {
     expect(moved.collector).toBeCloseTo(ledger.collector, 3);
     expect((ctx.sim.db.prepare("SELECT owner_corp_id, mine_right FROM sites WHERE id = ?").get(siteId) as { owner_corp_id: string; mine_right: string }).owner_corp_id).toBe(builder.id);
 
-    ctx.sim.db.prepare("UPDATE corporations SET credits = -2, unpaid_fees = 2 WHERE id = ?").run(builder.id);
+    ctx.sim.db.prepare("UPDATE corporations SET credits = -2, reserved_credits = 0, unpaid_fees = 2 WHERE id = ?").run(builder.id);
     const bid = await ctx.app.inject({
       method: "POST",
       url: "/api/orders",
@@ -3565,8 +3567,8 @@ describe("facility sites and upkeep", () => {
     });
     expect(bid.statusCode).toBe(400);
     expect(bid.json().error).toBe("credits_negative");
-    expect(bid.json().message).toMatch(/below 0/);
-    expect(bid.json().message).toMatch(/unpaid/i);
+    expect(bid.json().message).toBe(creditsNegativeMessage(-2));
+    expect(bid.json().details).toEqual({ credits: -2, reservedCredits: 0, neededToUnblock: 2 });
     const build = await ctx.app.inject({
       method: "POST",
       url: "/api/construction",
@@ -3574,7 +3576,8 @@ describe("facility sites and upkeep", () => {
       payload: { bodyId: "deimos", recipe: "mine_water", siteId },
     });
     expect(build.statusCode).toBe(400);
-    expect(build.json().message).toMatch(/below 0|unpaid/i);
+    expect(build.json().error).toBe("credits_negative");
+    expect(build.json().message).toBe(creditsNegativeMessage(-2));
     const offer = await ctx.app.inject({
       method: "POST",
       url: "/api/offers",
@@ -3646,7 +3649,11 @@ describe("facility sites and upkeep", () => {
     expect(corpRow(ctx, broke.id).unpaid_fees).toBeCloseTo(15, 4);
     const owing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(broke.token) });
     expect(owing.json().corp.unpaidFees).toBeCloseTo(15, 4);
-    expect(owing.json().corp.spendingBlocked).toBe(true);
+    expect(owing.json().corp.spending.blocked).toBe(true);
+    expect(owing.json().corp.spending.reason).toBe("credits_negative");
+    expect(owing.json().corp.spending.credits).toBeCloseTo(-15, 4);
+    expect(owing.json().corp.spending.neededToUnblock).toBeCloseTo(15, 4);
+    expect(owing.json().corp.spendingBlocked).toBeUndefined();
 
     const partial = await ctx.app.inject({
       method: "POST",
@@ -3692,7 +3699,7 @@ describe("facility sites and upkeep", () => {
     expect(corpRow(ctx, broke.id).credits).toBeCloseTo(30, 4);
     const clearedBrief = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(broke.token) });
     expect(clearedBrief.json().corp.unpaidFees).toBeCloseTo(0, 4);
-    expect(clearedBrief.json().corp.spendingBlocked).toBe(false);
+    expect(clearedBrief.json().corp.spending).toEqual({ blocked: false });
 
     ctx.sim.advance(step);
     ctx.sim.advance(step);
@@ -3773,7 +3780,7 @@ describe("facility sites and upkeep", () => {
     expect(siteId).not.toBe(scrapped.json().siteId);
   });
 
-  it("blocks spending at exactly zero credits and still allows a sell", async () => {
+  it("does not treat exactly zero credits as a negative-credit block and still allows a sell", async () => {
     const ctx = await boot();
     const corp = await register(ctx, "Zero Ledger");
     stockAt(ctx, corp.id, "ceres", { water_ice: 5 });
@@ -3781,7 +3788,7 @@ describe("facility sites and upkeep", () => {
     const briefing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) });
     expect(briefing.statusCode, briefing.body).toBe(200);
     expect(briefing.json().corp.credits).toBe(0);
-    expect(briefing.json().corp.spendingBlocked).toBe(true);
+    expect(briefing.json().corp.spending).toEqual({ blocked: false });
     const bid = await ctx.app.inject({
       method: "POST",
       url: "/api/orders",
@@ -3789,7 +3796,7 @@ describe("facility sites and upkeep", () => {
       payload: { bodyId: "ceres", commodity: "water_ice", side: "buy", quantity: 1, price: 1 },
     });
     expect(bid.statusCode).toBe(400);
-    expect(bid.json().error).toBe("credits_negative");
+    expect(bid.json().error).toBe("insufficient_credits");
     const sell = await ctx.app.inject({
       method: "POST",
       url: "/api/orders",
@@ -4800,7 +4807,7 @@ describe("shipyard prices and build costs", () => {
       payload: { bodyId: "earth", recipe: "tug" },
     });
     expect(blocked.statusCode, blocked.body).toBe(400);
-    expect(blocked.json().error).toBe("credits_negative");
+    expect(blocked.json().error).toBe("insufficient_credits");
     expect(worldMoney(ctx).combined).toBeCloseTo(blockedMoney, 4);
 
     ctx.sim.db.prepare("UPDATE corporations SET credits = 30000, reserved_credits = 20000, unpaid_fees = 0 WHERE id = ?").run(terra);
@@ -7049,6 +7056,168 @@ describe("ship condition, transit wear, and port repair", () => {
     expect(spent - PARTS_PER_SHIP_DAY * days).toBeCloseTo(repair, 4);
     expect((spent - PARTS_PER_SHIP_DAY * days) / 0.5).toBeCloseTo(SHIP_REPAIR_PARTS_PER_CONDITION, 4);
   });
+
+  function containerTons(ctx: AppContext, containerId: string, commodity: string): number {
+    return (
+      ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM lots WHERE container_id = ? AND commodity = ?").get(containerId, commodity) as {
+        n: number;
+      }
+    ).n;
+  }
+
+  function stockHold(ctx: AppContext, shipId: string, goods: Record<string, number>): void {
+    for (const [commodity, qty] of Object.entries(goods)) {
+      if (!(qty > 0)) continue;
+      ctx.sim.db
+        .prepare("INSERT INTO lots (id, container_id, commodity, tons, reserved_tons) VALUES (?, ?, ?, ?, 0)")
+        .run(`lot_hold_${shipId}_${commodity}`, `box_${shipId}`, commodity, qty);
+    }
+  }
+
+  it("draws orbiting upkeep from the hold, then storage, then records the shortfall", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Hold First");
+    const crew = SHIP_CLASSES.hauler!.crew;
+    const step = 6 * 3600;
+    const days = step / 86400;
+    const lifeNeed = crew * LIFE_PER_PERSON_DAY * days;
+    const partsNeed = SHIP_DOCKED_PARTS_PER_DAY * days;
+    parkHull(ctx, corp.id, "ship_order", "vesta", 0.9);
+    // Life is covered: a little in the hold, the rest in storage, with spare left in storage.
+    // Parts cover 40%, hold first, so the hull is below the repair threshold.
+    const holdLife = lifeNeed * 0.25;
+    const storageLife = 1;
+    const holdParts = partsNeed * 0.2;
+    const storageParts = partsNeed * 0.2;
+    stockHold(ctx, "ship_order", { life_support: holdLife, machinery_parts: holdParts });
+    stockAt(ctx, corp.id, "vesta", { life_support: storageLife, machinery_parts: storageParts, electronics: 1, biotech: 1 });
+    ctx.sim.advance(step);
+
+    expect(containerTons(ctx, "box_ship_order", "life_support")).toBeCloseTo(0, 6);
+    expect(containerTons(ctx, "box_ship_order", "machinery_parts")).toBeCloseTo(0, 6);
+    expect(containerTons(ctx, `box_${corp.id}_vesta`, "life_support")).toBeCloseTo(storageLife - (lifeNeed - holdLife), 5);
+    expect(containerTons(ctx, `box_${corp.id}_vesta`, "machinery_parts")).toBeCloseTo(0, 6);
+    const partsFulfill = (holdParts + storageParts) / partsNeed;
+    expect(partsFulfill).toBeCloseTo(0.4, 6);
+    expect(shipCondition(ctx, "ship_order")).toBeCloseTo(0.9 - SHIP_CONDITION_DROP_PER_DAY * (1 - partsFulfill) * days, 5);
+
+    const detail = await ctx.app.inject({ method: "GET", url: "/api/ships/ship_order" });
+    expect(detail.statusCode).toBe(200);
+    const upkeep = detail.json().upkeep;
+    expect(upkeep.lifeSupportTonnesPerDay).toBeCloseTo(crew * LIFE_PER_PERSON_DAY, 6);
+    expect(upkeep.machineryPartsTonnesPerDay).toBeCloseTo(SHIP_DOCKED_PARTS_PER_DAY, 6);
+    expect(upkeep.lifeSupportFulfillment).toBeCloseTo(1, 5);
+    expect(upkeep.machineryPartsFulfillment).toBeCloseTo(0, 5);
+    expect(upkeep.fulfillment).toBeCloseTo(0, 5);
+    expect(upkeep.shortfall.lifeSupportTonnesPerDay).toBeCloseTo(0, 6);
+    expect(upkeep.shortfall.machineryPartsTonnesPerDay).toBeCloseTo(SHIP_DOCKED_PARTS_PER_DAY, 6);
+    expect(upkeep.daysToFloor).toBeCloseTo((shipCondition(ctx, "ship_order") - SHIP_CONDITION_FLOOR) / SHIP_CONDITION_DROP_PER_DAY, 3);
+
+    const brief = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) });
+    const listed = brief.json().fleet.find((row: { id: string }) => row.id === "ship_order");
+    const onSite = brief.json().sites.find((row: { bodyId: string }) => row.bodyId === "vesta").ships.find((row: { id: string }) => row.id === "ship_order");
+    expect(listed.upkeep.fulfillment).toBeCloseTo(0, 5);
+    expect(onSite.upkeep.shortfall.machineryPartsTonnesPerDay).toBeCloseTo(SHIP_DOCKED_PARTS_PER_DAY, 6);
+    expect(onSite.upkeep.daysToFloor).toBeCloseTo(upkeep.daysToFloor, 4);
+  });
+
+  it("draws ship upkeep before a facility on the same tick", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Ship Before Plant");
+    const step = 6 * 3600;
+    const days = step / 86400;
+    parkHull(ctx, corp.id, "ship_before", "pallas", 1);
+    ctx.sim.db
+      .prepare(
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES ('fac_before', 'pallas', ?, 'mine_metal', 'Pit', 8, 1, NULL, 1, ?)",
+      )
+      .run(corp.id, ctx.sim.simTime);
+    const parts = SHIP_DOCKED_PARTS_PER_DAY * days;
+    stockAt(ctx, corp.id, "pallas", { life_support: 5, electronics: 1, biotech: 1, machinery_parts: parts });
+    ctx.sim.advance(step);
+    expect(shipCondition(ctx, "ship_before")).toBeCloseTo(1, 6);
+    expect(containerTons(ctx, `box_${corp.id}_pallas`, "machinery_parts")).toBeCloseTo(0, 6);
+    const plant = (ctx.sim.db.prepare("SELECT condition AS n FROM facilities WHERE id = 'fac_before'").get() as { n: number }).n;
+    expect(plant).toBeCloseTo(1 - CONDITION_DROP_PER_DAY * days, 5);
+  });
+
+  it("keeps a ship supplied from 1 t while its city is at about 0% life support", async () => {
+    const ctx = await boot();
+    const corp = await register(ctx, "Ship Not City");
+    const step = 6 * 3600;
+    const days = step / 86400;
+    const crew = SHIP_CLASSES.hauler!.crew;
+    parkHull(ctx, corp.id, "ship_city", "ceres", 1);
+    insertCity(ctx, "fac_hungry", corp.id, "ceres", 1_000_000, 1);
+    stockAt(ctx, corp.id, "ceres", { life_support: 1, machinery_parts: 1, electronics: 1, biotech: 1 });
+    ctx.sim.advance(step);
+
+    expect(shipCondition(ctx, "ship_city")).toBeCloseTo(1, 6);
+    const lifeLeft = containerTons(ctx, `box_${corp.id}_ceres`, "life_support");
+    const partsLeft = containerTons(ctx, `box_${corp.id}_ceres`, "machinery_parts");
+    const residents = 1_000_000;
+    const cityLifeNeed = residents * LIFE_PER_PERSON_DAY * days;
+    const shipLife = crew * LIFE_PER_PERSON_DAY * days;
+    expect(cityLifeNeed).toBeGreaterThan(100);
+    expect(lifeLeft).toBeCloseTo(0, 4);
+    expect(partsLeft).toBeCloseTo(1 - SHIP_DOCKED_PARTS_PER_DAY * days - PARTS_PER_FACILITY_DAY * days, 4);
+    expect(shipLife).toBeLessThan(0.01);
+    const city = (ctx.sim.db.prepare("SELECT condition AS n FROM facilities WHERE id = 'fac_hungry'").get() as { n: number }).n;
+    const cityLifeFulfill = (1 - shipLife) / cityLifeNeed;
+    expect(cityLifeFulfill).toBeLessThan(0.01);
+    expect(city).toBeCloseTo(1 - CONDITION_DROP_PER_DAY * (1 - cityLifeFulfill) * days, 4);
+
+    const detail = await ctx.app.inject({ method: "GET", url: "/api/ships/ship_city" });
+    expect(detail.json().upkeep.fulfillment).toBeCloseTo(0, 4);
+    expect(detail.json().upkeep.daysToFloor).toBeCloseTo((1 - SHIP_CONDITION_FLOOR) / SHIP_CONDITION_DROP_PER_DAY, 2);
+  });
+
+  it("loses 0.005 per unsupplied day and reaches the floor after 150 days", async () => {
+    expect(SHIP_CONDITION_DROP_PER_DAY).toBe(0.005);
+    expect(SHIP_DOCKED_PARTS_PER_DAY).toBe(0.02);
+    expect((1 - SHIP_CONDITION_FLOOR) / SHIP_CONDITION_DROP_PER_DAY).toBe(150);
+    const ctx = await boot();
+    const corp = await register(ctx, "Bare Hull");
+    for (const table of ["orders", "reservations", "standing_orders", "constructions", "sites", "facilities", "leases", "offers", "space_bids", "lots", "ships", "containers", "warehouses"]) {
+      ctx.sim.db.exec(`DELETE FROM ${table}`);
+    }
+    parkHull(ctx, corp.id, "ship_bare_decay", "vesta", 1);
+    parkHull(ctx, corp.id, "ship_one_day", "pallas", 1);
+    ctx.sim.advance(86400);
+    expect(shipCondition(ctx, "ship_one_day")).toBeCloseTo(1 - SHIP_CONDITION_DROP_PER_DAY, 5);
+    ctx.sim.advance(148 * 86400);
+    expect(shipCondition(ctx, "ship_bare_decay")).toBeCloseTo(1 - 149 * SHIP_CONDITION_DROP_PER_DAY, 4);
+    expect(shipCondition(ctx, "ship_bare_decay")).toBeGreaterThan(SHIP_CONDITION_FLOOR);
+    ctx.sim.advance(86400);
+    expect(shipCondition(ctx, "ship_bare_decay")).toBeCloseTo(SHIP_CONDITION_FLOOR, 4);
+    expect(shipCondition(ctx, "ship_one_day")).toBeCloseTo(SHIP_CONDITION_FLOOR, 4);
+
+    const fed = await register(ctx, "Partial Pace");
+    const step = 6 * 3600;
+    const days = step / 86400;
+    const lifeNeed = SHIP_CLASSES.hauler!.crew * LIFE_PER_PERSON_DAY * days;
+    const partsNeed = SHIP_DOCKED_PARTS_PER_DAY * days;
+    parkHull(ctx, fed.id, "ship_low", "bennu", 0.8);
+    parkHull(ctx, fed.id, "ship_high", "eros", 0.4);
+    parkHull(ctx, fed.id, "ship_hold_line", "psyche", 0.6);
+    stockAt(ctx, fed.id, "bennu", { life_support: lifeNeed * 0.4, machinery_parts: partsNeed, electronics: 1, biotech: 1 });
+    const pace = (0.8 - 0.5) / 0.5;
+    const repair = SHIP_REPAIR_PARTS_PER_DAY * pace * days;
+    stockAt(ctx, fed.id, "eros", { life_support: lifeNeed * 0.8, machinery_parts: partsNeed + repair, electronics: 1, biotech: 1 });
+    stockAt(ctx, fed.id, "psyche", { life_support: lifeNeed * 0.5, machinery_parts: partsNeed, electronics: 1, biotech: 1 });
+    ctx.sim.advance(step);
+    expect(shipCondition(ctx, "ship_low")).toBeCloseTo(0.8 - SHIP_CONDITION_DROP_PER_DAY * 0.6 * days, 5);
+    expect(shipCondition(ctx, "ship_high")).toBeCloseTo(0.4 + SHIP_RECOVER_PER_DAY * pace * days, 5);
+    expect(shipCondition(ctx, "ship_hold_line")).toBeCloseTo(0.6, 5);
+    const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
+    expect(rules.json().shipCondition.dropPerDayAtZeroUpkeep).toBe(0.005);
+    expect(rules.json().upkeep.dockedMachineryPartsTonnesPerShipPerDay).toBe(0.02);
+    expect(rules.json().shipCondition.note).toMatch(/hold first/);
+    expect(rules.json().shipCondition.note).toMatch(/daysToFloor/);
+    const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
+    expect(play.body).toMatch(/0\.005/);
+    expect(play.body).toMatch(/hold first/);
+  }, 120_000);
 });
 
 describe("near-Earth asteroids", () => {
