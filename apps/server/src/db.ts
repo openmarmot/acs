@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS facilities (
   name TEXT NOT NULL,
   capacity REAL NOT NULL,
   active INTEGER NOT NULL DEFAULT 1,
+  idle_since REAL,
   ask_price REAL,
   condition REAL NOT NULL DEFAULT 1,
   created_sim_time REAL NOT NULL,
@@ -354,6 +355,8 @@ export function openDatabase(dbPath: string): DatabaseSync {
   if (!hasColumn(db, "facilities", "price_tanker")) db.exec("ALTER TABLE facilities ADD COLUMN price_tanker REAL");
   if (!hasColumn(db, "facilities", "price_tug")) db.exec("ALTER TABLE facilities ADD COLUMN price_tug REAL");
   if (!hasColumn(db, "facilities", "prices_json")) db.exec("ALTER TABLE facilities ADD COLUMN prices_json TEXT");
+  // When the plant was idled, as sim time. Null while it is running. Existing worlds gain the column.
+  if (!hasColumn(db, "facilities", "idle_since")) db.exec("ALTER TABLE facilities ADD COLUMN idle_since REAL");
   db.exec("CREATE INDEX IF NOT EXISTS idx_constructions_yard ON constructions(yard_id, status)");
   if (!hasColumn(db, "corporations", "unpaid_fees")) {
     db.exec("ALTER TABLE corporations ADD COLUMN unpaid_fees REAL NOT NULL DEFAULT 0");

@@ -27,6 +27,9 @@ test("connectPrompt names this corporation and does not tell the agent to regist
   assert.match(prompt, /0\.005 condition per game-day/);
   assert.match(prompt, /daysToFloor/);
   assert.match(prompt, /That output floor is not the city mint/);
+  assert.match(prompt, /POST \/api\/facilities\/<id>\/idle/);
+  assert.match(prompt, /POST \/api\/facilities\/<id>\/resume/);
+  assert.match(prompt, /idleSinceDay/);
   assert.match(prompt, /credits_negative/);
   assert.match(prompt, /Do not treat this as a full lockout/);
   assert.match(prompt, /neededToUnblock/);

@@ -278,7 +278,11 @@ export interface FacilityPlotView {
   facilityName: string | null;
   condition: number | null;
   mineRight: string | null;
+  active: boolean | null;
+  idleSinceDay: number | null;
   dailyFee: number;
+  idleDailyFee: number;
+  runningDailyFee: number;
   askPrice: number | null;
 }
 
@@ -719,7 +723,11 @@ function parseFacilityPlot(raw: unknown, bodyId: string): FacilityPlotView | nul
     facilityName: asString(row.facilityName),
     condition: asNumber(row.condition),
     mineRight: asString(row.mineRight),
+    active: typeof row.active === "boolean" ? row.active : null,
+    idleSinceDay: asNumber(row.idleSinceDay),
     dailyFee: asNumber(row.dailyFee) ?? 0,
+    idleDailyFee: asNumber(row.idleDailyFee) ?? 0,
+    runningDailyFee: asNumber(row.runningDailyFee) ?? asNumber(row.dailyFee) ?? 0,
     askPrice: asNumber(row.askPrice),
   };
 }
@@ -2429,6 +2437,20 @@ export async function setShipyardPrices(
   const parsed = parseShipPrices(body?.prices);
   if (!id || !parsed) throw new Error("The server did not describe the shipyard prices.");
   return { id, prices: parsed };
+}
+
+export async function setFacilityRunning(
+  token: string,
+  facilityId: string,
+  running: boolean,
+): Promise<{ id: string; active: boolean; idleSinceDay: number | null }> {
+  const action = running ? "resume" : "idle";
+  const { res, body } = await sendJson(token, `/api/facilities/${encodeURIComponent(facilityId)}/${action}`, "POST", {});
+  if (!res.ok) throw new Error(failureMessage(res, body));
+  const row = asRecord(body);
+  const id = row ? asString(row.id) : null;
+  if (!id || typeof row?.active !== "boolean") throw new Error("The server did not describe the facility.");
+  return { id, active: row.active === true, idleSinceDay: asNumber(row.idleSinceDay) };
 }
 
 export async function scrapFacility(token: string, facilityId: string): Promise<{ id: string; siteId: string; mineRight: string | null }> {

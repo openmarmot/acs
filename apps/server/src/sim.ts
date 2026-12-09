@@ -87,7 +87,9 @@ import {
   STARTING_CREDITS,
   TRANSFORMS,
   WORKERS,
+  SITE_FEE_ADDON,
   dailySiteFee,
+  facilityFeeView,
   depositOf,
   facilityScrappable,
   scrapRefusalMessage,
@@ -207,6 +209,7 @@ interface Facility {
   name: string;
   capacity: number;
   active: number;
+  idle_since: number | null;
   ask_price: number | null;
   condition: number;
   created_sim_time: number;
@@ -349,6 +352,10 @@ interface CorpLocation {
     kind: string;
     condition: number;
     active: boolean;
+    idleSinceDay: number | null;
+    dailyFee: number;
+    idleDailyFee: number;
+    runningDailyFee: number;
     askPrice: number | null;
     capacity: number;
     tonnesPerDay: number | null;
@@ -4212,10 +4219,18 @@ export class Simulation {
     });
   }
 
+  /** Sim day the plant was idled. Null while it is running. */
+  private idleSinceDay(fac: Facility): number | null {
+    if (fac.active === 1 || fac.idle_since == null || !Number.isFinite(Number(fac.idle_since))) return null;
+    return Math.floor(Number(fac.idle_since) / 86400);
+  }
+
+  /** Kind that sets the site fee. An idle plant pays the empty-site base, so this is null. */
   private sitePlantKind(site: SiteRow): string | null {
     if (!site.facility_id) return null;
     const fac = get<Facility>(this.db, "SELECT * FROM facilities WHERE id = ?", site.facility_id);
-    return fac?.kind ?? null;
+    if (!fac || fac.active !== 1) return null;
+    return fac.kind;
   }
 
   private occupiedSiteCount(bodyId: string): number {
@@ -4357,22 +4372,28 @@ export class Simulation {
     facilityName: string | null;
     condition: number | null;
     mineRight: string | null;
+    active: boolean | null;
+    idleSinceDay: number | null;
     dailyFee: number;
+    idleDailyFee: number;
+    runningDailyFee: number;
     askPrice: number | null;
     forSale: { askPrice: number } | null;
   } {
-    const kind = this.sitePlantKind(site);
     const fac = site.facility_id ? get<Facility>(this.db, "SELECT * FROM facilities WHERE id = ?", site.facility_id) : undefined;
+    const fees = facilityFeeView(fac?.kind ?? null, fac?.active === 1);
     return {
       id: site.id,
       bodyId: site.body_id,
       empty: site.facility_id == null,
       facilityId: site.facility_id,
-      facilityKind: kind,
+      facilityKind: fac?.kind ?? null,
       facilityName: fac?.name ?? null,
       condition: fac?.condition ?? null,
+      active: fac ? fac.active === 1 : null,
+      idleSinceDay: fac ? this.idleSinceDay(fac) : null,
       mineRight: site.mine_right,
-      dailyFee: dailySiteFee(kind),
+      ...fees,
       askPrice: site.ask_price,
       forSale: site.ask_price == null ? null : { askPrice: site.ask_price },
     };
@@ -5640,6 +5661,45 @@ export class Simulation {
     };
   }
 
+  /**
+   * Payroll bill if this body's facility-worker headcount moved by `workerDelta`.
+   * The rate is facility workers only, so crews on every body are rebilled at the new rate.
+   * A null adjustment is the bill the briefing shows.
+   */
+  private projectedPayrollPerDay(corpId: string, adjust: { bodyId: string; workerDelta: number } | null): number {
+    const delta = adjust?.workerDelta ?? 0;
+    const workers = Math.max(0, this.payrollWorkers(corpId) + delta);
+    const rate = payrollPerPersonDay(workers);
+    const assignment = this.payrollAssignment(corpId);
+    if (adjust && delta !== 0) {
+      const nextPeople = Math.max(0, (assignment.get(adjust.bodyId) ?? 0) + delta);
+      if (nextPeople > 0) assignment.set(adjust.bodyId, nextPeople);
+      else assignment.delete(adjust.bodyId);
+    }
+    let total = 0;
+    for (const [bodyId, people] of [...assignment.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      if (people <= 0) continue;
+      let local = this.localFacilityWorkers(corpId, bodyId);
+      if (adjust && adjust.bodyId === bodyId) local = Math.max(0, local + delta);
+      const residents = this.residentCount(corpId, bodyId);
+      total += tons(rate * payrollBillPeople(people, local, residents));
+    }
+    return tons(total);
+  }
+
+  /** Site-fee add-on plus the payroll those workers stop costing, or start costing again. */
+  private facilityIdleSavings(fac: Facility): { siteFeeAddon: number; payrollAvoided: number; dailySavings: number } {
+    const head = WORKERS[fac.kind] ?? 20;
+    const siteFeeAddon = SITE_FEE_ADDON[fac.kind] ?? 0;
+    const now = this.projectedPayrollPerDay(fac.owner_corp_id, null);
+    const next = this.projectedPayrollPerDay(fac.owner_corp_id, {
+      bodyId: fac.body_id,
+      workerDelta: fac.active === 1 ? -head : head,
+    });
+    const payrollAvoided = tons(Math.abs(now - next));
+    return { siteFeeAddon, payrollAvoided, dailySavings: tons(siteFeeAddon + payrollAvoided) };
+  }
+
   briefing(corpId: string): unknown {
     const corp = this.requireCorp(corpId);
     const bodies = new Set<string>();
@@ -6458,6 +6518,8 @@ export class Simulation {
       askPrice: f.ask_price,
       condition: f.condition,
       active: f.active === 1,
+      idleSinceDay: this.idleSinceDay(f),
+      ...facilityFeeView(f.kind, f.active === 1),
       ...(f.kind === "city"
         ? {
             residents: cityResidentCount(f.capacity, f.condition),
@@ -6588,6 +6650,8 @@ export class Simulation {
       "construction_done",
       "construction_cancelled",
       "shipyard_prices",
+      "facility_idled",
+      "facility_resumed",
       "lease",
       "seizure",
       "credits_negative",
@@ -6637,6 +6701,8 @@ export class Simulation {
       capacity: fac.capacity,
       condition: fac.condition,
       active: fac.active === 1,
+      idleSinceDay: this.idleSinceDay(fac),
+      ...facilityFeeView(fac.kind, fac.active === 1),
       output: production.output,
       inputs: production.inputs,
       tonnesPerDay: production.tonnesPerDay,
@@ -7396,6 +7462,18 @@ export class Simulation {
   }
 
   private facilityProduction(fac: Facility): { output: string | null; inputs: Record<string, number>; tonnesPerDay: number | null; note: string } {
+    const nominal = this.runningFacilityProduction(fac);
+    if (fac.active === 1) return nominal;
+    const frozen = " This plant is idle. It has no output and draws no inputs, and its condition is frozen until it is resumed.";
+    if (nominal.tonnesPerDay == null) return { ...nominal, note: `${nominal.note}${frozen}` };
+    return {
+      ...nominal,
+      tonnesPerDay: 0,
+      note: `This plant is idle and produces nothing until it is resumed. Nominal output at this condition would be ${nominal.tonnesPerDay} t/day. ${nominal.note}`,
+    };
+  }
+
+  private runningFacilityProduction(fac: Facility): { output: string | null; inputs: Record<string, number>; tonnesPerDay: number | null; note: string } {
     const mine = MINE_OUTPUT[fac.kind];
     if (mine) {
       const richness = depositOf(fac.body_id, mine);
@@ -7838,6 +7916,10 @@ export class Simulation {
     kind: string;
     condition: number;
     active: boolean;
+    idleSinceDay: number | null;
+    dailyFee: number;
+    idleDailyFee: number;
+    runningDailyFee: number;
     askPrice: number | null;
     forSale: { askPrice: number } | null;
     capacity: number;
@@ -7860,6 +7942,8 @@ export class Simulation {
       kind: fac.kind,
       condition: fac.condition,
       active: fac.active === 1,
+      idleSinceDay: this.idleSinceDay(fac),
+      ...facilityFeeView(fac.kind, fac.active === 1),
       askPrice: fac.ask_price,
       forSale: fac.ask_price == null ? null : { askPrice: fac.ask_price },
       capacity: fac.capacity,
@@ -8094,7 +8178,10 @@ export class Simulation {
       });
   }
 
-  /** Plants that cannot run at their daily rate because reserved stock is what blocks an input. */
+  /**
+   * Plants that cannot run at their daily rate because reserved stock is what blocks an input.
+   * Idle plants are not in this list, so they do not raise "idle" or "short" input alerts.
+   */
   private reservationAlertDetails(corpId: string): Array<{ key: string; message: string; payload: Record<string, unknown> }> {
     const alerts: Array<{ key: string; message: string; payload: Record<string, unknown> }> = [];
     const facilities = all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ? AND active = 1", corpId);
@@ -8959,6 +9046,82 @@ export class Simulation {
       payload: { facilityId: fac.id, prices: next },
     });
     return { id: fac.id, prices: next };
+  }
+
+  idleFacility(corpId: string, facilityId: string): unknown {
+    return this.setFacilityRunning(corpId, facilityId, false);
+  }
+
+  resumeFacility(corpId: string, facilityId: string): unknown {
+    return this.setFacilityRunning(corpId, facilityId, true);
+  }
+
+  /**
+   * Idle or resume one plant. Idempotent: the current state is returned and no event is written
+   * when the plant is already in the requested state. The economy applies the change on its next step.
+   */
+  private setFacilityRunning(corpId: string, facilityId: string, running: boolean): unknown {
+    const fac = this.facility(facilityId);
+    if (fac.owner_corp_id !== corpId) {
+      throw new ApiError(
+        403,
+        "not_owner",
+        running ? "You can only resume a facility you own." : "You can only idle a facility you own.",
+      );
+    }
+    if ((fac.active === 1) === running) return this.facilityDetail(fac.id);
+    if (!running) {
+      if (fac.kind === "city") {
+        throw new ApiError(400, "cannot_idle_city", "Cities cannot be idled. Residents stay, and the city keeps drawing upkeep.");
+      }
+      if (fac.kind === "shipyard") {
+        const building = this.yardJob(fac.id);
+        if (building) {
+          throw new ApiError(400, "yard_busy", `${fac.name} is building ${building.id}. Cancel that ship before idling the yard.`);
+        }
+      }
+    }
+    const savings = this.facilityIdleSavings(fac);
+    if (running) run(this.db, "UPDATE facilities SET active = 1, idle_since = NULL WHERE id = ?", fac.id);
+    else {
+      run(this.db, "UPDATE facilities SET active = 0, idle_since = ? WHERE id = ?", this.simTime, fac.id);
+      this.clearPlantShortfalls(fac);
+    }
+    this.burnCache.delete(corpId);
+    const corp = this.requireCorp(corpId);
+    const body = this.bodyName(fac.body_id);
+    const money = `${savings.dailySavings} cr (site fee add-on ${savings.siteFeeAddon} cr plus payroll ${savings.payrollAvoided} cr)`;
+    const message = running
+      ? `${corp.name} resumed ${fac.name} at ${body}. Daily cost returns: ${money}.`
+      : `${corp.name} idled ${fac.name} at ${body}. Daily savings ${money}.`;
+    this.log(running ? "facility_resumed" : "facility_idled", message, {
+      corpId,
+      public: false,
+      coalesce: false,
+      payload: {
+        facilityId: fac.id,
+        name: fac.name,
+        bodyId: fac.body_id,
+        dailySavings: savings.dailySavings,
+        siteFeeAddon: savings.siteFeeAddon,
+        payrollAvoided: savings.payrollAvoided,
+      },
+    });
+    return this.facilityDetail(fac.id);
+  }
+
+  /** Drop open input-shortfall alerts for a plant that is no longer running. */
+  private clearPlantShortfalls(fac: Facility): void {
+    const open = all<{ event_key: string }>(
+      this.db,
+      "SELECT event_key FROM events WHERE type = 'reservation_starving_plant' AND open = 1 AND corp_id = ? AND event_key LIKE ?",
+      fac.owner_corp_id,
+      `reserve:${fac.id}:%`,
+    );
+    for (const row of open) {
+      if (!row.event_key) continue;
+      this.resolveKey(fac.owner_corp_id, row.event_key, "reservation_starving_plant", `${fac.name} is idle, so reserved stock is no longer starving it.`);
+    }
   }
 
   scrapFacility(corpId: string, facilityId: string): { id: string; siteId: string; mineRight: string | null } {
