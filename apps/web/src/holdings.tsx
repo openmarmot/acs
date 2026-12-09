@@ -41,6 +41,7 @@ import {
   parsePostedPrice,
   recipeCostLine,
   scrapFacility,
+  setFacilityRunning,
   seizeLease,
   seizeLeaseNote,
   setShipyardPrices,
@@ -78,6 +79,10 @@ function facilityCanBeScrapped(kind: string | null | undefined): boolean {
   return kind !== "city";
 }
 
+function facilityCanBeIdled(kind: string | null | undefined): boolean {
+  return !!kind && kind !== "city";
+}
+
 function LockedScrapNote() {
   return (
     <span className="muted" data-scrap="locked">
@@ -105,6 +110,7 @@ export interface HeldAsset {
   rate: number | null;
   unpaid: number | null;
   seizable: boolean | null;
+  active: boolean | null;
   inventory: Record<string, number> | null;
   leases: LandlordLeaseView[];
 }
@@ -119,6 +125,7 @@ interface FacilityRow {
   askPrice: number | null;
   condition: number;
   active: boolean;
+  idleSinceDay?: number | null;
   residents?: number;
   luxuryNeedPerDay?: number;
   luxuryFulfillment?: number;
@@ -644,6 +651,7 @@ export function ConstructForm(props: Auth & { corpId: string | null; sites: read
                   <option key={plot.id} value={plot.id}>
                     {plot.id}
                     {plot.mineRight ? ` · mine right ${plot.mineRight}` : ""} · {formatCredits(plot.dailyFee)} cr/day
+                    {plot.active === false ? " · idle" : ""}
                   </option>
                 ))}
               </select>
@@ -1021,7 +1029,7 @@ function SeizeLeaseTicket(props: Auth & { lease: LandlordLeaseView; warehouseNam
   );
 }
 
-type AssetOpen = null | "list" | "unlist" | "space" | "rent" | "buy" | "end" | "seize-bay" | "scrap" | { seize: string };
+type AssetOpen = null | "list" | "unlist" | "space" | "rent" | "buy" | "end" | "seize-bay" | "scrap" | "idle" | "resume" | { seize: string };
 
 export function AssetActions(props: Auth & { asset: HeldAsset; controlId: string | null; onChanged: () => void }) {
   const [open, setOpen] = useState<AssetOpen>(null);
@@ -1078,6 +1086,16 @@ export function AssetActions(props: Auth & { asset: HeldAsset; controlId: string
   return (
     <div className="ship-actions" data-asset-actions={mine || landlord ? "own" : "other"}>
       {note && <p className="ok">{note}</p>}
+      {mine && asset.assetType === "facility" && facilityCanBeIdled(asset.kind) && asset.active !== false && (
+        <button type="button" className="textbtn" data-action="open-idle" data-facility-id={asset.id} onClick={() => setOpen(open === "idle" ? null : "idle")}>
+          Idle
+        </button>
+      )}
+      {mine && asset.assetType === "facility" && asset.active === false && (
+        <button type="button" className="textbtn" data-action="open-resume" data-facility-id={asset.id} onClick={() => setOpen(open === "resume" ? null : "resume")}>
+          Resume
+        </button>
+      )}
       {mine && asset.assetType === "facility" && facilityCanBeScrapped(asset.kind) && (
         <button type="button" className="textbtn" data-action="open-scrap" data-facility-id={asset.id} onClick={() => setOpen(open === "scrap" ? null : "scrap")}>
           Scrap
@@ -1128,6 +1146,12 @@ export function AssetActions(props: Auth & { asset: HeldAsset; controlId: string
             Seize {lease.tenantName}
           </button>
         ))}
+      {open === "idle" && asset.assetType === "facility" && (
+        <IdleTicket {...auth} facilityId={asset.id} name={asset.name} running={false} onDone={done} onDismiss={() => setOpen(null)} />
+      )}
+      {open === "resume" && asset.assetType === "facility" && (
+        <IdleTicket {...auth} facilityId={asset.id} name={asset.name} running onDone={done} onDismiss={() => setOpen(null)} />
+      )}
       {open === "scrap" && asset.assetType === "facility" && facilityCanBeScrapped(asset.kind) && (
         <ScrapTicket {...auth} facilityId={asset.id} name={asset.name} onDone={done} onDismiss={() => setOpen(null)} />
       )}
@@ -1157,6 +1181,41 @@ export function AssetActions(props: Auth & { asset: HeldAsset; controlId: string
       {open === "seize-bay" && bayLease && <SeizeLeaseTicket {...auth} lease={bayLease} warehouseName={asset.name} onDone={done} onDismiss={() => setOpen(null)} />}
       {seizeTarget && <SeizeLeaseTicket {...auth} lease={seizeTarget} warehouseName={asset.name} onDone={done} onDismiss={() => setOpen(null)} />}
     </div>
+  );
+}
+
+function IdleTicket(props: Auth & { facilityId: string; name: string; running: boolean; onDone: (note: string) => void; onDismiss: () => void }) {
+  const { pending, error, run } = useAuth(props);
+  const verb = props.running ? "Resume" : "Idle";
+  return (
+    <form
+      className="ticket"
+      data-ticket={props.running ? "resume" : "idle"}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void run(async (token) => {
+          const result = await setFacilityRunning(token, props.facilityId, props.running);
+          const when = result.idleSinceDay == null ? "" : ` Idle since day ${result.idleSinceDay}.`;
+          props.onDone(result.active ? `Resumed ${props.name}.` : `Idled ${props.name}.${when} Site fee is 25 cr/day until it resumes.`);
+        });
+      }}
+    >
+      <h3>{verb} facility</h3>
+      <p>
+        {props.running
+          ? `Resume ${props.name}? It produces, pays workers, and pays the full site fee from the next step.`
+          : `Idle ${props.name}? It stops producing and paying workers. The site fee drops to 25 cr/day. Condition stays put.`}
+      </p>
+      <TicketError error={error} />
+      <div className="ticket-actions">
+        <button type="button" className="textbtn" onClick={props.onDismiss} disabled={pending}>
+          Back
+        </button>
+        <button type="submit" className="textbtn primary" data-action={props.running ? "confirm-resume" : "confirm-idle"} disabled={pending}>
+          {pending ? "Sending…" : `Confirm ${verb.toLowerCase()}`}
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -1234,6 +1293,7 @@ export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyV
               {" "}
               · {site.id} · {bodyLabel(site.bodyId)} · {site.empty ? "empty" : (site.facilityKind ?? "plant").replaceAll("_", " ")}
               {site.mineRight ? ` · mine right ${site.mineRight}` : ""} · {formatCredits(site.dailyFee)} cr/day
+              {site.active === false ? ` · idle${typeof site.idleSinceDay === "number" ? ` since day ${site.idleSinceDay}` : ""} · ${formatCredits(site.runningDailyFee)} cr/day while running` : ""}
               {site.askPrice != null ? ` · listed ${formatCredits(site.askPrice)} cr` : ""}
             </span>
             {yard && <YardPriceList yard={yard} />}
@@ -1241,6 +1301,16 @@ export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyV
               {yard && (
                 <button type="button" className="textbtn" data-action="open-shipyard-prices" data-facility-id={yard.id} onClick={() => setOpen(open === `prices:${site.id}` ? null : `prices:${site.id}`)}>
                   Customer prices
+                </button>
+              )}
+              {site.facilityId && facilityCanBeIdled(site.facilityKind) && site.active !== false && (
+                <button type="button" className="textbtn" data-action="open-idle" data-facility-id={site.facilityId} onClick={() => setOpen(open === `idle:${site.id}` ? null : `idle:${site.id}`)}>
+                  Idle
+                </button>
+              )}
+              {site.facilityId && site.active === false && (
+                <button type="button" className="textbtn" data-action="open-resume" data-facility-id={site.facilityId} onClick={() => setOpen(open === `resume:${site.id}` ? null : `resume:${site.id}`)}>
+                  Resume
                 </button>
               )}
               {site.facilityId && facilityCanBeScrapped(site.facilityKind) && (
@@ -1261,6 +1331,12 @@ export function FacilitySitesDesk(props: Auth & { bodies: readonly FacilityBodyV
               )}
             </div>
             {open === `prices:${site.id}` && yard && <ShipyardPricesTicket {...auth} yard={yard} onDone={done} onDismiss={() => setOpen(null)} />}
+            {open === `idle:${site.id}` && site.facilityId && (
+              <IdleTicket {...auth} facilityId={site.facilityId} name={label} running={false} onDone={done} onDismiss={() => setOpen(null)} />
+            )}
+            {open === `resume:${site.id}` && site.facilityId && (
+              <IdleTicket {...auth} facilityId={site.facilityId} name={label} running onDone={done} onDismiss={() => setOpen(null)} />
+            )}
             {open === `scrap:${site.id}` && site.facilityId && facilityCanBeScrapped(site.facilityKind) && (
               <ScrapTicket {...auth} facilityId={site.facilityId} name={label} onDone={done} onDismiss={() => setOpen(null)} />
             )}
@@ -1513,7 +1589,7 @@ export function BodyHoldings(props: {
                 {row.kind === "city" ? ` · ${luxuryLine(row.luxuryNeedPerDay ?? 0, row.luxuryFulfillment ?? 0)}` : ""}
                 {row.kind === "city" ? ` · tax ${formatCredits(row.taxPerDay ?? 0)} cr/day` : ""}
                 {row.askPrice != null ? ` · listed ${formatCredits(row.askPrice)} cr` : ""}
-                {row.active ? "" : " · idle"}
+                {row.active ? "" : ` · idle${typeof row.idleSinceDay === "number" ? ` since day ${row.idleSinceDay}` : ""}`}
               </span>
             </button>
             {yard && <YardPriceList yard={yard} />}
@@ -1522,6 +1598,16 @@ export function BodyHoldings(props: {
                 {yard && (
                   <button type="button" className="textbtn" data-action="open-shipyard-prices" data-facility-id={row.id} onClick={() => setOpen(open === `prices:${row.id}` ? null : `prices:${row.id}`)}>
                     Customer prices
+                  </button>
+                )}
+                {facilityCanBeIdled(row.kind) && row.active && (
+                  <button type="button" className="textbtn" data-action="open-idle" data-facility-id={row.id} onClick={() => setOpen(open === `idle:${row.id}` ? null : `idle:${row.id}`)}>
+                    Idle
+                  </button>
+                )}
+                {!row.active && (
+                  <button type="button" className="textbtn" data-action="open-resume" data-facility-id={row.id} onClick={() => setOpen(open === `resume:${row.id}` ? null : `resume:${row.id}`)}>
+                    Resume
                   </button>
                 )}
                 {facilityCanBeScrapped(row.kind) ? (
@@ -1534,6 +1620,12 @@ export function BodyHoldings(props: {
               </div>
             )}
             {open === `prices:${row.id}` && yard && <ShipyardPricesTicket {...auth} yard={yard} onDone={done} onDismiss={() => setOpen(null)} />}
+            {open === `idle:${row.id}` && (
+              <IdleTicket {...auth} facilityId={row.id} name={row.name} running={false} onDone={done} onDismiss={() => setOpen(null)} />
+            )}
+            {open === `resume:${row.id}` && (
+              <IdleTicket {...auth} facilityId={row.id} name={row.name} running onDone={done} onDismiss={() => setOpen(null)} />
+            )}
             {open === `scrap:${row.id}` && facilityCanBeScrapped(row.kind) && (
               <ScrapTicket {...auth} facilityId={row.id} name={row.name} onDone={done} onDismiss={() => setOpen(null)} />
             )}

@@ -34,6 +34,10 @@ interface AssetDetail {
   capacity: number | null;
   condition: number | null;
   active: boolean | null;
+  idleSinceDay?: number | null;
+  dailyFee?: number | null;
+  idleDailyFee?: number | null;
+  runningDailyFee?: number | null;
   output: string | null;
   inputs: Record<string, number>;
   tonnesPerDay: number | null;
@@ -101,6 +105,7 @@ function heldAsset(detail: AssetDetail): HeldAsset {
     rate: typeof detail.rate === "number" ? detail.rate : null,
     unpaid: typeof detail.unpaid === "number" ? detail.unpaid : null,
     seizable: typeof detail.seizable === "boolean" ? detail.seizable : null,
+    active: typeof detail.active === "boolean" ? detail.active : null,
     inventory: detail.inventory,
     leases: Array.isArray(detail.leases) ? detail.leases.filter((lease) => lease && typeof lease.id === "string") : [],
   };
@@ -222,7 +227,23 @@ export function AssetPanel(props: {
             {typeof shown.active === "boolean" && (
               <>
                 <dt>State</dt>
-                <dd>{shown.active ? "active" : "idle"}</dd>
+                <dd data-facility-state={shown.active ? "active" : "idle"}>
+                  {shown.active ? "active" : "idle"}
+                  {shown.active === false && typeof shown.idleSinceDay === "number" ? ` since day ${shown.idleSinceDay}` : ""}
+                </dd>
+              </>
+            )}
+            {shown.assetType === "facility" && typeof shown.dailyFee === "number" && (
+              <>
+                <dt>Site fee</dt>
+                <dd data-site-fee={shown.dailyFee}>
+                  {formatCredits(shown.dailyFee)} cr/day
+                  {shown.active === false && typeof shown.runningDailyFee === "number"
+                    ? ` · ${formatCredits(shown.runningDailyFee)} cr/day while running`
+                    : shown.active === true && typeof shown.idleDailyFee === "number"
+                      ? ` · ${formatCredits(shown.idleDailyFee)} cr/day if idled`
+                      : ""}
+                </dd>
               </>
             )}
             {shown.listedRate != null && (shown.listedTons ?? 0) > 0 && (

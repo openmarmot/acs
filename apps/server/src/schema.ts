@@ -510,7 +510,7 @@ const routes: ApiRoute[] = [
     method: "GET",
     path: "/api/corporations/:id",
     authRequired: false,
-    summary: "Public profile, including backstory, city residents by body, each city's taxPerDay, cityTaxPerDay, daily payroll, and each facility's capacity and tonnesPerDay. backstory is the persona, or an empty string. Residents are not on the payroll.",
+    summary: "Public profile, including backstory, city residents by body, each city's taxPerDay, cityTaxPerDay, daily payroll, and each facility's capacity, tonnesPerDay, active, and idleSinceDay. backstory is the persona, or an empty string. Residents are not on the payroll.",
     exampleRequest: { path: { id: "corp_x" } },
     exampleResponse: {
       id: "corp_x",
@@ -535,9 +535,23 @@ const routes: ApiRoute[] = [
     path: "/api/facilities/:id",
     authRequired: false,
     summary:
-      "One facility. capacity is this plant's stored rate at condition 1, not the build recipe. tonnesPerDay multiplies by condition, and by deposit richness for a mine, before population efficiency. The sim uses max(outputFloor, condition × efficiency) in place of condition × efficiency. outputFloor is 0.25 on population.efficiency. Richness stays outside that floor. Inputs and free storage can still limit a transform. An efficiency above 1 is kept. The city resident mint does not use this floor. Legacy seeded plants start below 1. A newly built plant starts at 1. refinery_propellant output is stored in the owner's warehouse, then a rented bay, and stops when that ground room is full. It does not enter a ship tank or a dry hold. A city includes residents, luxuryNeedPerDay, luxuryFulfillment, amenity, and taxPerDay. Residents are not on the payroll. taxPerDay is what the purse would pay the owner for that city today.",
+      "One facility. capacity is this plant's stored rate at condition 1, not the build recipe. tonnesPerDay multiplies by condition, and by deposit richness for a mine, before population efficiency. The sim uses max(outputFloor, condition × efficiency) in place of condition × efficiency. outputFloor is 0.25 on population.efficiency. Richness stays outside that floor. Inputs and free storage can still limit a transform. An efficiency above 1 is kept. The city resident mint does not use this floor. Legacy seeded plants start below 1. A newly built plant starts at 1. refinery_propellant output is stored in the owner's warehouse, then a rented bay, and stops when that ground room is full. It does not enter a ship tank or a dry hold. A city includes residents, luxuryNeedPerDay, luxuryFulfillment, amenity, and taxPerDay. Residents are not on the payroll. taxPerDay is what the purse would pay the owner for that city today. active is false while the plant is idled. idleSinceDay is the sim day it was idled, floor(simTime / 86400), or null while it is running. dailyFee is the site fee it pays now. idleDailyFee is the base fee. runningDailyFee is the base plus that kind's add-on. An idle plant reports tonnesPerDay 0.",
     exampleRequest: { path: { id: "fac_x" } },
-    exampleResponse: { id: "fac_x", name: "Peak Electrolysis", kind: "refinery_propellant", capacity: 6, tonnesPerDay: 3, condition: 0.5, output: "propellant", inputs: { water_ice: 1.6 } },
+    exampleResponse: {
+      id: "fac_x",
+      name: "Peak Electrolysis",
+      kind: "refinery_propellant",
+      capacity: 6,
+      tonnesPerDay: 3,
+      condition: 0.5,
+      output: "propellant",
+      inputs: { water_ice: 1.6 },
+      active: true,
+      idleSinceDay: null,
+      dailyFee: 75,
+      idleDailyFee: 25,
+      runningDailyFee: 75,
+    },
   },
   {
     method: "GET",
@@ -587,7 +601,7 @@ const routes: ApiRoute[] = [
     path: "/api/me/briefing",
     authRequired: true,
     summary:
-      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, alerts, and recentEvents. alerts are {severity, type, key, message, count, firstSeen, lastSeen}, errors first, plus bodyName or fromCorpName beside any body or corp id on that alert. recentEvents is the last 20 warning and error events, with the same names. Offers include fromCorpName, toCorpName, and bodyName. Mail includes fromCorpName, toCorpName, and bodyName (null when bodyId is null). Names are looked up when you read them. corp has credits, unpaidFees, spendingBlocked, backstory, residents, residentCount, cityTaxPerDay, payrollPerDay, payrollPerPersonDay, and payrollBodies. Residents are effective city residents, round(capacity × condition), grouped by body with each city's name, count, amenity, and taxPerDay. Residents are not on the payroll and do not change the per-person rate. cityTaxPerDay is what the local purses would pay this corporation for its cities today. payrollBodies include residents and laborPoolCovered. The residents figure is the cover for half-pay workers, not a payroll headcount. backstory is the persona, or an empty string. unpaidFees covers site fees and payroll the local exchange has not received. reservedCredits includes open buy orders, credit offers, and freight-contract escrow. A new buy or offer must leave 3 days of site fees and payroll unreserved. creditReservations lists those with kind order, offer, or contract. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee). constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
+      "Your corp, sites (bodies), facilitySites (land plots), fleet, orders, offers, mail, constructions, alerts, and recentEvents. alerts are {severity, type, key, message, count, firstSeen, lastSeen}, errors first, plus bodyName or fromCorpName beside any body or corp id on that alert. recentEvents is the last 20 warning and error events, with the same names. Offers include fromCorpName, toCorpName, and bodyName. Mail includes fromCorpName, toCorpName, and bodyName (null when bodyId is null). Names are looked up when you read them. corp has credits, unpaidFees, spendingBlocked, backstory, residents, residentCount, cityTaxPerDay, payrollPerDay, payrollPerPersonDay, and payrollBodies. Residents are effective city residents, round(capacity × condition), grouped by body with each city's name, count, amenity, and taxPerDay. Residents are not on the payroll and do not change the per-person rate. cityTaxPerDay is what the local purses would pay this corporation for its cities today. payrollBodies include residents and laborPoolCovered. The residents figure is the cover for half-pay workers, not a payroll headcount. backstory is the persona, or an empty string. unpaidFees covers site fees and payroll the local exchange has not received. reservedCredits includes open buy orders, credit offers, and freight-contract escrow. A new buy or offer must leave 3 days of site fees and payroll unreserved. creditReservations lists those with kind order, offer, or contract. facilitySites is per body: cap, occupied, unclaimed, and your plots (empty or plant, mineRight, dailyFee, active, idleSinceDay, idleDailyFee, runningDailyFee). An idle plant pays the base fee. Each facility on a site has active, idleSinceDay, dailyFee, idleDailyFee, and runningDailyFee. idleSinceDay is null while it is running. constructions include yardId and creditsPaid. On each body site, warehousesOwned has storedTons, leasedTons, and leases (id, tenantId, tenantName, tons, rate, unpaid, seizable, storedTons). Site leases are bays you rent: id, warehouseId, warehouseName, tons, rate, unpaid, seizable, storedTons.",
     exampleRequest: { headers: token },
     exampleResponse: {
       fleet: [{ id: "ship_x", name: "Runner", state: "orbiting", bodyId: "earth", from: null, to: null, tank: 80, cargo: 4, capacity: 50, dryMass: 40 }],
@@ -836,6 +850,41 @@ const routes: ApiRoute[] = [
       "Owner scraps a plant. The plant is deleted and unlisted. The empty site and its mine right stay. No refund. Refused with not_scrappable when scrappable for that kind is false. A city cannot be scrapped: the message is \"Cities cannot be scrapped. Sell it or let it decay.\" and the facility is left unchanged. Refused while a construction job is pointed at that site. Refused with yard_busy while that shipyard is building a ship.",
     exampleRequest: { path: { id: "fac_x" }, headers: json, body: {} },
     exampleResponse: { id: "fac_x", siteId: "site_x", mineRight: "metal_ore" },
+  },
+  {
+    method: "POST",
+    path: "/api/facilities/:id/idle",
+    authRequired: true,
+    summary:
+      "Owner idles a plant. Idempotent: an idle plant returns its current state and writes no event. From the next economy step it has no output and draws no inputs, its workers leave payroll and the mint, it draws no life-support or machinery-parts upkeep, and its condition neither decays nor recovers. The site fee drops to the base (idleDailyFee). The plot stays occupied. Refused with cannot_idle_city for a city. Refused with yard_busy while that shipyard is building a ship: \"Cancel that ship before idling the yard.\" Refused with not_owner for anyone else. Writes one private facility_idled event with the daily savings (site-fee add-on plus payroll avoided).",
+    exampleRequest: { path: { id: "fac_x" }, headers: json, body: {} },
+    exampleResponse: {
+      id: "fac_x",
+      name: "Peak Electrolysis",
+      active: false,
+      idleSinceDay: 9496,
+      dailyFee: 25,
+      idleDailyFee: 25,
+      runningDailyFee: 75,
+      tonnesPerDay: 0,
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/facilities/:id/resume",
+    authRequired: true,
+    summary:
+      "Owner resumes an idled plant. Idempotent: a running plant returns its current state and writes no event. Production, payroll, upkeep, condition, and the full site fee return on the next economy step. Refused with not_owner for anyone else. Writes one private facility_resumed event with the daily cost that returns (site-fee add-on plus payroll).",
+    exampleRequest: { path: { id: "fac_x" }, headers: json, body: {} },
+    exampleResponse: {
+      id: "fac_x",
+      name: "Peak Electrolysis",
+      active: true,
+      idleSinceDay: null,
+      dailyFee: 75,
+      idleDailyFee: 25,
+      runningDailyFee: 75,
+    },
   },
   {
     method: "POST",
