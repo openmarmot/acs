@@ -116,6 +116,7 @@ import {
 import { LUNA_COLOR, MARS_COLOR, TERRA_COLOR, colorDistance, nextCorpColor } from "../src/colors.js";
 import { openDatabase } from "../src/db.js";
 import { createApp, type AppContext } from "../src/http.js";
+import { creditsNegativeMessage } from "../src/sim.js";
 
 const open: AppContext[] = [];
 
@@ -3556,7 +3557,7 @@ describe("facility sites and upkeep", () => {
     expect(moved.collector).toBeCloseTo(ledger.collector, 3);
     expect((ctx.sim.db.prepare("SELECT owner_corp_id, mine_right FROM sites WHERE id = ?").get(siteId) as { owner_corp_id: string; mine_right: string }).owner_corp_id).toBe(builder.id);
 
-    ctx.sim.db.prepare("UPDATE corporations SET credits = -2, unpaid_fees = 2 WHERE id = ?").run(builder.id);
+    ctx.sim.db.prepare("UPDATE corporations SET credits = -2, reserved_credits = 0, unpaid_fees = 2 WHERE id = ?").run(builder.id);
     const bid = await ctx.app.inject({
       method: "POST",
       url: "/api/orders",
@@ -3565,8 +3566,8 @@ describe("facility sites and upkeep", () => {
     });
     expect(bid.statusCode).toBe(400);
     expect(bid.json().error).toBe("credits_negative");
-    expect(bid.json().message).toMatch(/below 0/);
-    expect(bid.json().message).toMatch(/unpaid/i);
+    expect(bid.json().message).toBe(creditsNegativeMessage(-2));
+    expect(bid.json().details).toEqual({ credits: -2, reservedCredits: 0, neededToUnblock: 2 });
     const build = await ctx.app.inject({
       method: "POST",
       url: "/api/construction",
@@ -3574,7 +3575,8 @@ describe("facility sites and upkeep", () => {
       payload: { bodyId: "deimos", recipe: "mine_water", siteId },
     });
     expect(build.statusCode).toBe(400);
-    expect(build.json().message).toMatch(/below 0|unpaid/i);
+    expect(build.json().error).toBe("credits_negative");
+    expect(build.json().message).toBe(creditsNegativeMessage(-2));
     const offer = await ctx.app.inject({
       method: "POST",
       url: "/api/offers",
@@ -3646,7 +3648,11 @@ describe("facility sites and upkeep", () => {
     expect(corpRow(ctx, broke.id).unpaid_fees).toBeCloseTo(15, 4);
     const owing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(broke.token) });
     expect(owing.json().corp.unpaidFees).toBeCloseTo(15, 4);
-    expect(owing.json().corp.spendingBlocked).toBe(true);
+    expect(owing.json().corp.spending.blocked).toBe(true);
+    expect(owing.json().corp.spending.reason).toBe("credits_negative");
+    expect(owing.json().corp.spending.credits).toBeCloseTo(-15, 4);
+    expect(owing.json().corp.spending.neededToUnblock).toBeCloseTo(15, 4);
+    expect(owing.json().corp.spendingBlocked).toBeUndefined();
 
     const partial = await ctx.app.inject({
       method: "POST",
@@ -3692,7 +3698,7 @@ describe("facility sites and upkeep", () => {
     expect(corpRow(ctx, broke.id).credits).toBeCloseTo(30, 4);
     const clearedBrief = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(broke.token) });
     expect(clearedBrief.json().corp.unpaidFees).toBeCloseTo(0, 4);
-    expect(clearedBrief.json().corp.spendingBlocked).toBe(false);
+    expect(clearedBrief.json().corp.spending).toEqual({ blocked: false });
 
     ctx.sim.advance(step);
     ctx.sim.advance(step);
@@ -3773,7 +3779,7 @@ describe("facility sites and upkeep", () => {
     expect(siteId).not.toBe(scrapped.json().siteId);
   });
 
-  it("blocks spending at exactly zero credits and still allows a sell", async () => {
+  it("does not treat exactly zero credits as a negative-credit block and still allows a sell", async () => {
     const ctx = await boot();
     const corp = await register(ctx, "Zero Ledger");
     stockAt(ctx, corp.id, "ceres", { water_ice: 5 });
@@ -3781,7 +3787,7 @@ describe("facility sites and upkeep", () => {
     const briefing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(corp.token) });
     expect(briefing.statusCode, briefing.body).toBe(200);
     expect(briefing.json().corp.credits).toBe(0);
-    expect(briefing.json().corp.spendingBlocked).toBe(true);
+    expect(briefing.json().corp.spending).toEqual({ blocked: false });
     const bid = await ctx.app.inject({
       method: "POST",
       url: "/api/orders",
@@ -3789,7 +3795,7 @@ describe("facility sites and upkeep", () => {
       payload: { bodyId: "ceres", commodity: "water_ice", side: "buy", quantity: 1, price: 1 },
     });
     expect(bid.statusCode).toBe(400);
-    expect(bid.json().error).toBe("credits_negative");
+    expect(bid.json().error).toBe("insufficient_credits");
     const sell = await ctx.app.inject({
       method: "POST",
       url: "/api/orders",
@@ -4800,7 +4806,7 @@ describe("shipyard prices and build costs", () => {
       payload: { bodyId: "earth", recipe: "tug" },
     });
     expect(blocked.statusCode, blocked.body).toBe(400);
-    expect(blocked.json().error).toBe("credits_negative");
+    expect(blocked.json().error).toBe("insufficient_credits");
     expect(worldMoney(ctx).combined).toBeCloseTo(blockedMoney, 4);
 
     ctx.sim.db.prepare("UPDATE corporations SET credits = 30000, reserved_credits = 20000, unpaid_fees = 0 WHERE id = ?").run(terra);
