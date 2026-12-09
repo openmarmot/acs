@@ -1509,7 +1509,7 @@ export function cancelOffer(token: string, id: string): Promise<void> {
  * Shown on the quote and again on the launch confirm. The numbers themselves come from the server.
  */
 export const FLIGHT_COST_NOTE =
-  "Filing the flight takes this ship's cargo hold off site inventory immediately, even if departure is still ahead. The burn counts leftover propellant in the tank, so a fuller tank burns more than an exact load. Launch clears the ship's ask price.";
+  "Filing the flight takes this ship's cargo hold off site inventory immediately, even if departure is still ahead. Fuel carried beyond the burn is extra mass. returnLeg is the propellant to fly back empty. A one-way flight launches only if you accept it. Launch clears the ship's ask price.";
 
 export const CANCEL_LAUNCH_NOTE =
   "This cancels a departure that has not left. The server returns the burned propellant to the tank, up to the room left in the tank. A ship already in transit cannot be turned around.";
@@ -1628,14 +1628,46 @@ export interface FlightLegView {
   arrivalConditionWithoutParts: number | null;
 }
 
+export interface DestinationFuelView {
+  exchangeActive: boolean;
+  exchangeStock: number;
+  exchangeAsk: number;
+  corpAsks: number;
+  refineries: number;
+  depot: boolean;
+}
+
 export interface FlightQuoteView {
   fromBodyId: string;
   toBodyId: string;
   preference: string;
   tankTons: number | null;
   tankCapacity: number | null;
+  tankAfterArrival: number | null;
+  returnLeg: number | null;
+  oneWay: boolean;
+  inactiveDestination: boolean;
+  destinationFuel: DestinationFuelView | null;
   selected: FlightLegView;
   options: FlightLegView[];
+}
+
+function parseDestinationFuel(raw: unknown): DestinationFuelView | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const exchangeStock = asNumber(row.exchangeStock);
+  const exchangeAsk = asNumber(row.exchangeAsk);
+  const corpAsks = asNumber(row.corpAsks);
+  const refineries = asNumber(row.refineries);
+  if (exchangeStock == null || exchangeAsk == null || corpAsks == null || refineries == null) return null;
+  return {
+    exchangeActive: row.exchangeActive === true,
+    exchangeStock,
+    exchangeAsk,
+    corpAsks,
+    refineries,
+    depot: row.depot === true,
+  };
 }
 
 function parseLeg(raw: unknown): FlightLegView | null {
@@ -1678,6 +1710,11 @@ export function parseFlightQuote(value: unknown): FlightQuoteView | null {
     preference: asString(root.preference) ?? selected.kind,
     tankTons: asNumber(root.tankTons),
     tankCapacity: asNumber(root.tankCapacity) ?? asNumber(root.fuelCapacity),
+    tankAfterArrival: asNumber(root.tankAfterArrival),
+    returnLeg: asNumber(root.returnLeg),
+    oneWay: root.oneWay === true,
+    inactiveDestination: root.inactiveDestination === true,
+    destinationFuel: parseDestinationFuel(root.destinationFuel),
     selected,
     options: options.length > 0 ? options : [selected],
   };
@@ -1847,8 +1884,11 @@ export async function launchShip(
   shipId: string,
   toBodyId: string,
   preference: string,
+  acceptOneWay = false,
 ): Promise<FlightLegView & { toBodyId: string | null }> {
-  const { res, body } = await sendJson(token, `/api/ships/${encodeURIComponent(shipId)}/launch`, "POST", { toBodyId, preference });
+  const payload: { toBodyId: string; preference: string; acceptOneWay?: boolean } = { toBodyId, preference };
+  if (acceptOneWay) payload.acceptOneWay = true;
+  const { res, body } = await sendJson(token, `/api/ships/${encodeURIComponent(shipId)}/launch`, "POST", payload);
   if (!res.ok) throw new Error(failureMessage(res, body));
   const leg = parseLeg(body);
   if (!leg) throw new Error("The launch did not include a burn, tank after, departure, and arrival.");

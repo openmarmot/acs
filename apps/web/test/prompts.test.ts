@@ -27,6 +27,11 @@ test("connectPrompt names this corporation and does not tell the agent to regist
   assert.match(prompt, /0\.005 condition per game-day/);
   assert.match(prompt, /daysToFloor/);
   assert.match(prompt, /That output floor is not the city mint/);
+  assert.match(prompt, /returnLeg/);
+  assert.match(prompt, /oneWay/);
+  assert.match(prompt, /acceptOneWay/);
+  assert.match(prompt, /one_way_flight/);
+  assert.equal(prompt.includes("exact load"), false);
   assert.equal(prompt.includes("Persona and backstory"), false);
   assert.match(prompt, /^You control Helios Mining in ACS, a live solar-system economy\./);
   assert.equal(prompt.includes("already control"), false);

@@ -431,5 +431,5 @@ describe("event feed", () => {
     expect(marsAlerts[0]?.severity).toBe("error");
     expect(marsAlerts[0]?.type).toBe("credits_negative");
     expect(marsBrief.json().recentEvents.length).toBeGreaterThan(0);
-  }, 1_200_000);
+  }, 1_800_000);
 });

@@ -305,6 +305,42 @@ function CargoTicket(props: {
   );
 }
 
+function ReturnOutlook(props: { quote: FlightQuoteView }) {
+  const quote = props.quote;
+  const fuel = quote.destinationFuel;
+  if (quote.returnLeg == null && quote.tankAfterArrival == null && !fuel) return null;
+  return (
+    <div
+      data-return-outlook
+      data-one-way={quote.oneWay ? "true" : "false"}
+      data-inactive-destination={quote.inactiveDestination ? "true" : "false"}
+    >
+      {quote.tankAfterArrival != null && quote.returnLeg != null && (
+        <p>
+          Tank on arrival {formatAmount(quote.tankAfterArrival)} t. Return fuel {formatAmount(quote.returnLeg)} t.
+        </p>
+      )}
+      {quote.oneWay && (
+        <p className="warn" data-one-way>
+          One-way flight. The arrival tank and the propellant for sale at the destination do not cover the return.
+        </p>
+      )}
+      {quote.inactiveDestination && (
+        <p className="warn" data-inactive-destination>
+          The destination exchange is inactive.
+        </p>
+      )}
+      {fuel && (
+        <p className="muted" data-destination-fuel data-depot={fuel.depot ? "true" : "false"} data-refineries={String(fuel.refineries)}>
+          Destination fuel: exchange {fuel.exchangeActive ? "active" : "inactive"}, stock {formatAmount(fuel.exchangeStock)} t, exchange ask{" "}
+          {formatAmount(fuel.exchangeAsk)} t, corporation asks {formatAmount(fuel.corpAsks)} t, {formatAmount(fuel.refineries)} propellant{" "}
+          {fuel.refineries === 1 ? "refinery" : "refineries"}, depot {fuel.depot ? "yes" : "no"}.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function QuoteTicket(props: {
   ship: ShipActionView;
   getToken: () => string | null;
@@ -317,6 +353,7 @@ function QuoteTicket(props: {
   const [toBodyId, setToBodyId] = useState(places.find((row) => row.id === "moon")?.id ?? places[0]?.id ?? "");
   const [quote, setQuote] = useState<FlightQuoteView | null>(null);
   const [pendingLaunch, setPendingLaunch] = useState<FlightQuoteView | null>(null);
+  const [acceptOneWay, setAcceptOneWay] = useState(false);
   const { pending, error, setError, run } = useAuth(props);
 
   const fetchQuote = () => {
@@ -340,15 +377,20 @@ function QuoteTicket(props: {
         setPendingLaunch(null);
         return;
       }
+      setAcceptOneWay(false);
       setPendingLaunch(fresh);
     });
   };
 
   const confirmLaunch = () => {
     if (!pendingLaunch) return;
+    if (pendingLaunch.oneWay && !acceptOneWay) {
+      setError("This flight is one-way. Check that you accept it before launching.");
+      return;
+    }
     const filed = pendingLaunch;
     void run(async (token) => {
-      const result = await launchShip(token, props.ship.id, filed.toBodyId, filed.selected.kind);
+      const result = await launchShip(token, props.ship.id, filed.toBodyId, filed.selected.kind, filed.oneWay && acceptOneWay);
       const dest = result.toBodyId ? bodyLabel(result.toBodyId) : bodyLabel(filed.toBodyId);
       props.onDone(
         `Filed the ${flightKindLabel(result.kind)} flight to ${dest}. Burn ${formatAmount(result.propellantBurn)} t. Tank after ${formatAmount(result.tankAfter)} t. Departs ${formatWhen(result.departIso)}. Arrives ${formatWhen(result.arriveIso)}.${arrivalNote(result)}`,
@@ -377,6 +419,22 @@ function QuoteTicket(props: {
             {flightKindLabel(pendingLaunch.selected.kind)} option.
           </p>
           <LegFigures leg={pendingLaunch.selected} />
+          <ReturnOutlook quote={pendingLaunch} />
+          {pendingLaunch.oneWay && (
+            <label className="one-way-accept">
+              <input
+                type="checkbox"
+                data-action="accept-one-way"
+                checked={acceptOneWay}
+                disabled={pending}
+                onChange={(event) => {
+                  setAcceptOneWay(event.target.checked);
+                  setError(null);
+                }}
+              />
+              Launch one way. The arrival tank and the fuel for sale do not cover the return.
+            </label>
+          )}
           <p className="warn" data-flight-cost>
             {FLIGHT_COST_NOTE}
           </p>
@@ -390,7 +448,13 @@ function QuoteTicket(props: {
             <button type="button" className="textbtn" disabled={pending} onClick={() => { setPendingLaunch(null); setError(null); }}>
               Back
             </button>
-            <button type="submit" className="textbtn primary" data-action="confirm-launch" data-preference={pendingLaunch.selected.kind} disabled={pending}>
+            <button
+              type="submit"
+              className="textbtn primary"
+              data-action="confirm-launch"
+              data-preference={pendingLaunch.selected.kind}
+              disabled={pending || (pendingLaunch.oneWay && !acceptOneWay)}
+            >
               {pending ? "Sending…" : "Confirm launch"}
             </button>
           </div>
@@ -439,6 +503,7 @@ function QuoteTicket(props: {
                   Quote tank {formatTons(quote.tankTons)} / {formatTons(quote.tankCapacity)} t. Cargo in the quote is the hold the server weighed.
                 </p>
               )}
+              <ReturnOutlook quote={quote} />
               {legs.map((leg) => (
                 <article key={leg.kind} className="leg" data-flight-kind={leg.kind} data-feasible={leg.feasible ? "true" : "false"}>
                   <h4>

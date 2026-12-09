@@ -475,7 +475,7 @@ const routes: ApiRoute[] = [
     path: "/api/ships/:id/quote",
     authRequired: true,
     summary:
-      "Price a flight for this hull. Does not burn or file a plan. Each leg includes arrivalConditionWithParts and arrivalConditionWithoutParts.",
+      "Price a flight for this hull. Does not burn or file a plan. Each leg includes arrivalConditionWithParts and arrivalConditionWithoutParts. tankAfterArrival is the tank at the end of the selected leg. returnLeg is the propellant to fly back empty on the min_delta_v route at that arrival condition. destinationFuel is the destination's exchange, corporation asks, propellant refineries, and depot flag. oneWay is true when the arrival tank and the propellant for sale there do not cover returnLeg. inactiveDestination is true when that exchange is not active.",
     exampleRequest: { path: { id: "ship_x" }, query: { to: "moon", preference: "min_delta_v" }, headers: token },
     exampleResponse: {
       dryRun: true,
@@ -484,6 +484,18 @@ const routes: ApiRoute[] = [
       ispS: 900,
       effectiveIspS: 832.5,
       effectiveAccel: 0.036,
+      tankAfterArrival: 120,
+      returnLeg: 23.9,
+      oneWay: false,
+      inactiveDestination: false,
+      destinationFuel: {
+        exchangeActive: true,
+        exchangeStock: 40,
+        exchangeAsk: 40,
+        corpAsks: 0,
+        refineries: 1,
+        depot: false,
+      },
       selected: {
         kind: "min_delta_v",
         propellantBurn: 40,
@@ -862,8 +874,8 @@ const routes: ApiRoute[] = [
     path: "/api/ships/:id/launch",
     authRequired: true,
     summary:
-      "File a flight and burn propellant, including leftover tank mass. Clears askPrice. dryRun quotes instead. The response includes arrivalConditionWithParts and arrivalConditionWithoutParts for the filed coast.",
-    exampleRequest: { path: { id: "ship_x" }, headers: json, body: { toBodyId: "moon", preference: "min_delta_v" } },
+      "File a flight and burn propellant, including leftover tank mass. Clears askPrice. dryRun quotes instead. The response includes arrivalConditionWithParts and arrivalConditionWithoutParts for the filed coast, plus tankAfterArrival, returnLeg, destinationFuel, oneWay, and inactiveDestination. A one-way flight is rejected with one_way_flight unless acceptOneWay is true. That rejection is an action_rejected event.",
+    exampleRequest: { path: { id: "ship_x" }, headers: json, body: { toBodyId: "moon", preference: "min_delta_v", acceptOneWay: false } },
     exampleResponse: {
       dryRun: false,
       shipId: "ship_x",
@@ -872,6 +884,18 @@ const routes: ApiRoute[] = [
       askPrice: null,
       propellantBurn: 48.2,
       tankAfter: 111.8,
+      tankAfterArrival: 111.8,
+      returnLeg: 23.9,
+      oneWay: false,
+      inactiveDestination: false,
+      destinationFuel: {
+        exchangeActive: true,
+        exchangeStock: 40,
+        exchangeAsk: 40,
+        corpAsks: 0,
+        refineries: 1,
+        depot: false,
+      },
       departIso: "2026-01-02T00:00:00.000Z",
       arriveIso: "2026-01-05T00:00:00.000Z",
       feasible: true,

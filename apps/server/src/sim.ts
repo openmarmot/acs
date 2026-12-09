@@ -6,6 +6,7 @@ import {
   type FlightArc,
   norm,
   planRoutes,
+  propellantForDeltaV,
   propellantForLoadedTank,
   semiMajorAxisAu,
   simTimeToIso,
@@ -455,7 +456,7 @@ const SEVERITY_BY_TYPE: Record<string, Severity> = {
   seizure: "warning",
 };
 
-const REJECTION_CODES = new Set(["insufficient_propellant", "insufficient_credits", "credits_negative"]);
+const REJECTION_CODES = new Set(["insufficient_propellant", "insufficient_credits", "credits_negative", "one_way_flight"]);
 
 const EVENT_SQL =
   "id, sim_time, type, message, payload_json AS payload, public, participants_json, event_key, count, first_seen, last_seen, severity, open";
@@ -2647,6 +2648,7 @@ export class Simulation {
     const solved = this.solveFlight(ship, toBodyIdRaw, preference);
     const options = solved.options.map((option) => this.flightLeg(ship, solved.dry, option));
     const selected = options.find((option) => option.kind === solved.pref) ?? options[0]!;
+    const outlook = this.flightOutlook(ship, ship.body_id, solved.toBodyId, selected);
     return {
       dryRun: true,
       shipId: ship.id,
@@ -2664,12 +2666,13 @@ export class Simulation {
       tankCapacity: ship.tank_capacity,
       fuelCapacity: ship.tank_capacity,
       feasible: selected.feasible,
+      ...outlook,
       selected,
       options,
     };
   }
 
-  launch(corpId: string, shipId: string, toBodyIdRaw: string, preference?: string): FlightLeg & {
+  launch(corpId: string, shipId: string, toBodyIdRaw: string, preference?: string, acceptOneWay = false): FlightLeg & FlightOutlook & {
     dryRun: false;
     shipId: string;
     fromBodyId: string;
@@ -2682,11 +2685,12 @@ export class Simulation {
     const legs = solved.options.map((row) => this.flightLeg(ship, solved.dry, row));
     const leg = legs.find((row) => row.kind === solved.pref) ?? legs[0]!;
     const option = solved.options.find((row) => row.kind === leg.kind) ?? solved.options[0]!;
+    const outlook = this.flightOutlook(ship, ship.body_id, solved.toBodyId, leg);
     if (!leg.feasible) {
       throw new ApiError(
         400,
         "insufficient_propellant",
-        `The ${leg.kind} route from ${this.bodyName(ship.body_id)} to ${this.bodyName(solved.toBodyId)} needs ${leg.propellantBurn.toFixed(2)} t of tank propellant for ${leg.deltaV.toFixed(2)} km/s (hull ${ship.dry_mass_tons} t + cargo ${solved.cargo.toFixed(2)} t, effective Isp ${leg.effectiveIspS.toFixed(0)} s at condition ${(this.shipPerformance(ship).condition * 100).toFixed(0)}%, class Isp ${ship.isp_s} s). That figure is the exact load. Leftover propellant is payload, so a fuller tank burns more, but the tank must hold at least this much. The tank has ${ship.tank_tons.toFixed(2)} t of ${ship.tank_capacity} t. Load propellant or unload cargo, or POST again with preference "faster" or "min_delta_v". GET /api/ships/${ship.id}/quote quotes this without burning.`,
+        `The ${leg.kind} route from ${this.bodyName(ship.body_id)} to ${this.bodyName(solved.toBodyId)} needs ${leg.propellantBurn.toFixed(2)} t of tank propellant for ${leg.deltaV.toFixed(2)} km/s (hull ${ship.dry_mass_tons} t + cargo ${solved.cargo.toFixed(2)} t, effective Isp ${leg.effectiveIspS.toFixed(0)} s at condition ${(this.shipPerformance(ship).condition * 100).toFixed(0)}%, class Isp ${ship.isp_s} s). This leg burns ${leg.propellantBurn.toFixed(2)} t. Fuel you carry beyond that is extra mass, but you'll need ${outlook.returnLeg.toFixed(2)} t to return; see \`returnLeg\`. The tank has ${ship.tank_tons.toFixed(2)} t of ${ship.tank_capacity} t. Load propellant or unload cargo, or POST again with preference "faster" or "min_delta_v". GET /api/ships/${ship.id}/quote quotes this without burning.`,
         {
           needed: leg.propellantBurn,
           shortfall: leg.shortfall,
@@ -2695,9 +2699,23 @@ export class Simulation {
           fuelCapacity: ship.tank_capacity,
           deltaV: leg.deltaV,
           cargo: tons(solved.cargo),
+          returnLeg: outlook.returnLeg,
+          tankAfterArrival: outlook.tankAfterArrival,
+          destinationFuel: outlook.destinationFuel,
           options: legs,
         },
       );
+    }
+    if (outlook.oneWay && acceptOneWay !== true) {
+      const gap = tons(Math.max(0, outlook.returnLeg - outlook.tankAfterArrival));
+      throw new ApiError(400, "one_way_flight", this.oneWayMessage(solved.toBodyId, outlook), {
+        tankAfterArrival: outlook.tankAfterArrival,
+        returnLeg: outlook.returnLeg,
+        shortfall: gap,
+        destinationFuel: outlook.destinationFuel,
+        oneWay: true,
+        inactiveDestination: outlook.inactiveDestination,
+      });
     }
     const burned = leg.propellantBurn;
     const tankAfter = leg.tankAfter;
@@ -2739,7 +2757,7 @@ export class Simulation {
         askPrice: null,
       },
     });
-    return { ...leg, dryRun: false, shipId: ship.id, fromBodyId: ship.body_id, toBodyId: solved.toBodyId, askPrice: null };
+    return { ...leg, ...outlook, dryRun: false, shipId: ship.id, fromBodyId: ship.body_id, toBodyId: solved.toBodyId, askPrice: null };
   }
 
   cancelLaunch(corpId: string, shipId: string): void {
@@ -7539,6 +7557,94 @@ export class Simulation {
     return kind === "loaded" ? { loaded: moved, ...shared } : { unloaded: moved, ...shared };
   }
 
+  /**
+   * Propellant to fly home empty on the min_delta_v route, plus whether the
+   * arrival tank and the destination's fuel for sale cover that return.
+   * Isp uses the arrival condition, including transit wear and spare hold parts.
+   */
+  private flightOutlook(ship: Ship, originBodyId: string, toBodyId: string, leg: FlightLeg): FlightOutlook {
+    const destinationFuel = this.destinationFuel(toBodyId);
+    const returnLeg = this.returnPropellantTons(ship, toBodyId, originBodyId, leg.arriveAt, leg.arrivalConditionWithParts);
+    const tankAfterArrival = leg.tankAfter;
+    const gap = returnLeg - tankAfterArrival;
+    const buyable = destinationFuel.exchangeActive ? tons(destinationFuel.exchangeStock + destinationFuel.corpAsks) : 0;
+    const oneWay = tankAfterArrival + 1e-9 < returnLeg && buyable + 1e-9 < gap;
+    return {
+      tankAfterArrival,
+      returnLeg,
+      destinationFuel,
+      oneWay,
+      inactiveDestination: !destinationFuel.exchangeActive,
+    };
+  }
+
+  /** Exchange pile, listed asks, propellant refineries, and the depot flag at one body. */
+  private destinationFuel(bodyId: string): DestinationFuel {
+    const held = this.readStock(bodyId, "propellant");
+    const exchangeAsk = get<{ n: number }>(
+      this.db,
+      `SELECT COALESCE(SUM(qty_remaining), 0) AS n
+       FROM orders
+       WHERE body_id = ? AND commodity = 'propellant' AND side = 'sell' AND status = 'open' AND exchange = 1 AND qty_remaining > 1e-8`,
+      bodyId,
+    );
+    const corpAsks = get<{ n: number }>(
+      this.db,
+      `SELECT COALESCE(SUM(qty_remaining), 0) AS n
+       FROM orders
+       WHERE body_id = ? AND commodity = 'propellant' AND side = 'sell' AND status = 'open' AND exchange = 0 AND qty_remaining > 1e-8`,
+      bodyId,
+    );
+    const refineries = get<{ n: number }>(
+      this.db,
+      "SELECT COUNT(*) AS n FROM facilities WHERE body_id = ? AND kind = 'refinery_propellant'",
+      bodyId,
+    );
+    return {
+      exchangeActive: this.exchangeState(bodyId).active,
+      exchangeStock: tons(Math.max(0, held.tons)),
+      exchangeAsk: tons(Math.max(0, exchangeAsk?.n ?? 0)),
+      corpAsks: tons(Math.max(0, corpAsks?.n ?? 0)),
+      refineries: Number(refineries?.n ?? 0),
+      depot: isDepotBody(bodyId),
+    };
+  }
+
+  /** Empty min_delta_v burn home, at the arrival condition. Cargo stays behind. */
+  private returnPropellantTons(ship: Ship, toBodyId: string, originBodyId: string, departAt: number, condition: number): number {
+    let options: RouteOption[];
+    try {
+      options = planRoutes(toBodyId, originBodyId, departAt);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Route solver failed.";
+      throw new ApiError(400, "no_route", `No return route from ${this.bodyName(toBodyId)} to ${this.bodyName(originBodyId)}. ${message}`);
+    }
+    const back = options.find((row) => row.kind === "min_delta_v") ?? options[0];
+    if (!back) {
+      throw new ApiError(400, "no_route", `No return route from ${this.bodyName(toBodyId)} to ${this.bodyName(originBodyId)}.`);
+    }
+    const spec = SHIP_CLASSES[ship.class];
+    const isp = effectiveIsp(spec?.isp ?? ship.isp_s, condition);
+    return tons(propellantForDeltaV(ship.dry_mass_tons, back.deltaV, isp).propellantTons);
+  }
+
+  private oneWayMessage(toBodyId: string, outlook: FlightOutlook): string {
+    const name = this.bodyName(toBodyId);
+    const fuel = outlook.destinationFuel;
+    const arrive = outlook.tankAfterArrival.toFixed(2);
+    const need = outlook.returnLeg.toFixed(2);
+    const sale = fuel.exchangeActive
+      ? `The ${name} exchange has ${fuel.exchangeStock.toFixed(2)} t for sale`
+      : `${name} has no active exchange, so its ${fuel.exchangeStock.toFixed(2)} t of exchange stock is not for sale`;
+    const corps = fuel.corpAsks > 1e-9 ? `, and corporations list ${fuel.corpAsks.toFixed(2)} t` : "";
+    const plants =
+      fuel.refineries > 0
+        ? ` ${fuel.refineries} propellant ${fuel.refineries === 1 ? "refinery is" : "refineries are"} there.`
+        : " No propellant refinery is there.";
+    const depot = fuel.depot ? ` ${name} is a depot.` : "";
+    return `You'd arrive with ${arrive} t and need ${need} t to return. ${sale}${corps}.${plants}${depot} Pass acceptOneWay true to launch this one-way flight.`;
+  }
+
   private solveFlight(ship: Ship, toBodyIdRaw: string, preference?: string): { toBodyId: string; pref: string; options: RouteOption[]; cargo: number; dry: number } {
     const toBodyId = this.body(toBodyIdRaw);
     if (toBodyId === ship.body_id) {
@@ -9277,7 +9383,29 @@ interface FlightLeg {
   arrivalConditionWithoutParts: number;
 }
 
-interface FlightQuote {
+interface DestinationFuel {
+  exchangeActive: boolean;
+  /** Tonnes in the exchange pile, including tonnes reserved on its own asks. */
+  exchangeStock: number;
+  /** Tonnes on the exchange's own open propellant asks. That pile is not counted again. */
+  exchangeAsk: number;
+  /** Tonnes on open corporation propellant asks. */
+  corpAsks: number;
+  /** Propellant refineries at the body, idle or running. */
+  refineries: number;
+  depot: boolean;
+}
+
+interface FlightOutlook {
+  tankAfterArrival: number;
+  /** Propellant to fly back empty on the min_delta_v route at the arrival condition. */
+  returnLeg: number;
+  destinationFuel: DestinationFuel;
+  oneWay: boolean;
+  inactiveDestination: boolean;
+}
+
+interface FlightQuote extends FlightOutlook {
   dryRun: true;
   shipId: string;
   fromBodyId: string;
