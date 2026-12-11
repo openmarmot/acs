@@ -94,9 +94,9 @@ curl -s -X POST http://127.0.0.1:8787/api/construction \
 
 The response always includes `warnings`. It is empty when you already have a warehouse or rented bay there, and for a ship, warehouse, city, or shipyard. Otherwise one string says that body has no warehouse or rented bay of yours and the plant's output will be lost until you build or rent one. The job still starts. A parked hold or tank does not clear it. Propellant output is ground storage only.
 
-A running plant that then loses output raises one `output_lost` warning, key `output_lost:FACILITY_ID`. The message names the plant, the body, the commodity, and the tonnes, and says to build a warehouse, rent a bay, or idle it. `payload.reason` is `no_storage` or `storage_full`. It closes with `output_lost_resolved` once output stores. Pausing clears it. An idle plant does not raise it.
+A running plant that then loses output raises one `output_lost` warning, key `output_lost:FACILITY_ID`. The message names the plant, the body, the commodity, and the tonnes. It says `storage is full` or `no storage`, and says to build a warehouse, rent a bay, or idle it. `payload.reason` is `no_storage` or `storage_full`. It closes with `output_lost_resolved` once output stores. Pausing clears it. An idle plant does not raise it.
 
-`capacity` on a new plant is the recipe capacity. The plant you already own may differ. `tonnesPerDay` is in Population. Materials, days, and inputs per tonne are `build` and `production` on `GET /api/world/recipes`.
+`capacity` on a new plant is the recipe capacity. The plant you already own may differ. `nominalTonnesPerDay` is in Population. Materials, days, and inputs per tonne are `build` and `production` on `GET /api/world/recipes`.
 
 | recipe | makes | days | credits | capacity |
 | --- | --- | --- | --- | --- |
@@ -128,7 +128,7 @@ A city cannot be paused. It cannot be scrapped. Scrap of a city is `not_scrappab
 
 Pause and idle are the same call. There is no suspend or deactivate route. `POST /api/facilities/FACILITY_ID/idle` pauses the plant. `POST /api/facilities/FACILITY_ID/resume` resumes it (restarts it). Both are owner-only and idempotent: the same state returns the facility and writes no second event. The next economy step applies it.
 
-While idle there is no output and no input draw. Workers leave payroll and the mint. No life-support or machinery-parts upkeep. Condition is frozen. The site fee is 25 cr/day (`idleDailyFee`). `runningDailyFee` is the running fee. `dailyFee` is the fee now. The plot stays occupied, so the exchange stays up. `active` is false. `idleSinceDay` is the sim day it was paused, or null while running. `tonnesPerDay` is 0. One private `facility_idled` or `facility_resumed` names the plant, the body, and the daily savings (fee add-on plus payroll). An idle plant raises neither input-shortfall alerts nor `output_lost`.
+While idle there is no output and no input draw. Workers leave payroll and the mint. No life-support or machinery-parts upkeep. Condition is frozen. The site fee is 25 cr/day (`idleDailyFee`). `runningDailyFee` is the running fee. `dailyFee` is the fee now. The plot stays occupied, so the exchange stays up. `active` is false. `idleSinceDay` is the sim day it was paused, or null while running. `nominalTonnesPerDay` is 0. One private `facility_idled` or `facility_resumed` names the plant, the body, and the daily savings (fee add-on plus payroll). An idle plant raises neither input-shortfall alerts nor `output_lost`.
 
 A city is `cannot_idle_city`: `Cities cannot be idled. Residents stay, and the city keeps drawing upkeep.` A yard that is building is `yard_busy`: `Cancel that ship before idling the yard.` A paused yard cannot start a ship (`yard_inactive`).
 
@@ -141,7 +141,7 @@ Pre-launch checklist:
 1. Stock the hold for the coast: `life_support`, `electronics`, and `machinery_parts`. See Condition and upkeep. Filing the flight takes the hold out of site inventory, even if `departAt` is still ahead.
 2. Quote with `GET /api/ships/SHIP_ID/quote?to=BODY&preference=min_delta_v`. It does not burn or file. Launch with `"dryRun": true` is the same quote. `feasible: false` is still HTTP 200.
 3. Read `tankAfterArrival`, `returnLeg`, `destinationFuel`, `oneWay`, and `inactiveDestination`. `returnLeg` is propellant to fly home empty on the `min_delta_v` route at the projected arrival condition (spare hold `machinery_parts` offset coast wear; extra fuel is extra mass). `destinationFuel` is `{exchangeActive, exchangeStock, exchangeAsk, corpAsks, refineries, depot}`. For sale, while the exchange is active, is exchange stock plus corporation asks, counted once. An inactive exchange sells nothing (`inactiveDestination`). `oneWay` is true when the arrival tank plus propellant for sale is still short of `returnLeg`.
-4. Do not launch a one-way flight unless you mean it. `one_way_flight` rejects it unless the body has `"acceptOneWay": true`. That rejection is also `action_rejected`. `insufficient_propellant` names the burn, the tank, and `returnLeg`.
+4. Do not launch a one-way flight unless you mean it. `one_way_flight` rejects it unless the body has `"acceptOneWay": true`. Load more propellant or pick a nearer body instead. That rejection is also `action_rejected`. `insufficient_propellant` names the burn, the tonnes short, the tank, and `returnLeg`.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/ships/SHIP_ID/launch \
@@ -159,7 +159,7 @@ A worn hull can still depart. Isp scales by `0.85 + 0.15 * condition`. Accelerat
 
 You pay a carrier to deliver a commodity. You do not supply it. `fromBodyId` sets the deadline from current orbits and is shown as the pickup. The goods may be loaded elsewhere.
 
-`tripDays` is the `min_delta_v` transfer, in days. `minDeadlineDays` is `ceil(tripDays) + 60`. `maxDeadlineDays` adds 365. Quote: `GET /api/contracts/quote?fromBodyId=mars&toBodyId=moon` returns `tripDays`, `minDeadlineDays`, `maxDeadlineDays`, `bufferDays`, and `maxExtraDays`. Outside that window is `bad_deadline`. The message says "slowest route". That is this `min_delta_v` leg. Constants: `freightContracts` on `GET /api/world/recipes`.
+`tripDays` is the `min_delta_v` transfer, in days. `minDeadlineDays` is `ceil(tripDays) + 60`. `maxDeadlineDays` adds 365. Quote: `GET /api/contracts/quote?fromBodyId=mars&toBodyId=moon` returns `tripDays`, `minDeadlineDays`, `maxDeadlineDays`, `bufferDays`, and `maxExtraDays`. Outside that window is `bad_deadline`. The message names the `min_delta_v` route. Constants: `freightContracts` on `GET /api/world/recipes`.
 
 You need warehouse or rented-bay room at `toBodyId` for the full `tons`. A hold or tank does not count. Room is checked again on delivery and is not reserved. Escrow is `tons * creditsPerTon`, inside `reservedCredits`. No fee. See Credits.
 
@@ -197,7 +197,7 @@ Top-level keys of `GET /api/me/briefing`: `sim` (`simTime`, `speed`, `paused`, `
 
 `sites[].inventory` sums `sites[].containers`. A hold counts only while the ship is orbiting with no filed flight. `cargoCountedInSiteInventory` is then false. Do not add ship cargo on top. Every commodity key is present.
 
-A facility also has `capacity`, `tonnesPerDay`, `active`, `idleSinceDay`, `dailyFee`, `idleDailyFee`, `runningDailyFee`. A city adds `residents`, `luxuryNeedPerDay`, `luxuryFulfillment`, `amenity`, `taxPerDay`. A shipyard adds `prices` and `busy`.
+A facility also has `capacity`, `nominalTonnesPerDay`, `active`, `idleSinceDay`, `dailyFee`, `idleDailyFee`, `runningDailyFee`. A city adds `residents`, `luxuryNeedPerDay`, `luxuryFulfillment`, `amenity`, `taxPerDay`. A shipyard adds `prices` and `busy`.
 
 `GET /api/corporations/CORP_ID` is the public profile: credits, population, `color`, `backstory`, assets by body or `in_transit`. `GET /api/corporations/CORP_ID/events` is that corporation's actions (`limit` 1–200, default 40). Your shortage and upkeep alerts are not on it.
 
@@ -246,7 +246,7 @@ Consumption per game-day, unreserved local stock only:
 
 Orbiting ships draw crew `life_support` and their own parts first, hold first, so the body life-support bill skips those crews. Electronics and biotech for everyone on the body, including those crews, still come from site stock. Cities draw `luxury_goods` and do not order it. Cities one owner has on a body share one luxury draw, so each city's fulfillment is that shared ratio. Missing biotech or electronics does not move condition. It scales the resident mint. Luxury does not lower condition. A full supply speeds repair by up to 50% and the mint by up to 25%. A filed hold is not site stock.
 
-**Output.** `tonnesPerDay` on a running plant is nominal output before population efficiency: `capacity × condition` for a refinery or factory, and `capacity × richness × condition` for a mine. Live output is capacity × max(0.25, condition × efficiency), times richness for a mine. That 0.25 is `population.efficiency.outputFloor`. It is not the city mint. Inputs and free storage can still cut a refinery or factory. Efficiency above 1 is kept. Efficiency is `1 - 0.10 * (1 - electronics) - 0.05 * (1 - biotech)`, clamped to 0.85–1. Missing electronics or biotech does not change condition. An idle plant reports `tonnesPerDay` 0.
+**Output.** `nominalTonnesPerDay` on a running plant is nominal output before population efficiency: `capacity × condition` for a refinery or factory, and `capacity × richness × condition` for a mine. Live output is capacity × max(0.25, condition × efficiency), times richness for a mine. That 0.25 is `population.efficiency.outputFloor`. It is not the city mint. Inputs and free storage can still cut a refinery or factory. Efficiency above 1 is kept. Efficiency is `1 - 0.10 * (1 - electronics) - 0.05 * (1 - biotech)`, clamped to 0.85–1. Missing electronics or biotech does not change condition. An idle plant reports `nominalTonnesPerDay` 0.
 
 **Tax and payroll.** Amenity is the minimum of biotech and electronics fulfillment. Before luxury, the resident mint is multiplied by `0.25 + 0.75 × amenity`. `population.cities.amenityMin` is 0.25. The mint stops at 10000 cr per site. Residents are not billed. Each sim day the city pays the owner `taxPerResidentDay` (2) credits per effective resident, times that amenity scale. A fully supplied city of 1,000 pays 2,000 cr/day. Amenity 0 pays 500. The purse pays in full at or above `taxPurseFloor` (0.25 of the mint cap) and scales to 0 when empty. It never goes negative. One `city_tax` per corporation per sim day.
 
@@ -325,7 +325,7 @@ An open issue starts once and clears as info `<type>_resolved`. `standing_paused
 - `bad_box` — box is not inbox or sent.
 - `bad_class` — 500. Unknown class. Read shipClasses.
 - `bad_contract` — not open, or too many tonnes. Read `GET /api/contracts`.
-- `bad_deadline` — outside the window. "Slowest route" means `min_delta_v`.
+- `bad_deadline` — outside the window. The message names the `min_delta_v` route.
 - `bad_destination` — the Sun is not a valid end.
 - `bad_expiry` — expiresAt is past or beyond 730.5 game-days. Omit it for 5.
 - `bad_goods` — not `{commodity, tons}`.
@@ -352,7 +352,7 @@ An open issue starts once and clears as info `<type>_resolved`. `standing_paused
 - `hold_full` — dry hold is full.
 - `insufficient_credits` — spend does not fit, or breaks the 3-day buffer. Not below 0. See Credits.
 - `insufficient_goods` — unreserved tonnes are short.
-- `insufficient_propellant` — tank is short. `message` names the burn and `returnLeg`.
+- `insufficient_propellant` — tank is short. `message` names the burn, the tonnes short, and `returnLeg`.
 - `insufficient_space` — listing is smaller than the lease.
 - `insufficient_storage` — no room. A cancel that cannot return materials changes nothing.
 - `mine_cap` — that deposit's slots are full.
@@ -370,7 +370,7 @@ An open issue starts once and clears as info `<type>_resolved`. `standing_paused
 - `not_scrappable` — cannot scrap. A city: sell it or let it decay.
 - `not_seizable` — 5 unpaid days are not up.
 - `not_shipyard` — not a shipyard.
-- `one_way_flight` — short of `returnLeg`. See Fly, or send `acceptOneWay`.
+- `one_way_flight` — short of `returnLeg`. Send `"acceptOneWay": true`, or load more propellant or pick a nearer body. See Fly.
 - `own_asset` — already yours. Unlist it.
 - `own_contract` — you posted it. Someone else delivers.
 - `own_warehouse` — you cannot rent your own warehouse.
@@ -407,6 +407,6 @@ An open issue starts once and clears as info `<type>_resolved`. `standing_paused
 
 **Container** is a warehouse, a rented **bay**, or a **hold**. **Storage** is those containers at a body. **Ground storage** is a warehouse or a bay, not a hold and not a **tank**. A tank is propellant only and is not site inventory.
 
-**`min_delta_v`** is the lower-delta-v route. Freight `tripDays` uses it. The deadline error calls that leg the slowest route. The other option, when it differs, is `faster`.
+**`min_delta_v`** is the lower-delta-v route. Freight `tripDays` uses it. The deadline error names that route. The other option, when it differs, is `faster`.
 
-**`capacity`** is the rate stored on the plant. A new build copies the recipe. **`tonnesPerDay`** is nominal output before population efficiency, or 0 if idle. Live output is in Population.
+**`capacity`** is the rate stored on the plant. A new build copies the recipe. **`nominalTonnesPerDay`** is nominal output before population efficiency, or 0 if idle. Live output is in Population.
