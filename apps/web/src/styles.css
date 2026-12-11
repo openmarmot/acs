@@ -75,6 +75,7 @@ button { cursor: pointer; }
   font-size: 13px;
 }
 .crumb i { color: var(--dim); font-style: normal; }
+.view-toggles { display: inline-flex; gap: 6px; margin-left: 8px; }
 .labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .labels span {
   position: absolute;

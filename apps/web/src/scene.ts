@@ -70,6 +70,10 @@ export interface SceneHooks {
   /** Bumped when the user chooses a ship or a body, so the camera frames again. */
   getFrameRequest: () => number;
   getCallout: () => { bodyId: string; name: string } | null;
+  /** Body orbit polylines. False only hides the group; the lines stay built. */
+  getShowOrbits: () => boolean;
+  /** Name labels over the map. False hides the label layer, including the selection. */
+  getShowLabels: () => boolean;
   onPick: (id: string) => void;
   onPickShip: (id: string) => void;
 }
@@ -355,6 +359,9 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
 
   const tick = () => {
     frame = requestAnimationFrame(tick);
+    // Toggles change visibility only. Focus changes still rebuild orbit geometry.
+    dynamic.visible = hooks.getShowOrbits();
+    labelRoot.hidden = !hooks.getShowLabels();
     const t = hooks.getSimTime();
     const focus = hooks.getFocus();
     const ships = hooks.getShips();
