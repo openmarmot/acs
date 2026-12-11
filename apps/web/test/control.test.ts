@@ -9,9 +9,11 @@ import {
   corpNameError,
   startingCreditsError,
   freeCredits,
+  constructResultNote,
   loadCommand,
   lockSummary,
   parseBriefing,
+  parseConstructResult,
   publicMessage,
   readControl,
   writeControl,
@@ -210,6 +212,22 @@ test("briefing keeps a depot mark only on the site that has one", () => {
   });
   assert.equal(view?.sites.find((site) => site.bodyId === "earth_l5")?.depot, true);
   assert.equal(view?.sites.find((site) => site.bodyId === "earth")?.depot, false);
+});
+
+test("construction note repeats a storage warning and stays quiet when there is none", () => {
+  const warned = parseConstructResult({
+    id: "job_x",
+    completesAt: 820540800,
+    creditsPaid: 8000,
+    name: "Ceres Ice",
+    warnings: ["Ceres has no warehouse or rented bay of yours. Ceres Ice output will be lost until you build a warehouse or rent a bay there."],
+  });
+  assert.ok(warned);
+  assert.equal(warned.warnings.length, 1);
+  assert.match(constructResultNote(warned, "2026-01-02"), /Ceres Ice output will be lost/);
+  const clear = parseConstructResult({ id: "job_y", completesAt: 820540800, creditsPaid: 6000, name: null });
+  assert.deepEqual(clear?.warnings, []);
+  assert.equal(constructResultNote(clear!, "2026-01-02").includes("output will be lost"), false);
 });
 
 test("a rejected briefing throws TokenRejected and does not echo the token", async () => {

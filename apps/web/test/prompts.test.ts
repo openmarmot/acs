@@ -35,6 +35,9 @@ test("connectPrompt names this corporation and does not tell the agent to regist
   assert.match(prompt, /POST \/api\/facilities\/<id>\/idle/);
   assert.match(prompt, /POST \/api\/facilities\/<id>\/resume/);
   assert.match(prompt, /idleSinceDay/);
+  assert.match(prompt, /output_lost/);
+  assert.match(prompt, /warnings/);
+  assert.match(prompt, /no_storage or storage_full/);
   assert.match(prompt, /credits_negative/);
   assert.match(prompt, /Do not treat this as a full lockout/);
   assert.match(prompt, /neededToUnblock/);
@@ -61,6 +64,8 @@ test("connectPrompt includes a persona when the corporation has one and omits a 
   assert.match(create, /"backstory":"<optional persona>"/);
   assert.match(create, /2000 characters/);
   assert.match(create, /startingCredits is optional/);
+  assert.match(create, /output_lost/);
+  assert.match(create, /warnings/);
   assert.match(create, /whole number from 0 to 10000000/);
   assert.equal(withStory.includes("startingCredits"), false);
   assert.equal(without.includes("startingCredits"), false);

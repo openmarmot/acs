@@ -453,6 +453,7 @@ const SEVERITY_BY_TYPE: Record<string, Severity> = {
   maintenance_shortfall: "warning",
   transit_upkeep_short: "warning",
   reservation_starving_plant: "warning",
+  output_lost: "warning",
   action_rejected: "warning",
   alert: "warning",
   shortage: "warning",
@@ -642,7 +643,7 @@ export class Simulation {
   private inactiveQuiet = new Set<string>();
   /** siteInUse answers reused for the current economy step. */
   private siteUseCache: Map<string, boolean> | null = null;
-  /** Shortage and maintenance keys observed on this economy step, so the rest can resolve. */
+  /** Shortage, maintenance, and output-lost keys observed on this economy step, so the rest can resolve. */
   private stepIssueKeys = new Set<string>();
   /** Wall time of the last last-active write, so a fast poll does not hit SQLite every call. */
   private activityWriteAt = new Map<string, number>();
@@ -2416,7 +2417,7 @@ export class Simulation {
     nameRaw?: string,
     siteIdRaw?: string,
     yardIdRaw?: string,
-  ): { id: string; completesAt: number; creditsPaid: number; name: string | null; siteId: string | null; yardId: string | null } {
+  ): { id: string; completesAt: number; creditsPaid: number; name: string | null; siteId: string | null; yardId: string | null; warnings: string[] } {
     const bodyId = this.body(bodyIdRaw);
     const recipe = BUILD[recipeId];
     if (!recipe) {
@@ -2522,7 +2523,31 @@ export class Simulation {
       public: true,
       payload: { id, bodyId, completesAt, creditsPaid, fixedCredits: yard ? fixed : null, margin, shortfall, name, siteId, yardId },
     });
-    return { id, completesAt, creditsPaid, name, siteId, yardId };
+    const warning = this.outputStorageWarning(corpId, bodyId, recipe, name ?? (recipe.facilityKind ? `${corp.name} ${recipe.facilityKind}` : recipeId));
+    return { id, completesAt, creditsPaid, name, siteId, yardId, warnings: warning ? [warning] : [] };
+  }
+
+  /**
+   * A mine or plant with nowhere to put its output still builds.
+   * Most output needs a warehouse or a rented bay. A parked hold does not count.
+   * Propellant needs ground storage only, which is that same warehouse or bay, not a ship tank.
+   */
+  private outputStorageWarning(
+    corpId: string,
+    bodyId: string,
+    recipe: { kind: string; facilityKind?: string },
+    facility: string,
+  ): string | null {
+    if (recipe.kind !== "facility" || !recipe.facilityKind) return null;
+    const commodity = MINE_OUTPUT[recipe.facilityKind] ?? TRANSFORMS[recipe.facilityKind]?.out;
+    if (!commodity) return null;
+    if (this.hasWarehouseOrBay(corpId, bodyId)) return null;
+    return `${this.bodyName(bodyId)} has no warehouse or rented bay of yours. ${facility} output will be lost until you build a warehouse or rent a bay there.`;
+  }
+
+  /** Owner warehouse or rented bay on site with capacity. A hold or a tank does not count. */
+  private hasWarehouseOrBay(corpId: string, bodyId: string): boolean {
+    return this.groundContainers(corpId, bodyId).some((container) => container.kind !== "hold" && container.capacity_tons > 1e-9);
   }
 
   /**
@@ -5274,6 +5299,7 @@ export class Simulation {
     }
     this.resolveStaleIssues("shortage");
     this.resolveStaleIssues("maintenance_shortfall");
+    this.resolveStaleIssues("output_lost");
     this.syncCreditStates();
     this.syncHullAndPlantStates();
     this.accrueRent(days);
@@ -5291,19 +5317,27 @@ export class Simulation {
         const rich = depositOf(fac.body_id, mine);
         const desired = fac.capacity * rich * factor * days;
         const emit = this.meteredAmount(`prod:${fac.id}`, desired);
-        if (emit > 0) this.storeOutput(corpId, fac.body_id, mine, emit);
+        if (emit > 0) {
+          const stored = this.storeOutput(corpId, fac.body_id, mine, emit);
+          // Idle plants are not in this query. idle_since is the same gate, so a stale row cannot alert.
+          if (fac.idle_since == null) this.noteOutputLost(fac, mine, emit - stored, this.outputLossReason(corpId, fac.body_id, mine, false));
+        }
         continue;
       }
       const recipe = TRANSFORMS[fac.kind];
       if (!recipe) continue;
-      let out = fac.capacity * factor * days;
+      let possible = fac.capacity * factor * days;
       for (const [input, per] of Object.entries(recipe.inputs)) {
         if (!per) continue;
-        out = Math.min(out, this.available(corpId, fac.body_id, input) / per);
+        possible = Math.min(possible, this.available(corpId, fac.body_id, input) / per);
       }
       const propellant = recipe.out === "propellant";
       const room = propellant ? this.groundFree(corpId, fac.body_id) : this.freeStorage(corpId, fac.body_id, recipe.out);
-      out = Math.min(out, room);
+      const made = Math.min(Math.max(0, possible), Math.max(0, room));
+      if (fac.idle_since == null) {
+        this.noteOutputLost(fac, recipe.out, possible - made, this.outputLossReason(corpId, fac.body_id, recipe.out, propellant));
+      }
+      const out = made;
       if (!(out > 0)) continue;
       const emit = this.meteredAmount(`prod:${fac.id}`, out);
       if (!(emit > 0)) continue;
@@ -5321,6 +5355,71 @@ export class Simulation {
       }
       this.storeOutput(corpId, fac.body_id, recipe.out, ship, propellant ? { groundOnly: true } : undefined);
     }
+  }
+
+  /**
+   * One open output_lost issue per facility. Hits inside a sim day add tonnes onto that row.
+   * The next day takes a new id, the same way other coalesced alerts do.
+   */
+  private noteOutputLost(fac: Facility, commodity: string, tickLost: number, reason: "no_storage" | "storage_full"): void {
+    const lostNow = tons(tickLost);
+    if (!(lostNow > 0)) return;
+    const key = `output_lost:${fac.id}`;
+    const today = Math.floor(this.simTime / 86400);
+    const existing = get<EventRow>(this.db, "SELECT * FROM events WHERE event_key = ? AND open = 1 ORDER BY id DESC LIMIT 1", key);
+    let tonsLost = lostNow;
+    let dayReason = reason;
+    if (existing && today - Math.floor(existing.sim_time / 86400) < ALERT_REFRESH_DAYS) {
+      const prior = this.readOutputLost(existing);
+      if (prior) {
+        tonsLost = tons(prior.tonsLost + lostNow);
+        dayReason = prior.reason === "storage_full" || reason === "storage_full" ? "storage_full" : "no_storage";
+      }
+    }
+    const body = this.bodyName(fac.body_id);
+    this.observeIssue({
+      type: "output_lost",
+      key,
+      corpId: fac.owner_corp_id,
+      active: true,
+      refresh: true,
+      severity: "warning",
+      message: `${fac.name} at ${body} lost ${tonsLost} t of ${commodity} today: no free storage. Build a warehouse, rent a bay, or idle the facility (#133).`,
+      payload: { facilityId: fac.id, facilityName: fac.name, bodyId: fac.body_id, commodity, tonsLost, reason: dayReason },
+    });
+  }
+
+  private readOutputLost(existing: EventRow): { tonsLost: number; reason: "no_storage" | "storage_full" } | null {
+    try {
+      const parsed = JSON.parse(existing.payload_json) as { tonsLost?: unknown; reason?: unknown };
+      const tonsLost = typeof parsed.tonsLost === "number" && Number.isFinite(parsed.tonsLost) ? parsed.tonsLost : 0;
+      const reason = parsed.reason === "storage_full" ? "storage_full" : "no_storage";
+      return { tonsLost, reason };
+    } catch {
+      return null;
+    }
+  }
+
+  /** storage_full when a destination exists and is short. no_storage when nothing can take the commodity. */
+  private outputLossReason(corpId: string, bodyId: string, commodity: string, groundOnly: boolean): "no_storage" | "storage_full" {
+    return this.hasOutputDestination(corpId, bodyId, commodity, groundOnly) ? "storage_full" : "no_storage";
+  }
+
+  /**
+   * Somewhere storeOutput can put this commodity.
+   * Propellant ground storage is a warehouse or rented bay. Other commodities also fit a parked hold.
+   * A propellant tank counts only when the caller is not ground-only.
+   */
+  private hasOutputDestination(corpId: string, bodyId: string, commodity: string, groundOnly: boolean): boolean {
+    for (const container of this.groundContainers(corpId, bodyId)) {
+      if (container.capacity_tons <= 1e-9) continue;
+      if (container.kind === "hold" && (groundOnly || commodity === "propellant")) continue;
+      return true;
+    }
+    if (commodity === "propellant" && !groundOnly) {
+      return this.parkedShips(corpId, bodyId).some((ship) => ship.tank_capacity > 1e-9);
+    }
+    return false;
   }
 
   private accrueRent(days: number): void {
@@ -9228,6 +9327,7 @@ export class Simulation {
       if (!row.event_key) continue;
       this.resolveKey(fac.owner_corp_id, row.event_key, "reservation_starving_plant", `${fac.name} is idle, so reserved stock is no longer starving it.`);
     }
+    this.resolveKey(fac.owner_corp_id, `output_lost:${fac.id}`, "output_lost", `${fac.name} is idle, so it is not losing output.`);
   }
 
   scrapFacility(corpId: string, facilityId: string): { id: string; siteId: string; mineRight: string | null } {
