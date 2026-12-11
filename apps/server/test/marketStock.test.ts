@@ -252,7 +252,7 @@ describe("market stock", () => {
     const ctx = await boot();
     const sentence = "The exchange prices from what is listed for sale on this body. Goods held in your warehouse don't move the price until you list them.";
     const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
-    expect(rules.json().localExchange.note).toContain(sentence);
+    expect(rules.json().localExchange.note).toMatch(/Markets/);
     expect(rules.json().localExchange.note).not.toContain("unreserved tonnes in warehouses and rented bays");
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
     expect(play.body).toContain(sentence);

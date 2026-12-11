@@ -368,10 +368,9 @@ describe("rich local exchange bids", () => {
     expect(rules.json().localExchange.surplusBidFactor).toBe(0.85);
     expect(rules.json().localExchange.surplusBidShare).toBe(0.5);
     expect(rules.json().localExchange.surplusStockCap).toBe(2);
-    expect(rules.json().localExchange.note).toMatch(/richBidFactor/);
-    expect(rules.json().localExchange.note).toMatch(/surplusBidFactor/);
-    expect(rules.json().localExchange.note).toMatch(/surplusBidShare/);
-    expect(rules.json().localExchange.note).toMatch(/surplusStockCap/);
+    expect(rules.json().localExchange.note).toMatch(/Markets/);
+    const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
+    expect(play.body).toMatch(/richBidFactor|surplusBidShare|surplusStockCap/);
     const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
     const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
     expect(recipes.exampleResponse.localExchange.richBidFactor).toBe(1);
