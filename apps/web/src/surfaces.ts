@@ -1,6 +1,7 @@
 import { BODIES, getBody, type BodyDef } from "@acs/astro";
 import * as THREE from "three";
 import { CHARIKLO_OBLIQUITY_DEG, asteroidGeometry, charikloRings } from "./asteroidShape";
+import { SOLAR_HALO_LIMB_DIAMETERS, solarHaloProfile, solarHaloWorldDiameter } from "./solarHalo";
 import { createStation, poseStationYaw } from "./stationShape";
 
 export interface BodyNode {
@@ -127,6 +128,58 @@ function ringFallbackTexture(): THREE.CanvasTexture {
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.needsUpdate = true;
   return texture;
+}
+
+const SOLAR_HALO_TEXELS = 512;
+const haloPoint = new THREE.Vector3();
+
+function clamp8(value: number): number {
+  return Math.min(255, Math.max(0, Math.round(value)));
+}
+
+/** Soft radial sprite. Dither keeps the 8-bit ramp from banding. */
+function solarHaloTexture(): THREE.CanvasTexture | null {
+  const size = SOLAR_HALO_TEXELS;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const image = ctx.createImageData(size, size);
+  const data = image.data;
+  const center = (size - 1) / 2;
+  const radius = size * 0.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const t = Math.min(1, Math.hypot(x - center, y - center) / radius);
+      const sample = solarHaloProfile(t);
+      const n = hash(x, y, 3) - 0.5;
+      const i = (y * size + x) * 4;
+      data[i] = clamp8(sample.r + n);
+      data[i + 1] = clamp8(sample.g + n);
+      data[i + 2] = clamp8(sample.b + n);
+      data[i + 3] = clamp8(sample.a * 255 + n);
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function fitSolarHalo(glow: THREE.Sprite, mesh: THREE.Mesh, renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
+  if (!(camera instanceof THREE.PerspectiveCamera)) return;
+  const radiusKm = Math.max(mesh.scale.x, 1e-4);
+  mesh.getWorldPosition(haloPoint);
+  const distanceKm = Math.max(haloPoint.distanceTo(camera.position), 1e-3);
+  const cssHeight = renderer.domElement.clientHeight || 1;
+  const diameter = solarHaloWorldDiameter(radiusKm, distanceKm, camera.fov, cssHeight);
+  const local = diameter / radiusKm;
+  glow.scale.set(local, local, 1);
+  glow.updateMatrixWorld(true);
 }
 
 function prepareTexture(texture: THREE.Texture, renderer: THREE.WebGLRenderer, colorSpace: THREE.ColorSpace): void {
@@ -445,37 +498,30 @@ export function createBodies(renderer: THREE.WebGLRenderer): BodyNode[] {
     }
 
     if (body.id === "sun") {
-      const canvas = document.createElement("canvas");
-      canvas.width = 256;
-      canvas.height = 256;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
+      const glowTex = solarHaloTexture();
+      if (!glowTex) {
         console.warn("Could not draw the solar halo. Skipping it so an untextured sprite is not added to the Sun.");
       } else {
-        const grd = ctx.createRadialGradient(128, 128, 20, 128, 128, 128);
-        grd.addColorStop(0, "rgba(255, 246, 224, 0.42)");
-        grd.addColorStop(0.62, "rgba(255, 214, 150, 0.2)");
-        grd.addColorStop(0.82, "rgba(255, 170, 70, 0.1)");
-        grd.addColorStop(1, "rgba(255, 150, 40, 0)");
-        ctx.fillStyle = grd;
-        ctx.fillRect(0, 0, 256, 256);
-        const glowTex = new THREE.CanvasTexture(canvas);
-        glowTex.colorSpace = THREE.SRGBColorSpace;
         const glow = new THREE.Sprite(
           new THREE.SpriteMaterial({
             map: glowTex,
             transparent: true,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
+            depthTest: true,
             toneMapped: false,
-            opacity: 0.95,
           }),
         );
-        // Sprite height is 2.45 local units. The mesh scale is the solar radius,
-        // so the halo ends about 1.22 radii out and stays clear of Mercury.
-        glow.scale.set(2.45, 2.45, 1);
+        // Local scale is in solar radii. fitSolarHalo replaces it each frame
+        // from the camera distance; this is only the first-frame size.
+        glow.scale.set(SOLAR_HALO_LIMB_DIAMETERS, SOLAR_HALO_LIMB_DIAMETERS, 1);
+        glow.center.set(0.5, 0.5);
         glow.raycast = () => undefined;
+        glow.frustumCulled = false;
         glow.renderOrder = 1;
+        glow.onBeforeRender = (renderer, _scene, camera) => {
+          fitSolarHalo(glow, mesh, renderer, camera);
+        };
         mesh.add(glow);
         node.glow = glow;
       }
