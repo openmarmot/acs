@@ -117,6 +117,7 @@ import {
 import { LUNA_COLOR, MARS_COLOR, TERRA_COLOR, colorDistance, nextCorpColor } from "../src/colors.js";
 import { openDatabase } from "../src/db.js";
 import { createApp, type AppContext } from "../src/http.js";
+import { apiSchema } from "../src/schema.js";
 import { creditsNegativeMessage } from "../src/sim.js";
 
 const open: AppContext[] = [];
@@ -177,6 +178,28 @@ function stockHauler(ctx: AppContext, corpId: string): void {
 }
 
 describe("acs world", () => {
+  it("lists every player route from http.ts except the clock and the token", () => {
+    const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/http.ts"), "utf8");
+    const found = [...source.matchAll(/app\.(get|post|patch|delete)\(\s*"([^"]+)"/g)].map((match) => ({
+      method: match[1]!.toUpperCase(),
+      path: match[2]!,
+    }));
+    expect(found.length).toBeGreaterThan(40);
+    const skip = new Set(["POST /api/sim/clock", "GET /api/corporations/:id/token"]);
+    const listed = new Set(apiSchema().routes.map((route) => `${route.method} ${route.path}`));
+    for (const route of found) {
+      const key = `${route.method} ${route.path}`;
+      if (skip.has(key)) {
+        expect(listed.has(key)).toBe(false);
+        continue;
+      }
+      expect(listed.has(key), key).toBe(true);
+    }
+    for (const key of listed) {
+      expect(found.some((route) => `${route.method} ${route.path}` === key), key).toBe(true);
+    }
+  });
+
   it("returns live and mean heliocentric AU on each body", async () => {
     const ctx = await boot();
     const res = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
@@ -891,7 +914,7 @@ describe("acs world", () => {
     expect(sheet.condition.floor).toBe(CONDITION_FLOOR);
     expect(sheet.condition.repairThreshold).toBe(CONDITION_REPAIR_THRESHOLD);
     expect(sheet.condition.repairThreshold).toBe(0.5);
-    expect(sheet.condition.note).toMatch(/repairThreshold/);
+    expect(sheet.condition.note).toMatch(/Condition and upkeep/);
     expect(sheet.condition.dropPerDayAtZeroMaintenance).toBe(CONDITION_DROP_PER_DAY);
     expect(sheet.condition.dropPerDayAtZeroMaintenance).toBe(0.1);
     expect(sheet.condition.recoveryPerDay).toBe(CONDITION_RECOVER_PER_DAY);
@@ -903,8 +926,9 @@ describe("acs world", () => {
       { owner: "Luna Compact", bodyId: "moon", condition: 0.5 },
       { owner: "Mars Authority", bodyId: "mars", condition: 0.5 },
     ]);
-    expect(sheet.condition.note).toMatch(/machinery_parts/);
-    expect(sheet.condition.note).toMatch(/do not move condition/);
+    expect(sheet.condition.note).toMatch(/Condition and upkeep/);
+    const playRules = await ctx.app.inject({ method: "GET", url: "/play.md" });
+    expect(playRules.body).toMatch(/does not change condition|do not move/);
     expect(sheet.shipClasses.tanker.fuelCapacity).toBeGreaterThan(sheet.shipClasses.tanker.cargoCapacity);
     expect(sheet.shipClasses.tanker.note).toMatch(/propellant tank/i);
     const propellant = sheet.production.find((row: { facilityKind: string }) => row.facilityKind === "refinery_propellant");
@@ -1767,7 +1791,7 @@ describe("acs world", () => {
     expect(routes.some((route) => route.path.includes("ARCHITECTURE"))).toBe(false);
     const listed = (method: string, path: string) => routes.some((route) => route.method === method && route.path === path);
     expect(listed("PATCH", "/api/facilities/:id/shipyard-prices")).toBe(true);
-    expect(listed("POST", "/api/corporations")).toBe(false);
+    expect(listed("POST", "/api/corporations")).toBe(true);
     expect(listed("GET", "/api/corporations/:id/token")).toBe(false);
     expect(listed("POST", "/api/sim/clock")).toBe(false);
     expect(listed("GET", "/api/corporations/:id")).toBe(true);
@@ -2312,11 +2336,16 @@ describe("acs world", () => {
     const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
     const route = (method: string, path: string) =>
       schema.json().routes.find((row: { method: string; path: string }) => row.method === method && row.path === path).summary as string;
-    expect(route("POST", "/api/orders")).toContain("never a dry hold");
-    expect(route("POST", "/api/ships/:id/load")).toContain("this ship's hold");
-    expect(route("POST", "/api/ships/:id/unload")).toContain("another parked ship's tank");
-    expect(route("POST", "/api/offers/:id/accept")).toContain("never a dry hold");
-    expect(route("GET", "/api/facilities/:id")).toContain("does not enter a ship tank");
+    expect(route("POST", "/api/orders")).toMatch(/Trade/);
+    expect(route("POST", "/api/ships/:id/load")).toMatch(/Fly/);
+    expect(route("POST", "/api/ships/:id/unload")).toMatch(/Fly/);
+    expect(route("POST", "/api/offers/:id/accept")).toMatch(/Offers and messages/);
+    expect(route("GET", "/api/facilities/:id")).toMatch(/Build/);
+    const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
+    expect(play.body).toContain("does not go into a dry hold");
+    expect(play.body).toContain("this hold");
+    expect(play.body).toContain("orbiting ship with no filed flight");
+    expect(play.body).toContain("ground storage only");
   });
 
   it("cancels a propellant bid when the parked tank launches before the fill", async () => {
@@ -2701,8 +2730,10 @@ describe("acs world", () => {
 
     const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
     const seizeRoute = schema.json().routes.find((route: { method: string; path: string }) => route.method === "POST" && route.path === "/api/leases/:id/seize");
-    expect(seizeRoute.summary).toContain("Reserved tonnes stay in the bay");
-    expect(seizeRoute.summary).toContain("No credits are collected");
+    expect(seizeRoute.summary).toMatch(/Rent storage/);
+    const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
+    expect(play.body).toContain("Reserved tonnes stay");
+    expect(play.body).toContain("No credits are collected");
   });
 });
 
@@ -3846,8 +3877,8 @@ describe("facility sites and upkeep", () => {
 
     const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
     expect(rules.json().scrappable).toEqual({ ...SCRAPPABLE });
-    expect(rules.json().population.cities.note).toMatch(/cannot be scrapped/);
-    expect(rules.json().population.note).toMatch(/cannot be scrapped/);
+    expect(rules.json().population.cities.note).toMatch(/Population/);
+    expect(rules.json().population.note).toMatch(/Population/);
     expect(rules.json().population.note).not.toMatch(/city is scrapped/);
     expect(rules.json().facilitySites.note).toMatch(/not_scrappable/);
     const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
@@ -4154,10 +4185,12 @@ describe("local exchange", () => {
     expect(rules.json().localExchange.mintPerWorkerDay).toBe(15);
     expect(rules.json().localExchange.mintPerResidentDay).toBe(5);
     expect(rules.json().localExchange.mintPurseCapPerSite).toBe(10_000);
-    expect(rules.json().localExchange.note).toMatch(/mintPerWorkerDay/);
-    expect(rules.json().localExchange.note).toMatch(/shipyard build credits/);
+    expect(rules.json().localExchange.note).toMatch(/Markets/);
     expect(rules.json().localExchange.note).not.toMatch(/nothing is minted/i);
     expect(rules.json().population.payroll.note).not.toMatch(/nothing is minted/i);
+    const playMint = await ctx.app.inject({ method: "GET", url: "/play.md" });
+    expect(playMint.body).toMatch(/mintPerWorkerDay/);
+    expect(playMint.body).toMatch(/shipyard build credits/);
     const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
     const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
     expect(recipes.exampleResponse.referencePrices).toEqual({ ...REFERENCE_PRICES });
@@ -4184,7 +4217,7 @@ describe("local exchange", () => {
     const market = schema.json().routes.find((route: { method: string; path: string }) => route.method === "GET" && route.path === "/api/markets/:bodyId");
     expect(market.exampleResponse.commodities.water_ice.referencePrice).toBe(80);
     expect(market.exampleResponse.commodities.water_ice.asks[0].ownerName).toBe("Local Exchange");
-    expect(schema.json().routes.some((route: { path: string }) => route.path === "/api/corporations" && route.method === "POST")).toBe(false);
+    expect(schema.json().routes.some((route: { path: string; method: string }) => route.path === "/api/corporations" && route.method === "POST")).toBe(true);
     const margins = Object.entries(TRANSFORMS).map(([name, recipe]) => {
       const revenue = REFERENCE_PRICES[recipe.out];
       const cost = Object.entries(recipe.inputs).reduce((sum, [input, per]) => sum + (per ?? 0) * REFERENCE_PRICES[input as keyof typeof REFERENCE_PRICES], 0);
@@ -5995,8 +6028,7 @@ describe("output floor", () => {
     expect(efficiency.formula).toContain("electronicsFulfillment");
     expect(efficiency.note).toMatch(/outputFloor/);
     expect(efficiency.note).toMatch(/does not use outputFloor/);
-    expect(rules.json().condition.note).toMatch(/outputFloor/);
-    expect(rules.json().condition.note).toMatch(/not the city resident mint/);
+    expect(rules.json().condition.note).toMatch(/Condition and upkeep/);
     expect(rules.json().depositsNote).toMatch(/outputFloor/);
     const bodies = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
     const ceres = bodies.json().find((body: { id: string }) => body.id === "ceres");
@@ -6027,10 +6059,11 @@ describe("city amenity", () => {
     expect(cityAmenityScale(0.5)).toBeCloseTo(0.625, 8);
     const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
     expect(rules.json().population.cities.amenityMin).toBe(0.25);
-    expect(rules.json().population.cities.note).toMatch(/amenityMin/);
-    expect(rules.json().population.cities.note).toMatch(/same maintenance gate/);
-    expect(rules.json().condition.note).toMatch(/same gate/);
-    expect(rules.json().condition.note).toMatch(/do not move condition/);
+    expect(rules.json().population.cities.note).toMatch(/Population/);
+    expect(rules.json().condition.note).toMatch(/Condition and upkeep/);
+    const playAmenity = await ctx.app.inject({ method: "GET", url: "/play.md" });
+    expect(playAmenity.body).toMatch(/amenityMin/);
+    expect(playAmenity.body).toMatch(/Cities use that gate/);
     const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
     const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
     expect(recipes.exampleResponse.population.cities.amenityMin).toBe(CITY_AMENITY_MIN);
@@ -6211,9 +6244,8 @@ describe("city tax", () => {
     const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
     expect(rules.json().population.cities.taxPerResidentDay).toBe(2);
     expect(rules.json().population.cities.taxPurseFloor).toBe(0.25);
-    expect(rules.json().population.cities.note).toMatch(/taxPerResidentDay/);
-    expect(rules.json().population.cities.note).toMatch(/not on the payroll/);
-    expect(rules.json().population.payroll.note).toMatch(/Residents are not billed/);
+    expect(rules.json().population.cities.note).toMatch(/Population/);
+    expect(rules.json().population.payroll.note).toMatch(/Population/);
     expect(rules.json().population.payroll.formula).toContain("workerCount");
     const schema = await ctx.app.inject({ method: "GET", url: "/api/schema" });
     const recipes = schema.json().routes.find((route: { path: string }) => route.path === "/api/world/recipes");
@@ -6772,8 +6804,8 @@ describe("ship condition, transit wear, and port repair", () => {
         { owner: "Mars Authority", condition: 0.55 },
       ],
     });
-    expect(rules.json().shipCondition.note).toMatch(/repairThreshold/);
-    expect(rules.json().shipCondition.note).toMatch(/ispConditionBase/);
+    expect(rules.json().shipCondition.note).toMatch(/Condition and upkeep/);
+    expect(rules.json().shipCondition.note).toMatch(/Fly/);
     expect(rules.json().condition.repairThreshold).toBe(0.5);
     expect(rules.json().shipCondition.ispConditionBase).toBe(SHIP_ISP_CONDITION_BASE);
     expect(rules.json().shipCondition.accelConditionBase).toBe(SHIP_ACCEL_CONDITION_BASE);
@@ -7218,8 +7250,7 @@ describe("ship condition, transit wear, and port repair", () => {
     const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
     expect(rules.json().shipCondition.dropPerDayAtZeroUpkeep).toBe(0.005);
     expect(rules.json().upkeep.dockedMachineryPartsTonnesPerShipPerDay).toBe(0.02);
-    expect(rules.json().shipCondition.note).toMatch(/hold first/);
-    expect(rules.json().shipCondition.note).toMatch(/daysToFloor/);
+    expect(rules.json().shipCondition.note).toMatch(/Condition and upkeep/);
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
     expect(play.body).toMatch(/0\.005/);
     expect(play.body).toMatch(/hold first/);

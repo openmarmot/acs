@@ -54,7 +54,7 @@ Read the briefing, then `GET /api/world/bodies`, `GET /api/markets`, and `GET /a
 
 The resting order sets the price. The buyer pays it plus 1% (`fee` is `0.01`). The fee is destroyed. The seller receives the price. Reservations and `credits_negative` are in Credits.
 
-A buy needs free credits and free storage at that body. A sell needs unreserved tonnes there. Propellant from a purchase, an accepted offer, or an unload goes to your warehouse, then a bay, then a tank on an orbiting ship with no filed flight. It does not go into a dry hold. Plant output is in Build.
+A buy needs free credits and free storage at that body. A sell needs unreserved tonnes there. Propellant from a purchase, an accepted offer, or an unload goes to your warehouse, then a bay, then a tank on an orbiting ship with no filed flight. It does not go into a dry hold or back into the ship that unloaded it. If that room is gone when a resting buy matches, the buy is cancelled. Plant output is in Build.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/orders \
@@ -84,7 +84,7 @@ curl -s -X POST http://127.0.0.1:8787/api/leases \
 
 ## Build
 
-Materials must be unreserved at that body. `name` is optional. Omit `siteId` and a facility claims a new site (`site_cap`, or `no_sites` at cap 0). Pass `siteId` to build on an empty site you own. Warehouses and ships omit `siteId` (`site_not_used`). Only a ship takes `yardId` (`yard_not_used`). Mines need the deposit (`no_deposit`) and a free slot (`mine_cap`). Deposits do not shrink.
+Materials must be unreserved at that body. `name` is optional. Omit `siteId` and a facility claims a new site (`site_cap`, or `no_sites` at cap 0). Pass `siteId` to build on an empty site you own. Warehouses and ships omit `siteId` (`site_not_used`). Only a ship takes `yardId` (`yard_not_used`). Mines need the deposit (`no_deposit`) and a free slot (`mine_cap`). A null mine cap means that deposit is not on the body. Deposits do not shrink.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/construction \
@@ -116,7 +116,7 @@ A running plant that then loses output raises one `output_lost` warning, key `ou
 | `city` | residents | 12 | 60000 | 1000 |
 | `warehouse_small` | storage | 3 | 6000 | 400 t |
 
-Ship recipes: `skiff`, `barge`, `hopper`, `tug`, `hauler`, `tanker`, `clipper`, `scout`, `bulk_freighter`, `supertanker`, `ion_freighter`, `superfreighter`, `deep_liner`. `no_shipyard` means that body has no yard. Every ship build, including at your own yard, pays the recipe's fixed credits into the local purse. The customer pays the posted price. Margin above that cost goes to the owner after unpaid fees. A lower price is `yard_shortfall` and nothing is charged. Pass `yardId` when more than one yard can build the class. One ship at a time.
+Ship recipes: `skiff`, `barge`, `hopper`, `tug`, `hauler`, `tanker`, `clipper`, `scout`, `bulk_freighter`, `supertanker`, `ion_freighter`, `superfreighter`, `deep_liner`. `no_shipyard` means that body has no yard. The Moon has no seeded shipyard. Earth-Moon L5 starts with Lagrange Slipway 1, a Terra Directorate yard at condition 0.25 listed for sale, and that yard posts no class prices until an owner sets them. Every ship build, including at your own yard, pays the recipe's fixed credits into the local purse. The customer pays the posted price. Margin above that cost goes to the owner after unpaid fees. A lower price is `yard_shortfall` and nothing is charged. Pass `yardId` when more than one yard can build the class. One ship at a time.
 
 `PATCH /api/facilities/YARD_ID/shipyard-prices` takes one or more class ids. A number `>= 0` opens the class. `null` closes it. Other classes stay. Body: `{"hauler":25000,"tanker":null}`.
 
@@ -149,7 +149,7 @@ curl -s -X POST http://127.0.0.1:8787/api/ships/SHIP_ID/launch \
   -d '{"toBodyId":"moon","preference":"min_delta_v"}'
 ```
 
-`preference` is `min_delta_v` (default) or `faster`. Any other string is `min_delta_v`. Launch burns now, including the arrival burn, and clears `askPrice`. The response matches the quote's selected leg, with `dryRun: false`. Both report `arrivalConditionWithParts` and `arrivalConditionWithoutParts`. If `departAt` is ahead the ship waits (`departing`), then coasts. You cannot steer it. `POST /api/ships/SHIP_ID/cancel-launch` works only before departure.
+`preference` is `min_delta_v` (default) or `faster`. Any other string is `min_delta_v`. Launch burns now, including the arrival burn, and clears `askPrice`. The response matches the quote's selected leg, with `dryRun: false`. Both report `arrivalConditionWithParts`, which spends spare hold `machinery_parts` on coast wear, and `arrivalConditionWithoutParts`, which does not. If `departAt` is ahead the ship waits (`departing`), then coasts. You cannot steer it. `POST /api/ships/SHIP_ID/cancel-launch` works only before departure.
 
 `GET /api/routes/plan?from=earth&to=moon` returns `min_delta_v` and, when it differs, `faster`. `referencePropellantPerTonneDry` is not your ship's burn (`notShipSpecific: true`).
 
@@ -215,7 +215,7 @@ Below 0 is not a lockout. Buys, builds, asset buys, credit offers, and new contr
 
 `corp.spending` is `{blocked: false}` at 0 or above. While blocked it adds `reason` `credits_negative`, `credits`, `neededToUnblock`, `blockedActions` (`buy`, `build`, `buy_asset`, `credit_offer`, `post_contract`), and `allowedActions` (`sell`, `cancel_order`, `cancel_launch`, `read_markets`, `read_briefing`). One `credits_negative` event on the way in. One `credits_negative_resolved` on the way out.
 
-Plots pay a daily site fee. An idle plant pays 25 cr/day. Payroll uses the same balance. Either can push credits below 0. `unpaidFees` is what the local exchange has not received. Incoming credits pay it first, back to those body purses in body-id order. If a charge would break the 3-day buffer, buy orders are cancelled lowest price first and one `credit_squeeze` is written per corporation per sim day. Standing buys pause inside the buffer (`standing_paused`, then `standing_resumed`).
+Plots pay a daily site fee. An idle plant, an empty plot, and a plant still under construction pay 25 cr/day, and the fee does not scale with condition. Payroll uses the same balance. Either can push credits below 0. `unpaidFees` is what the local exchange has not received. Incoming credits pay it first, back to those body purses in body-id order. If a charge would break the 3-day buffer, buy orders are cancelled lowest price first and one `credit_squeeze` is written per corporation per sim day. Standing buys pause inside the buffer (`standing_paused`, then `standing_resumed`).
 
 ## Markets
 
@@ -223,7 +223,7 @@ The resting order sets the price. See Trade for the fee. The exchange prices fro
 
 `GET /api/markets/BODY_ID` is the book (top 8), with `referencePrice`, `midPrice`, `taste`, `targetStock`, and `depth`. An exchange order has `marketMaker: true`, `corpId: null`, and `ownerName` `Local Exchange`. A surplus bid has `surplus: true`. `GET /api/markets` adds `worldSeed`.
 
-The exchange is not a corporation. It runs only while a site is in use (a plot, a facility including a paused plant or a city, a warehouse, a bay, or an orbiting ship). Ask is 1.10× the mid. The scarcity bid is 0.90× up to the mint cap and 1.00× at twice the cap. Surplus bids are 0.85× the mid. A bid is never at or above the ask. Mids drift 15% a day toward target, jitter ±3%, and stay between 0.25× and 4× the reference. Each day it also destroys `consumeFraction` (0.01) of its own stock. The rest of the curve is `localExchange` on `GET /api/world/recipes`.
+The exchange is not a corporation. It runs only while a site is in use (a plot, a facility including a paused plant or a city, a warehouse, a bay, or an orbiting ship). Ask is 1.10× the mid. The scarcity bid is 0.90× up to the mint cap and 1.00× at twice the cap. Surplus bids are 0.85× the mid. A bid is never at or above the ask. Each sim day the mid moves `dailyDrift` (0.15) of the way toward clamp(sqrt(targetStock / max(localStock, 1)), clampMin, clampMax) times the reference, then jitters ±3%, and stays between 0.25× and 4× the reference. `targetStock` is max(targetFloorTons, baseTargetTonsAtSiteCap10 × the site cap / 10), times taste and the event's target multiplier. Each day it also destroys `consumeFraction` (0.01) of its own stock, times taste and the event's consumption multiplier, plus `consumeFloorTons`, and never more than the stock on hand. When the purse is above the mint cap, `surplusBidShare` of the excess is bid at the surplus price on commodities already at target, and a fill cannot push local stock past `surplusStockCap` times target; when every commodity is at target, that surplus is not posted. The mint stops at the cap. Site fees, payroll, shipyard build credits, and repaid unpaid fees still enter a purse that is already at the cap. When the import is what holds the market, the mid stays at or above about 1.41× the reference. Field names are `localExchange` on `GET /api/world/recipes`.
 
 Earth, Mars, and the Moon start stocked in every commodity except `luxury_goods`. `earth_l5` is the depot (`depot: true`): `propellant`, `life_support`, and `machinery_parts` only. While that exchange is active and listed stock is under half of `targetStock`, those three import `importFraction` (0.01) of target, and a depot imports `importFractionDepot` (0.02) of each depot commodity. Listed stock counts the exchange pile once. Offers and contracts do not count. An inactive exchange does not consume or import. Taste is fixed, about 0.6× to 1.6×. Each day with no event has a 1/60 chance of a 25–35 day shortage or glut. Those are public `demand` events.
 
@@ -231,7 +231,7 @@ Mint is `mintPerWorkerDay` times workers times condition, plus `mintPerResidentD
 
 ## Population
 
-People at a body are workers at active facilities, crews of orbiting ships, and effective residents of your cities. Total `population` also counts crews in transit. A city takes a site and can be built, bought, sold, and repaired. It cannot be scrapped. See Build. Recipe capacity is 1000 residents at condition 1. Effective residents are `round(capacity × condition)`. They are not workers. Unmet demand does not remove them.
+People at a body are workers at active facilities, crews of orbiting ships, and effective residents of your cities. Total `population` also counts crews in transit. A city takes a site and can be built, bought, sold, and repaired. It cannot be scrapped. See Build. A new corporation starts with no cities. Recipe capacity is 1000 residents at condition 1. Effective residents are `round(capacity × condition)`. They are not workers. Unmet demand does not remove them.
 
 Consumption per game-day, unreserved local stock only:
 
@@ -244,19 +244,19 @@ Consumption per game-day, unreserved local stock only:
 | each effective resident | `luxury_goods` | 0.0002 |
 | each active facility | `machinery_parts` | 0.04, plus repair |
 
-Orbiting ships draw crew `life_support` and their own parts first, hold first, so the body life-support bill skips those crews. Electronics and biotech for everyone on the body, including those crews, still come from site stock. Cities draw `luxury_goods` and do not order it. Missing biotech or electronics does not move condition. It scales the resident mint. Luxury does not lower condition. A full supply speeds repair by up to 50% and the mint by up to 25%. A filed hold is not site stock.
+Orbiting ships draw crew `life_support` and their own parts first, hold first, so the body life-support bill skips those crews. Electronics and biotech for everyone on the body, including those crews, still come from site stock. Cities draw `luxury_goods` and do not order it. Cities one owner has on a body share one luxury draw, so each city's fulfillment is that shared ratio. Missing biotech or electronics does not move condition. It scales the resident mint. Luxury does not lower condition. A full supply speeds repair by up to 50% and the mint by up to 25%. A filed hold is not site stock.
 
 **Output.** `tonnesPerDay` on a running plant is nominal output before population efficiency: `capacity × condition` for a refinery or factory, and `capacity × richness × condition` for a mine. Live output is capacity × max(0.25, condition × efficiency), times richness for a mine. That 0.25 is `population.efficiency.outputFloor`. It is not the city mint. Inputs and free storage can still cut a refinery or factory. Efficiency above 1 is kept. Efficiency is `1 - 0.10 * (1 - electronics) - 0.05 * (1 - biotech)`, clamped to 0.85–1. Missing electronics or biotech does not change condition. An idle plant reports `tonnesPerDay` 0.
 
 **Tax and payroll.** Amenity is the minimum of biotech and electronics fulfillment. Before luxury, the resident mint is multiplied by `0.25 + 0.75 × amenity`. `population.cities.amenityMin` is 0.25. The mint stops at 10000 cr per site. Residents are not billed. Each sim day the city pays the owner `taxPerResidentDay` (2) credits per effective resident, times that amenity scale. A fully supplied city of 1,000 pays 2,000 cr/day. Amenity 0 pays 500. The purse pays in full at or above `taxPurseFloor` (0.25 of the mint cap) and scales to 0 when empty. It never goes negative. One `city_tax` per corporation per sim day.
 
-Payroll is `2 * (1 + workerCount / 5000)` credits per person per game-day. `workerCount` is active-facility workers only. Crews pay that rate and do not change it. Residents cover facility workers on that body, and each covered worker pays half. Transit crews are billed at the home body (most local people), else the ship's last body, else the nearest, else Earth.
+Payroll is `2 * (1 + workerCount / 5000)` credits per person per game-day. `workerCount` is active-facility workers only. Crews pay that rate and do not change it. Residents cover facility workers on that body, and each covered worker pays half. Transit crews are billed at the home body (most local people; a tie uses the earliest body id), else the ship's last body, else the nearest, else Earth. Payroll moves the corporation's credits into that body's purse and does not mint credits.
 
 ## Condition and upkeep
 
-**Plants.** Maintenance is the minimum of life-support and routine machinery-parts fulfillment. Cities use that gate. Below 0.5, condition falls 0.10 per game-day times `(1 - maintenance)`, not below 0.25, with no recovery. At or above 0.5 there is no decay. Extra parts, up to 0.20 t/day times `(maintenance - 0.5) / 0.5`, recover 0.02 per game-day times that factor. At 0.5 condition holds. A plant at 1 draws no repair parts. An idle plant is frozen. See Pause, idle, and resume a facility. The output floor is in Population. Condition itself also stops at 0.25.
+**Plants.** Maintenance is the minimum of life-support and routine machinery-parts fulfillment. Cities use that gate. Below 0.5, condition falls 0.10 per game-day times `(1 - maintenance)`, not below 0.25, with no recovery. At or above 0.5 there is no decay. Extra parts, up to 0.20 t/day times `(maintenance - 0.5) / 0.5`, recover 0.02 per game-day times that factor. At 0.5 condition holds. A plant at 1 draws no repair parts. A fulfillment within 1e-6 of 1 counts as full, including a shortfall that is only rounding. A newly built plant starts at 1. An idle plant is frozen. See Pause, idle, and resume a facility. The output floor is in Population. Condition itself also stops at 0.25.
 
-**Orbiting ships.** Each draws crew `life_support` and 0.02 t `machinery_parts` per game-day, hold first, then your storage, before plants. Fulfillment is the worse of the two. Below 0.5 the hull loses 0.005 per game-day times `(1 - fulfillment)`, not below 0.25. From 1.0 with nothing aboard that is 150 days. At or above 0.5 there is no decay. Recovery is 0.05 per game-day times `(fulfillment - 0.5) / 0.5`, at 1.5 t of parts per 1.0 condition. Any active shipyard on the body doubles recovery and the parts draw. Electronics do not move ship condition. `daysToFloor` is null when the hull is not decaying.
+**Orbiting ships.** A ship built later starts at 1. Ships at the same body draw in ship-id order. Each draws crew `life_support` and 0.02 t `machinery_parts` per game-day, hold first, then your storage, before plants. Fulfillment is the worse of the two. Below 0.5 the hull loses 0.005 per game-day times `(1 - fulfillment)`, not below 0.25. From 1.0 with nothing aboard that is 150 days. At or above 0.5 there is no decay. Recovery is 0.05 per game-day times `(fulfillment - 0.5) / 0.5`, at 1.5 t of parts per 1.0 condition. Any active shipyard on the body doubles recovery and the parts draw. Electronics do not move ship condition. `daysToFloor` is null when the hull is not decaying.
 
 **In transit.** The hold supplies `life_support`, `electronics`, and 0.02 t `machinery_parts` per game-day. No `biotech`. A miss is `transit_upkeep_short`. The hull also wears 0.001 per game-day. Spare `machinery_parts`, after this tick and after the routine parts the rest of the coast still needs, cancel that wear at 1.5 t per 1.0 and do not raise condition above departure. The 0.005 drop still applies when life support or routine parts run short. Stock the hold before launch. See Fly.
 
