@@ -5285,6 +5285,9 @@ describe("organics, helium-3, and biotech", () => {
       expect(mineCapFor(bodyId, "helium_3")).toBe(heliumCaps[bodyId]);
     }
     expect(DEPOSITS.earth?.metal_ore).toBe(0.2);
+    expect(DEPOSITS.earth?.water_ice).toBe(1);
+    expect(DEPOSITS.mars?.water_ice).toBe(0.75);
+    expect(DEPOSITS.moon?.water_ice).toBe(0.2);
     expect(mineCapFor("earth", "metal_ore")).toBe(4);
     expect(DEPOSITS.moon?.rare_minerals).toBe(0.3);
     expect(mineCapFor("moon", "rare_minerals")).toBe(2);
@@ -5307,9 +5310,13 @@ describe("organics, helium-3, and biotech", () => {
       facilitySites: { cap: number; occupied: number; mineCaps: Record<string, number | null>; mineCounts: Record<string, number> };
     }>;
     const earth = bodies.find((body) => body.id === "earth");
+    const mars = bodies.find((body) => body.id === "mars");
     const moon = bodies.find((body) => body.id === "moon");
     expect(earth?.deposits.metal_ore).toBe(0.2);
     expect(earth?.deposits.organics).toBe(0.9);
+    expect(earth?.deposits.water_ice).toBe(1);
+    expect(mars?.deposits.water_ice).toBe(0.75);
+    expect(moon?.deposits.water_ice).toBe(0.2);
     expect(earth?.facilitySites.occupied).toBe(18);
     expect(earth?.facilitySites.occupied).toBeLessThanOrEqual(earth?.facilitySites.cap ?? 0);
     expect(moon?.deposits.rare_minerals).toBe(0.3);

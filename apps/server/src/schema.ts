@@ -126,7 +126,7 @@ const routes: ApiRoute[] = [
           grokipediaUrl: getBody("earth").grokipediaUrl,
           sunDistanceAu: 0.983,
           semiMajorAxisAu: 1,
-          deposits: { metal_ore: 0.2, water_ice: 0.15, organics: 0.9 },
+          deposits: { metal_ore: 0.2, water_ice: 1.0, organics: 0.9 },
           depositsDeplete: false,
           facilitySites: {
             cap: 18,
