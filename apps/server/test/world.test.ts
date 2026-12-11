@@ -262,9 +262,8 @@ describe("acs world", () => {
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
     expect(play.statusCode).toBe(200);
     expect(play.body).toContain("/api/corporations/");
-    expect(play.body).not.toMatch(/\/api\/corporations(?!\/)/);
-    expect(play.body).not.toContain("/token");
-    expect(play.body).not.toContain("/api/sim/clock");
+    expect(play.body).toContain("POST /api/corporations");
+    expect(play.body).toContain("Do not call POST /api/sim/clock or GET /api/corporations/:id/token.");
     expect(play.body).toContain("curl");
     const briefing = await ctx.app.inject({ method: "GET", url: "/api/me/briefing" });
     expect(briefing.statusCode).toBe(401);
@@ -866,7 +865,7 @@ describe("acs world", () => {
     const ctx = await boot();
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
     expect(play.headers["content-type"]).toMatch(/markdown/);
-    expect(play.body).toContain("## TL;DR");
+    expect(play.body).toContain("## Getting started");
     expect(play.body).not.toContain("ARCHITECTURE.md");
 
     const snake = await ctx.app.inject({
@@ -5244,11 +5243,11 @@ describe("shipyard prices and build costs", () => {
     ]);
     expect(ctx.sim.speed).toBe(DEFAULT_SPEED);
     const play = await ctx.app.inject({ method: "GET", url: "/play.md" });
-    expect(play.body).toMatch(/The Moon has no seeded shipyard/);
+    expect(play.body).toMatch(/no_shipyard/);
     expect(play.body).not.toMatch(/Luna Yard/);
     expect(play.body).not.toMatch(/Luna shipyard/i);
     expect(play.body).toMatch(/not refunded/);
-    expect(play.body).not.toContain("/api/sim/clock");
+    expect(play.body).toContain("Do not call POST /api/sim/clock");
   });
 });
 
