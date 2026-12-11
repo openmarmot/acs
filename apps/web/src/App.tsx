@@ -31,6 +31,7 @@ import { closedPanels, openCorpDossier, openPanel, showCorpList, toggleTopPanel,
 import { PromptModal } from "./PromptModal";
 import { connectPrompt, createCorpPrompt } from "./prompts";
 import { mountScene, type Focus, type ShipView } from "./scene";
+import { LABELS_STORAGE_KEY, ORBITS_STORAGE_KEY, readViewShown, writeViewShown } from "./viewToggles";
 import { KindBadge } from "./kindBadge";
 import { formatSunDistance, framesLocally, placeLine } from "./solarSystem";
 import { ShipCard } from "./shipCard";
@@ -116,7 +117,11 @@ export function App() {
     highlight: null as string | null,
     frameRequest: 0,
     callout: null as { bodyId: string; name: string } | null,
+    showOrbits: readViewShown(browserStore(), ORBITS_STORAGE_KEY),
+    showLabels: readViewShown(browserStore(), LABELS_STORAGE_KEY),
   });
+  const [showOrbits, setShowOrbits] = useState(() => live.current.showOrbits);
+  const [showLabels, setShowLabels] = useState(() => live.current.showLabels);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [focus, setFocus] = useState<Focus>({ level: "system" });
   const [selected, setSelected] = useState("earth");
@@ -248,6 +253,8 @@ export function App() {
       getHighlight: () => live.current.highlight,
       getFrameRequest: () => live.current.frameRequest,
       getCallout: () => live.current.callout,
+      getShowOrbits: () => live.current.showOrbits,
+      getShowLabels: () => live.current.showLabels,
       onPick: (id) => {
         setHighlightId(null);
         setPanels((current) => (current.shipId ? { ...current, shipId: null } : current));
@@ -547,6 +554,19 @@ export function App() {
     setSelected(nextAsset.bodyId);
   };
 
+  const flipOrbits = () => {
+    const next = !live.current.showOrbits;
+    live.current.showOrbits = next;
+    writeViewShown(browserStore(), ORBITS_STORAGE_KEY, next);
+    setShowOrbits(next);
+  };
+  const flipLabels = () => {
+    const next = !live.current.showLabels;
+    live.current.showLabels = next;
+    writeViewShown(browserStore(), LABELS_STORAGE_KEY, next);
+    setShowLabels(next);
+  };
+
   const focusBody = (id: string) => {
     setHighlightId(null);
     live.current.highlight = null;
@@ -687,6 +707,28 @@ export function App() {
               <button className="on">{getBody(focus.id).name}</button>
             </>
           )}
+          <span className="view-toggles">
+            <button
+              type="button"
+              className={showOrbits ? "on" : ""}
+              data-view-toggle="orbits"
+              aria-pressed={showOrbits}
+              title="Orbits"
+              onClick={flipOrbits}
+            >
+              Orbits
+            </button>
+            <button
+              type="button"
+              className={showLabels ? "on" : ""}
+              data-view-toggle="labels"
+              aria-pressed={showLabels}
+              title="Labels"
+              onClick={flipLabels}
+            >
+              Labels
+            </button>
+          </span>
         </nav>
         <EventTicker events={snapshot?.events ?? []} />
         <aside className="dock right">
