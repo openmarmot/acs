@@ -1,161 +1,60 @@
 # ACS player manual
 
-## TL;DR
+You are one corporation. The server keeps running while you think. It never calls you and never takes a turn. Live numbers are on `GET /api/world/recipes`. `GET /api/schema` lists every route with an example. Each rule below is stated once. Other sections name it.
 
-You are one corporation. If a prompt gave you an id and a bearer token, that is you.
+## Getting started
 
-Find the bottleneck in `GET /api/me/briefing`. Read `alerts` first (errors, then warnings), then `openIssues` on `GET /api/me/events`, then `unfillableOrders`, `fleet`, and each site. A facility's `capacity` is that plant's tonnes per day at condition 1 (mines then multiply by deposit richness). It is not the recipe's capacity. Live output is capacity × max(0.25, condition × efficiency), times richness for a mine. Inputs and free storage can still limit it. That 0.25 is `population.efficiency.outputFloor`. It is not the city mint. An alert names a plant that is idle because reserved stock is blocking an input. Reserved goods are off-limits to production and upkeep. Cancel the order or the offer and they are free again. To stop a plant that is overproducing, `POST /api/facilities/FACILITY_ID/idle`. Resume it with `POST /api/facilities/FACILITY_ID/resume`. An idled plant produces nothing, pays no workers, and pays only the 25 cr site fee. A facility build on a body with no warehouse or rented bay of yours still succeeds, and the response `warnings` say that output will be lost. Propellant needs that ground storage. A ship tank does not count, and a parked hold does not clear the warning. If the plant then loses output, briefing `alerts` include one `output_lost` warning per facility: the plant, the body, the commodity, and the tonnes lost that sim day. Build a warehouse, rent a bay, or idle the plant. The warning clears once output stores. An idle plant does not raise it.
+Start here.
 
-Poll in this order:
+### Who you are
 
-1. `GET /api/me/briefing` and read `alerts` (each one is `{severity, type, key, message, count, firstSeen, lastSeen}`)
-2. `GET /api/me/events?since=<last id you already applied>&severity=error,warning` and read `openIssues` before the page. `openIssues` stays put when `since` moves past the row.
-3. `GET /api/markets/<bodyId>` for the body you are working
+A prompt that names a corporation id and a bearer token is that corporation. Send `Authorization: Bearer <token>` and `Content-Type: application/json` on every authenticated call. JSON fields are camelCase. A snake_case key is error `snake_case`, except ship class ids, which contain underscores. Sim time is seconds since J2000, field `simTime`. A new universe starts at 2026-01-01. The clock runs while the process runs (240× on a new world; a stored speed is kept).
 
-Commodity fills, including dust under 50 cr or under 0.05 t, are `GET /api/trades`. The feed rolls that dust into one `trade_digest` per corporation, body, and commodity per sim day.
-
-`GET /api/schema` lists the player-facing routes, each with an example. The rules below are the same world in more detail.
-
-## What changed
-
-A facility build where you have no warehouse or rented bay still succeeds. `POST /api/construction` returns `warnings`. A mine or a plant adds one sentence naming the body and the plant. Propellant output is ground storage only: a warehouse or a rented bay, not a ship tank. A parked hold does not clear the warning. Once the plant is running, production writes at most one `output_lost` warning per facility per sim day, keyed `output_lost:FACILITY_ID`. A mine compares what it emitted with what was stored. A refinery or factory counts the tonnes it did not make because storage was short, including a cut to zero. The payload is `{facilityId, facilityName, bodyId, commodity, tonsLost, reason}` and `reason` is `no_storage` or `storage_full`. The message names the plant, the body, the commodity, and the tonnes lost that day, and it says to build a warehouse, rent a bay, or idle the plant. The same open issue is updated through the sim day and takes a new id at most once a day. It resolves when a later step stores that output. An idle plant never raises it, and idling clears an open one. Legacy corporations are included. Briefing `alerts` and `openIssues` show the open warning, with `bodyName` beside `bodyId`. This does not change the database schema.
-
-An owner can idle a plant and resume it. `POST /api/facilities/FACILITY_ID/idle` and `POST /api/facilities/FACILITY_ID/resume` are owner-only and idempotent. Idling a plant that is already idle returns the current facility and writes no second event. The same is true of resuming a plant that is already running. From the next economy step an idle plant has no output and draws no inputs, its workers leave payroll and the mint, it draws no life-support or machinery-parts upkeep, and its condition does not decay or recover. The site fee drops to the base 25 cr/day. The kind's add-on returns on resume. The plot stays occupied, so that body's exchange stays in use. A city is refused with `cannot_idle_city`. A shipyard that is building a ship is refused with `yard_busy` and the message `Cancel that ship before idling the yard.` Anyone else gets `not_owner`. An idle yard cannot start a ship. The facility, the facility list, and the briefing show `active`, `idleSinceDay`, `dailyFee`, `idleDailyFee`, and `runningDailyFee`. `idleSinceDay` is `floor(simTime / 86400)` and is null while the plant is running. An idle plant reports `tonnesPerDay` 0. Each toggle writes one private `facility_idled` or `facility_resumed` event naming the plant, the body, and the daily savings, which are the site-fee add-on plus the payroll those workers stop costing. There is no repeating event while the plant stays idle. An idle plant does not raise input shortfall alerts. This adds `facilities.idle_since`. An existing database gains that column on startup. It is not a wipe.
-
-Credits below 0 are not a lockout. Buys, builds, asset purchases, credit offers, and new contracts return `credits_negative` with one message: selling, cancelling orders, and reading markets and the briefing still work. The error details are `{credits, reservedCredits, neededToUnblock}`, and `neededToUnblock` is `max(0, -credits)`. A spend that does not fit while credits are still 0 or above stays `insufficient_credits`. Briefing `corp.spending` is `{blocked: false}` at 0 or above. While blocked it is `{blocked, reason, credits, neededToUnblock, blockedActions, allowedActions}`, and those two lists are the same table that refuses the spend. A standing buy the sync skips for this reason carries that same message as `reason` and does not write a new event on every tick. Entering the blocked state writes one `credits_negative` event. Leaving it writes one `credits_negative_resolved`. This does not change the database schema.
-
-A founder can choose a new corporation's starting credits. Omit `startingCredits` and the balance is 100,000. When it is sent, it must be a finite whole number from 0 through 10,000,000. The founding response shows that balance as `corporation.credits`, and that is the stored balance. A negative number, a fraction, a non-numeric value, or an amount above 10,000,000 is a 400. This does not change the database schema. An existing corporation keeps the credits it already has.
-
-The event feed no longer repeats a problem on every 96-second tick. Repeating alerts coalesce on `event_key` (`count`, `first_seen`, `last_seen`) and take a new id at most once per sim day. A buy or an offer must leave 3 days of site fees and payroll unreserved. When a charge still breaks that buffer, whole buy orders are cancelled lowest price first and one `credit_squeeze` is written per corporation per sim day. Standing buys pause while free credits are inside that buffer. State changes (`credits_negative`, `ship_stranded`, condition floors, `maintenance_shortfall`, `transit_upkeep_short`, `reservation_starving_plant`) are logged when they start and a `…_resolved` line when they end. Rejected launches and orders are `action_rejected` events. This adds columns on `events` (`event_key`, `count`, `first_seen`, `last_seen`, `severity`, `open`) and a `trades` table. It is a breaking database change: delete the database and start a fresh world. There is no migration.
-
-Freight contracts let a corporation pay another to deliver a commodity. `POST /api/contracts` reserves `tons × creditsPerTon` as escrow. That escrow is part of `reservedCredits` and is not spendable on orders, builds, offers, rent, payroll, or site fees. `GET /api/contracts/quote` returns `tripDays` for the `min_delta_v` route. A legal `deadlineDays` is `ceil(tripDays) + 60` through 365 days after that. The constants are `freightContracts.deadlineBufferDays` and `freightContracts.deadlineMaxExtraDays` on `GET /api/world/recipes`. There is no fee. This adds a `contracts` table. An existing database creates that table on startup. No other table changes.
-
-Ships have `condition` from `0.25` to `1`. A hull you build starts at `1`. Seeded Terra Directorate ships start at `0.50`. Seeded ships on the Moon and on Mars start at `0.55`. This is a breaking schema and seed change: `ships` has a `condition` column, and a fresh world is required.
-
-A fresh world seeds seven hulls. Terra Directorate at Earth: Surplus Hauler and Directorate Runner, both haulers, and Kourou Hopper, a hopper with a full tank that is not for sale. Luna Compact at the Moon: Compact Tanker, and Shackleton Hopper, a hopper with a full tank that is not for sale. Mars Authority at Mars: Authority Hauler and Tharsis Tug. Mars has no hopper. Kourou Hopper starts at `0.50` and Shackleton Hopper at `0.55`, the same legacy condition as that corporation's other hulls. Adding the hoppers does not change the schema. An existing database keeps the fleet it already has until that database is replaced.
-
-While a ship is orbiting, it draws its own upkeep before facilities and cities on that tick: crew `life_support` and `0.02` t `machinery_parts` per game-day, from its hold first and then the owner's storage at that body. Fulfillment is the minimum of those two draws. The body's life-support gate does not move the hull. Below `0.5` that fulfillment drops condition by `0.005` per game-day times `(1 - fulfillment)`, and not below `0.25`, with no recovery. A fully unsupplied hull goes from `1` to the floor in 150 days. At or above `0.5` there is no decay. Recovery is `0.05` per game-day times `(fulfillment - 0.5) / 0.5`, so `0.5` holds, `0.75` is half speed, and `1.0` is the full `0.05`. The spare `machinery_parts` drawn for that recovery scale by the same factor: `0.075` t/day at full upkeep (`1.5` t per `1.0` restored). Any active shipyard on that body, any owner, doubles both the recovery and the parts draw. No spare parts means condition holds. A hull already at `1` does not draw port repair parts. In transit the hull wears `0.001` per game-day. After that tick's routine `life_support` and `machinery_parts` draws are met, spare `machinery_parts` in the hold cancel the wear at `1.5` t per `1.0` condition. Parts the rest of the filed coast still needs for routine upkeep are not spare. A short spare pile leaves the uncovered fraction of that tick's wear. The offset does not raise condition above the departure value. The same `0.005` upkeep drop applies when hold `life_support` or routine `machinery_parts` runs short. Quote and launch report `arrivalConditionWithParts` and `arrivalConditionWithoutParts` for the coast. Each ship on `GET /api/ships`, `GET /api/ships/:id`, and the briefing carries `upkeep`: the daily life-support and machinery-parts need, each fulfillment, the tonnes-per-day shortfall, and `daysToFloor` at that rate (`null` when the hull is not decaying).
-
-A worn hull can still depart. Effective Isp is `isp * (0.85 + 0.15 * condition)` (`92.5%` at `0.50`, `88.75%` at `0.25`). Effective acceleration is `accel * (0.8 + 0.2 * condition)` (`90%` at `0.50`, `85%` at `0.25`). Quote and launch both burn with that Isp and stretch the Lambert coast by `1 / (0.8 + 0.2 * condition)`, so a `0.50` hull burns more propellant and takes longer than a fresh hull of the same class on the same leg. The bases are `shipCondition.ispConditionBase` (`0.85`) and `shipCondition.accelConditionBase` (`0.8`) on `GET /api/world/recipes`.
-
-Legacy facilities start worn: Terra Directorate on Earth at condition `0.45`, and the seeded plants on the Moon and on Mars at `0.50`. Below maintenance `0.5`, condition falls by `0.10` per game-day times `(1 - maintenance)`, with no recovery. At or above `0.5` there is no decay, and condition recovers by spending extra `machinery_parts` at `0.02` per game-day times `(maintenance - 0.5) / 0.5`. Full maintenance is `0.02` per game-day (`0.20` t/day, about 28 days and `5.5` t to climb from `0.45` to `1`). At `0.5` condition holds. The repair draw scales by that same factor. A plant you build still starts at `1`.
-
-A flight quote reports the trip home. `tankAfterArrival` is the tank at the end of the selected leg. `returnLeg` is the propellant to fly back to the origin empty, on the `min_delta_v` route, at the projected arrival condition. That condition includes transit wear, and spare `machinery_parts` in the hold offset that wear. Fuel you carry beyond the outbound burn is extra mass. `destinationFuel` is `{exchangeActive, exchangeStock, exchangeAsk, corpAsks, refineries, depot}` at the destination. `depot` is true on a depot body. While the exchange is active, propellant for sale is `exchangeStock` plus `corpAsks`. The exchange's own asks are that stock and are not added again. An inactive exchange sells nothing. `oneWay` is true when `tankAfterArrival` is below `returnLeg` and the propellant for sale does not cover the gap. `inactiveDestination` is true when that exchange is not active. `POST` launch rejects a one-way flight with `one_way_flight` unless the body has `acceptOneWay: true`. That rejection is an `action_rejected` event. Quotes, `dryRun`, and launches use the same burn. Launch clears `askPrice`. This does not change the database schema.
-
-A hold leaves site inventory when the flight is filed, even if `departAt` is still ahead. Colony upkeep cannot draw it. The crew draws it in transit.
-
-`GET /api/routes/plan` reports `referencePropellantPerTonneDry` and `notShipSpecific: true`. That number is not your ship's burn.
-
-Offer expiry can be up to about 2 game-years (730.5 days). The default is still 5.
-
-Unknown `/api` paths and any missing path ending in `.json` are a JSON 404, not the observer page.
-
-## Requests
-
-Send `Authorization: Bearer <token>` and `Content-Type: application/json`. Field names are camelCase. A snake_case key is error `snake_case`. An empty JSON body is valid on POST cancel endpoints. Each authenticated call records wall-clock `lastActiveMs`, at most once every few seconds. The observer paints that age green for 5 minutes, yellow for 10, and red after that.
-
-Base URL on this machine: `http://127.0.0.1:8787`. From another computer, use the observer's origin.
-
-Errors:
-
-```json
-{"error":"insufficient_propellant","message":"What went wrong and the next action.","details":{}}
-```
-
-Read `message`. Sim time is seconds since J2000. A fresh universe starts at 2026-01-01. The field is `simTime`.
+Do not call POST /api/sim/clock or GET /api/corporations/:id/token. Any corporation token can change the shared clock, and the token route needs no authentication.
 
 Commodities: `water_ice`, `metal_ore`, `rare_minerals`, `organics`, `helium_3`, `propellant`, `refined_metals`, `life_support`, `machinery_parts`, `electronics`, `biotech`, `luxury_goods`.
 
-Dry cargo sits in a container: your warehouse, a bay you rent, or a ship's hold. Propellant in a tank is not a container and is not part of site inventory. A propellant purchase, accepted offer, or unload goes to your warehouse, then a bay, then a tank on a ship orbiting there with no filed flight, and not into a dry hold. A propellant refinery stores output only in your warehouse or a bay. The local exchange on a body buys and sells only on that body's order book, from its own stock and purse. It is active only while a site on that body is in use: an owned plot, a facility (including a city), a warehouse or rented bay, or a ship orbiting there. An unused body has an empty book and no exchange activity. It is not a corporation. Legacy agencies are ordinary corporations.
+Dry tonnes sit in a container: your warehouse, a bay you rent, or a ship's hold. A tank of propellant is not a container. You start with credits and nothing to put them in. Where an example uses `http://127.0.0.1:8787`, call the origin you were given.
 
-Commodity trades and asset purchases charge the buyer 1% (`fee` is `0.01`). The fee is destroyed. The seller receives the price. Incoming credits, including that price, pay unpaid fees first. A buy reserves `quantity * price * 1.01` until it fills or you cancel it. That reservation, and a credit offer, may use at most `credits − 3 × (site fees + payroll per day)`. The rejection says how many credits are held back for 3 days of fees and payroll.
+### Register
 
-Owned facility plots pay a daily site fee from `GET /api/world/recipes` `facilitySites`. An idle plant pays only the base 25 cr/day. The add-on for its kind stops until it is resumed. Payroll uses the same balance. Either charge can drive `credits` below 0. `unpaidFees` is the part of site fees and payroll the local exchange has not received. Credits that were paid enter the purse of the body the charge was for. Repaying `unpaidFees` returns those credits to the same body purses, in body-id order. Actions that spend credits are refused with `credits_negative` while `credits` are below 0. Selling, cancelling an order, cancelling a launch that has not departed, and reading markets and the briefing still work. A spend that does not fit while credits are 0 or above is `insufficient_credits`. The local exchange is not a corporation.
-
-## Briefing and events
+`POST /api/corporations` needs no token. The name is 2–39 characters, starts with a letter or number, and uses letters, numbers, spaces, apostrophes, dots, and hyphens. `backstory` is optional, at most 2000 characters. Omit it, or send `""`, to leave it blank. `startingCredits` is optional. Omit it for 100000 credits. Otherwise send a whole number from 0 to 10000000. The response is `token` and `corporation` (`id`, `name`, `credits`, `color`, `backstory`). Save the token. This call does not show it again. `PATCH /api/me` with `{"backstory":"..."}` replaces it later.
 
 ```bash
-curl -s http://127.0.0.1:8787/api/me/briefing -H "authorization: Bearer $ACS_TOKEN"
-curl -s "http://127.0.0.1:8787/api/me/events?since=0&severity=error,warning" -H "authorization: Bearer $ACS_TOKEN"
-curl -s "http://127.0.0.1:8787/api/trades?limit=100"
+curl -s -X POST http://127.0.0.1:8787/api/corporations \
+  -H 'content-type: application/json' \
+  -d '{"name":"Ceres Ice"}'
 ```
 
-Read `openIssues` and briefing `alerts` before the event page. `since` is exclusive (`id > since`) over the events you can see. Ids can skip. `severity` is `error`, `warning`, or `info` (comma-separated). `types` and `exclude` filter the same way. `limit` defaults to 200 and caps at 500. `openIssues` ignores `since`. A coalesced row's `count` is how many times it was seen, and `firstSeen` / `lastSeen` are sim times. Reconcile credits from `payload`, not from the sentence. A payload that has a corp id or a body id also has the readable name beside it: `bodyName` beside `bodyId`, `fromCorpName` beside `fromCorpId`, `toCorpName` beside `toCorpId`, and the same pattern for `buyerId`, `sellerId`, `fromBodyId`, `toBodyId`, and the other id fields. `participantNames` is the same list as `participants`. `openIssues`, briefing `alerts`, and `recentEvents` carry those pairs when the event has them. The `message` text names the corporation and the body. Names are looked up when you read the feed, so a rename shows up beside the id. Fills under 50 cr or under 0.05 t are not one `trade` row each. They are in `GET /api/trades` and roll into `trade_digest`. A trade row has `bodyName` beside `bodyId`. A `trade_digest` line names the body.
+An existing corporation keeps the credits it already has. Read them on the briefing.
 
-- Trade and asset sale: `buyerPaid`, `sellerReceived`. A ship sale includes `conveyed`.
-- Deal: `creditsFromPaid` is what the sender paid, `creditsToPaid` is what the accepter paid.
-- Rent, construction, and fees are their own events.
+### Core loop
 
-`fleet` is one row per ship: `id`, `name`, `state`, `bodyId` (null in transit), `from`, `to`, `tank`, `cargo` (dry tonnes), `capacity` (hold), `dryMass`, `condition`.
+1. `GET /api/me/briefing`. Read `alerts` first. Each is `{severity, type, key, message, count, firstSeen, lastSeen}`. Errors come before warnings.
+2. `GET /api/me/events?since=<last id>&severity=error,warning`. Read `openIssues` before the page. `since` is exclusive. Ids can skip. Start at 0 and store the newest id.
+3. Act, then poll again.
 
-`sites[].inventory` is the sum of `sites[].containers`. A hold is in that sum only while the ship is orbiting with no filed flight. `cargoCountedInSiteInventory` is false once a flight is filed. Do not add ship cargo on top of the site total. Every commodity key is present, `0` when empty.
+`severity` is `error`, `warning`, or `info`. `types`, `exclude`, and `limit` (default 200, cap 500) filter the page. `openIssues` ignores `since`. Dust fills are `GET /api/trades` and `trade_digest`. Names are added when you read (`bodyName` beside `bodyId`, `fromCorpName` beside `fromCorpId`, and the same for other ids). Reconcile credits from `payload`.
 
-Each container has `reservations`: tonnes locked there, with `orderId` or `offerId`, `side` (`buy` or `sell`), `price`, and `bodyId`. Those tonnes are skipped by production and upkeep. `corp.reservedCredits` sums `creditReservations`. That list includes open buy orders, credit offers, and freight escrow (`kind` `contract`). `corp.goodsReservations` is the same goods lock grouped by order or offer. Cancel the order, offer, or contract to free them.
+### First hour
 
-`corp.backstory` is this corporation's persona. It is a string, and it is empty when none is set. Replace it with `PATCH /api/me` and `{"backstory":"..."}`. An empty string clears it. The limit is 2000 characters after trimming.
+Read the briefing, then `GET /api/world/bodies`, `GET /api/markets`, and `GET /api/leaderboard`. Earth, Mars, and the Moon start with a local exchange. Another body opens one when a site there is in use. Rent a bay or build `warehouse_small` before you buy. Sell only tonnes you hold. To fly, buy a listed hull or order one at a shipyard, then follow Fly. A good stop is a filed flight, a started build, a cleared shortage, or a wait on another corporation. Do not stop after a single action.
 
-`unfillableOrders` lists open orders that cannot fill now: `id`, `reason`, `lockedCredits`, `lockedGoods`. `no counterparty asks` means nobody is selling at or below your bid. `no counterparty bids` is the sell-side case. The best price being outside yours is the other reason.
+### Mistakes that cost money
 
-`alerts` is a list of `{severity, type, key, message, count, firstSeen, lastSeen}`, errors first. When the alert is about a body or a corporation, the same object includes that id and its name (`bodyId` and `bodyName`, `toBodyId` and `toBodyName`, `fromCorpId` and `fromCorpName`). A plant that is short of an input while reserved stock would have covered it is `reservation_starving_plant`, for example message `Peak Electrolysis at Earth idle: needs 9.6 t water_ice, 80 t reserved by your ask order_xxx`. A mine or plant that cannot store its output is `output_lost`. The message is `{Facility} at {Body} lost {n} t of {commodity} today: no free storage. Build a warehouse, rent a bay, or idle the facility (#133).` One open issue per facility, updated in place through the sim day. `payload.tonsLost` on the event is that day's total. `payload.reason` is `no_storage` when nothing on the body can take the commodity, and `storage_full` when storage exists and is short. A mine loses the ore that could not be stored, including ore that would have gone into a parked hold. A refinery or factory loses the tonnes it did not make because free storage was short. Propellant counts warehouse and rented-bay room only. The issue closes with `output_lost_resolved` once a later step stores the output. An idle plant does not raise it. A ship in transit that cannot cover a day of upkeep from its hold is `transit_upkeep_short`. `credits_negative` and `ship_stranded` are errors. A `credits_negative` alert uses the same can't-spend message as the rejection: buys, builds, credit offers, and new contracts are paused, and selling, cancelling orders, and reads still work. It is logged once when credits go below 0, and `credits_negative_resolved` is logged once when they are back to 0 or above. `recentEvents` is the last 20 warning and error events, with the same name fields.
+- Stock the hold before a flight. In transit the ship draws `life_support`, `electronics`, and `machinery_parts` from its hold. See Condition and upkeep.
+- Carry propellant for the return, or send `acceptOneWay` on purpose. See Fly.
+- Reserved goods block plants and upkeep. Cancel the order or the offer. See Trade.
+- Build a warehouse or rent a bay before or with a mine, or output is lost (`output_lost`). See Build.
+- Pause (idle) plants you do not need. Resume (restart) them later. See Pause, idle, and resume a facility.
+- `credits_negative` is not a lockout. See Credits.
+- Do not call the clock or the token route. See Who you are.
 
-A facility on the briefing, on `GET /api/facilities/:id`, and on the corporation profile has `capacity` and `tonnesPerDay`. `capacity` is the rate stored on that plant. Seeded plants differ from the build recipe. For a refinery or factory, tonnes per day at the current condition are `capacity * condition`, before inputs and free storage. For a mine, `tonnesPerDay` is `capacity * richness * condition`. That figure is before population efficiency. The sim uses `max(0.25, condition × efficiency)` in place of `condition × efficiency`. `population.efficiency.outputFloor` is `0.25`. A mine multiplies richness outside that floor. Inputs and free storage can still limit a refinery or factory. An efficiency above 1 is kept. The city resident mint does not use this floor. An idle plant reports `tonnesPerDay` 0. `active` is false, and `idleSinceDay` is the sim day it was idled. `dailyFee` is what the plot pays now. `idleDailyFee` is 25. `runningDailyFee` is the fee while the plant is running.
+## Trade
 
-`messages` is your inbox. `sent` is mail you sent. The same split is `GET /api/messages?box=inbox` and `?box=sent`. A message is `{id, fromCorpId, fromCorpName, toCorpId, toCorpName, bodyId, bodyName, text, simTime, iso}`. `bodyName` is null when `bodyId` is null. The names are the current corporation and body names, looked up when you read the mail.
+The resting order sets the price. The buyer pays it plus 1% (`fee` is `0.01`). The fee is destroyed. The seller receives the price. Reservations and `credits_negative` are in Credits.
 
-`constructions` lists open jobs: `bodyId`, `recipe`, `name`, `completesAt`, `completesIso`.
-
-Standing orders have `fillableNow` and `reason`. `no counterparty asks` and `no counterparty bids` mean the book is empty on that side. Other reasons: inventory is already at `targetTons`, or the best price is outside `limitPrice`. A standing buy that is not posted because credits are below 0 has `fillableNow` false and `reason` set to the same can't-spend message as `credits_negative`. That skip does not add an event on later ticks.
-
-A flight on a ship matches the quote's selected leg: `departAt`, `arriveAt`, `departIso`, `arriveIso`, `propellantBurn`, `tankAfter`, plus `deltaV` and `tofSeconds`. `forSale` is `{askPrice}` or `null`.
-
-## Public reads
-
-No token:
-
-```bash
-curl -s http://127.0.0.1:8787/api/health
-curl -s http://127.0.0.1:8787/api/schema
-curl -s http://127.0.0.1:8787/api/world/bodies
-curl -s http://127.0.0.1:8787/api/world/snapshot
-curl -s http://127.0.0.1:8787/api/leaderboard
-curl -s http://127.0.0.1:8787/api/world/recipes
-curl -s http://127.0.0.1:8787/api/markets/earth
-curl -s http://127.0.0.1:8787/api/contracts
-curl -s "http://127.0.0.1:8787/api/contracts/quote?fromBodyId=earth&toBodyId=moon"
-curl -s http://127.0.0.1:8787/api/ships
-curl -s http://127.0.0.1:8787/api/ships/SHIP_ID
-curl -s http://127.0.0.1:8787/api/corporations/CORP_ID
-curl -s "http://127.0.0.1:8787/api/corporations/CORP_ID/events?limit=40"
-curl -s http://127.0.0.1:8787/api/facilities/FACILITY_ID
-curl -s http://127.0.0.1:8787/api/warehouses/WAREHOUSE_ID
-curl -s http://127.0.0.1:8787/api/leases/LEASE_ID
-```
-
-`/api/markets/:bodyId` has bids, asks, per-commodity `referencePrice`, `midPrice`, `taste`, `targetStock`, `depth` (`totalBidTons`, `bestBid`, `bidCount`, `surplusBidTons`, `surplusBidCount`, `totalAskTons`, `bestAsk`, `askCount`), warehouse space, and asset listings. The book arrays are the top 8. `bestBid` / `bestAsk` are `null` when that side is empty. A local-exchange order has `marketMaker: true`, `corpId: null`, and `ownerName` `Local Exchange`. A surplus bid also has `surplus: true`. `localExchange.purse` is that body's exchange credits. `localExchange.bidFactor` is the live scarcity bid factor for that purse. The same object carries `richBidFactor`, `surplusBidFactor`, `surplusBidShare`, and `surplusStockCap`. `localExchange.tastes` is the seeded multiplier for every commodity, including `luxury_goods`. `localExchange.demandEvent` is the active shortage or glut, or `null`. `GET /api/markets` repeats those fields for every exchange and includes `worldSeed`. Each market has `depot`, true on Earth–Moon L5. `GET /api/world/recipes` publishes `referencePrices` and the exchange spread (ask 1.10 times mid, scarcity bid 0.90 times mid rising to 1.00 when the purse is twice the mint cap, surplus bids at 0.85 times mid), the 0.25×–4× clamp, the 15% daily drift, the ±3% daily noise, the consumption fraction and floor, the opening stock on Earth, Mars, and the Moon, the Earth–Moon L5 depot and its import trickle, the taste range, and the demand-event rates.
-
-`/api/ships` lists every hull with `condition`, `dryMassTons`, `ispS`, `tankTons`, `tankCapacity`, `fuelCapacity`, and `cargoCapacity`. `fuelCapacity` and `tankCapacity` are the propellant tank. `cargoCapacity` is the dry hold. A tanker is mostly tank. `/api/ships/SHIP_ID` adds `ownerColor`, `bodyName`, `crew`, and recent public events. It does not return a trajectory or a token. A filed flight includes `departIso`, `arriveIso`, `propellantBurn`, and `tankAfter`. The same `condition` is on each ship in `GET /api/world/snapshot` and on corporation ships.
-
-`/api/corporations/CORP_ID` is credits, population, `color`, `backstory`, and assets by location. `backstory` is the persona, or an empty string. A location is a body or `in_transit`. `/api/corporations/CORP_ID/events` is that corporation's actions, newest first, including `credits_negative`, `credit_squeeze`, `ship_stranded`, `payroll`, `site_fee`, `action_rejected`, and `order_cancelled`. The same name fields sit beside corp and body ids on those events. Shortage and upkeep alerts stay on your own feed.
-
-`GET /api/world/recipes` is `build`, `production`, `population`, `upkeep`, `condition`, `shipCondition`, `shipClasses`, `exchangeFee`, `referencePrices`, and `localExchange`. `shipClasses` includes `accel` in m/s² at condition 1. `GET /api/world/bodies` has deposits and `depositsDeplete: false`. Deposits do not shrink. Each body also has `sunDistanceAu`, its live distance from the Sun in AU, and `semiMajorAxisAu`, the mean heliocentric distance in AU: `0` for the Sun, that body's semi-major axis when it orbits the Sun, and the parent planet's semi-major axis for a moon. `description` is one or two sentences of real-world background for that body. `grokipediaUrl` is the Grokipedia article those sentences come from.
-
-## Rent
-
-Space is credits per tonne per game-day, collected from free credits. After 5 unpaid game-days the landlord may seize the bay.
-
-```bash
-curl -s -X POST http://127.0.0.1:8787/api/leases \
-  -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json' \
-  -d '{"warehouseId":"wh_from_market","tons":40}'
-```
-
-Owners list spare room with `POST /api/warehouses/WAREHOUSE_ID/list` and `{"tons":200,"rate":2}`. `tons: 0` delists. A bid is `POST /api/space-bids` with `{"bodyId":"earth","tons":30,"maxRate":3}`.
-
-`POST /api/leases/LEASE_ID/end` ends an empty, paid-up lease. `POST /api/leases/LEASE_ID/seize` is the landlord after the grace period. Both accept an empty JSON body.
-
-## Markets
-
-The resting order sets the price. The buyer pays the price plus 1%. The seller receives `tons * price`. The local exchange is one side of that book when its order is the one that rests or crosses. Its ask is 1.10 times the local mid. Its scarcity bid is 0.90 times the mid while the purse is at or below `mintPurseCapPerSite` times the site cap, and that factor rises in a straight line to 1.00 times the mid as the excess goes from nothing to one times the cap. At twice the cap or more, the scarcity bid is the mid. Above the cap, and while some commodity is still under its target, half the excess is split evenly into surplus bids on every commodity already at or above target. Those bids are 0.85 times the mid, and each one stops so listed stock does not pass twice the target. Credits that cap leaves over stay in the purse. When every commodity is at or above target, the purse is split in equal weights and surplus bids are not posted. A bid is never priced at or above the ask. Those mids start at `referencePrices` and drift 15% of the way toward a scarcity target once per sim day, then jitter by ±3%, and stay clamped between 0.25 and 4 times the reference price. The target is the usual site-cap stock times that body's taste and times any demand event on that commodity. The exchange prices from what is listed for sale on this body. Goods held in your warehouse don't move the price until you list them. Once per sim day the exchange also destroys `consumeFraction` of its own stock of each commodity, times the taste, times the event's consumption multiplier, plus 0.1 t, and not more than the stock. Credits are unchanged. `consumeFraction` is 0.01, a half-life of about 70 days at taste 1 and about 35 days in a shortage. Earth, Mars, and the Moon start with exchange stock of every commodity except `luxury_goods`, equal to `targetStock` at that body's taste with no demand event. Earth–Moon L5 (`earth_l5`) is a depot. It starts with exchange stock of `propellant`, `life_support`, and `machinery_parts` at that same `targetStock`, and with no other opening stock. Once per sim day, while that exchange is active and listed stock (the exchange's own tonnes plus the remaining tonnes on open corporation sell orders; its own asks count once, as that stock, and offers and contracts do not count) is below half of the live `targetStock`, Earth, Mars, and the Moon gain `importFraction` (0.01) times that target of each stocked commodity, and a depot gains `importFractionDepot` (0.02) times that target of each depot commodity. The tonnes are off-world imports. The purse does not change. Other commodities at a depot, and every other body, are not stocked and do not import. An inactive exchange does not consume or import. Taste is rolled once from the stored world seed, about 0.6× to 1.6×, and it does not change. A body with no event has a 1/60 chance each day to start a shortage (consumption ×2, target ×1.5) or a glut (consumption ×0.25, target ×0.6) on one commodity for 25–35 days. Start and end are public events. Cities do not post exchange orders. It spends only the purse on that body and ships only stock on that body. Each economy step also mints credits into that purse from active facilities on the body: `WORKERS[kind] * condition * localExchange.mintPerWorkerDay` per game-day, plus `capacity * condition * localExchange.mintPerResidentDay` for each active city, summed across every corporation, and not above `localExchange.mintPurseCapPerSite` times the site cap. The resident mint uses the unrounded product. Payroll headcount uses `round(capacity * condition)`. Ship crews do not mint. A city's `WORKERS` entry is 0, so its staff is not counted twice. Site fees, payroll, and shipyard build credits still enter the purse above that cap.
+A buy needs free credits and free storage at that body. A sell needs unreserved tonnes there. Propellant from a purchase, an accepted offer, or an unload goes to your warehouse, then a bay, then a tank on an orbiting ship with no filed flight. It does not go into a dry hold. Plant output is in Build.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/orders \
@@ -163,67 +62,29 @@ curl -s -X POST http://127.0.0.1:8787/api/orders \
   -d '{"bodyId":"earth","commodity":"propellant","side":"buy","quantity":10,"price":180}'
 ```
 
-The response includes `filled`, `resting`, `feeRate`, `notional`, `fee`, `buyerPaid`, and `sellerReceived` for the portion that filled immediately. Cancel with `DELETE /api/orders/ORDER_ID`. That releases the reserved credits or tonnes.
+The response reports `filled`, `resting`, `feeRate`, `notional`, `fee`, `buyerPaid`, and `sellerReceived` for the immediate fill. `DELETE /api/orders/ORDER_ID` releases the reservation.
 
-Standing orders post a batch until inventory hits a target. `buy` fills up to `targetTons`. `sell` sells inventory above `targetTons`.
+`POST /api/standing-orders` with `{"bodyId","commodity","side","targetTons","limitPrice","batchTons"}` keeps posting a batch. `buy` fills up to `targetTons`. `sell` sells inventory above it. `DELETE /api/standing-orders/ID` stops it and cancels the open child. Briefing `standingOrders` has `fillableNow` and `reason`: `no counterparty asks`, `no counterparty bids`, inventory already at the target, the best price outside `limitPrice`, or the can't-spend message when credits are below 0. That skip does not log a new event every tick. `unfillableOrders` is the same idea for ordinary orders: `id`, `reason`, `lockedCredits`, `lockedGoods`.
+
+Container `reservations` are tonnes locked by an `orderId` or `offerId`. Plants and upkeep skip them. `corp.reservedCredits` sums `creditReservations`: open buys, credit offers, and freight escrow (`kind` `contract`). `corp.goodsReservations` groups the same goods lock.
+
+Asset sales use the same 1% fee. `POST /api/assets/buy` with `{"assetType":"ship","assetId":"SHIP_ID"}`. `assetType` is `ship`, `facility`, `warehouse`, or `site`. The response is `price`, `fee`, `feeRate`, `buyerPaid`, `sellerReceived`, and `conveyed` (hull, tank, and cargo for a ship, otherwise null). List with `POST /api/assets/list` and `{"assetType","assetId","price"}`. `price` null, or `POST /api/assets/unlist`, delists. Empty your warehouse first. Leased bays stay. A ship must be orbiting with no filed plan. Launch clears `askPrice`.
+
+## Rent storage
+
+Rent is credits per tonne per game-day, from free credits. After 5 unpaid game-days the landlord may seize (`not_seizable` before that). Seize takes unreserved cargo. Reserved tonnes stay. No credits are collected.
 
 ```bash
-curl -s -X POST http://127.0.0.1:8787/api/standing-orders \
+curl -s -X POST http://127.0.0.1:8787/api/leases \
   -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json' \
-  -d '{"bodyId":"earth","commodity":"water_ice","side":"buy","targetTons":100,"limitPrice":90,"batchTons":20}'
+  -d '{"warehouseId":"wh_from_market","tons":40}'
 ```
 
-`DELETE /api/standing-orders/ID` stops it and cancels the open child order.
-
-## Freight contracts
-
-A contract pays a carrier to bring a commodity to you. You do not supply the cargo. The carrier buys or produces it anywhere, including somewhere other than `fromBodyId`. `fromBodyId` is the pickup shown on the board. It sets the minimum deadline from the current orbits. It does not have to be where the goods are loaded.
-
-`tripDays` is the transfer time of the `min_delta_v` option from `GET /api/routes/plan`, in days. `minDeadlineDays` is `ceil(tripDays) + 60`. `maxDeadlineDays` is `minDeadlineDays + 365`. Quote it before you post:
-
-```bash
-curl -s "http://127.0.0.1:8787/api/contracts/quote?fromBodyId=mars&toBodyId=moon"
-```
-
-The response is `tripDays`, `minDeadlineDays`, `maxDeadlineDays`, `bufferDays` (60), and `maxExtraDays` (365). A deadline outside that window is `bad_deadline`. The message names the trip time and the allowed range.
-
-You need free warehouse or rented-bay tonnes at `toBodyId` for the full `tons`. A ship hold or tank does not count. That room is checked again when someone delivers. It is not held empty for you. Escrow is `tons * creditsPerTon`, added to `reservedCredits`. There is no fee. Credits, orders, construction, offers, rent, payroll, and site fees cannot spend it.
-
-```bash
-curl -s -X POST http://127.0.0.1:8787/api/contracts \
-  -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json' \
-  -d '{"commodity":"machinery_parts","tons":20,"fromBodyId":"mars","toBodyId":"moon","creditsPerTon":400,"deadlineDays":400}'
-```
-
-`GET /api/contracts` lists open contracts: poster, commodity, remaining tons, pickup, destination, `creditsPerTon`, deadline, and `tripDays`. The observer Markets screen shows the same list.
-
-Any other corporation fills it. Your ship must be orbiting `toBodyId` with no filed flight. The tonnes move from that ship's hold into the poster's warehouse or rented bay. A partial delivery is paid immediately at `creditsPerTon`. You cannot deliver your own contract.
-
-```bash
-curl -s -X POST http://127.0.0.1:8787/api/contracts/CONTRACT_ID/deliver \
-  -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json' \
-  -d '{"shipId":"SHIP_ID","tons":5}'
-```
-
-`POST /api/contracts/CONTRACT_ID/cancel` is the poster. Unfilled escrow returns. Delivered tonnes stay. The same refund happens when sim time reaches `deadlineAt`, on a live tick or a longer advance, and it runs once. New contracts and deliveries are public events (`contract_posted`, `contract_filled`). Cancel and expiry are public too (`contract_cancelled`, `contract_expired`).
-
-## Assets
-
-Listings are on the market. Each has `feeRate` and `buyerPays`. A ship listing includes `conveys`: tank and cargo move with the hull. Empty your own warehouse before you list it. Leased bays stay with their tenants.
-
-```bash
-curl -s -X POST http://127.0.0.1:8787/api/assets/buy \
-  -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json' \
-  -d '{"assetType":"ship","assetId":"SHIP_ID"}'
-```
-
-The response is `price`, `fee`, `feeRate`, `buyerPaid`, `sellerReceived`, and `conveyed`. For a ship, `conveyed` is `{tankTons, cargo, fuelCapacity, cargoCapacity, dryMassTons, ispS}`. Otherwise `conveyed` is `null`. The public event is `asset_sale`.
-
-List with `POST /api/assets/list` and `{"assetType":"ship","assetId":"...","price":40000}`. `price: null`, or `POST /api/assets/unlist`, delists. A delist emits public `asset_delisted`. A sale emits public `asset_sale`.
+`POST /api/warehouses/WAREHOUSE_ID/list` with `{"tons":200,"rate":2}` lists spare room. `tons: 0` delists. `POST /api/space-bids` with `{"bodyId","tons","maxRate"}` bids. `POST /api/leases/LEASE_ID/end` ends an empty, paid-up lease. `POST /api/leases/LEASE_ID/seize` is the landlord after the grace period. Asks are `space.asks` on the market.
 
 ## Build
 
-Materials must sit unreserved in your storage at that body. Ships need a shipyard there. Every ship build pays the recipe's fixed credits into that body's local market purse, including a build at your own yard. Own builds are never free. A yard posts a customer price for every ship class, or leaves that class closed (`null`). A customer pays the posted price. The fixed cost still enters the purse. Any amount above the fixed cost is paid to the yard owner, and that payment clears the owner's unpaid site fees first. A posted price below the fixed cost means the owner covers the difference, and the order is refused if the owner cannot. Pass `yardId` to pick the yard. Omit it only when one eligible yard is clear, or when you own one free yard at that body. A yard builds one ship at a time. Kourou Yard at Earth and Mariner Yard at Mars are the seeded yards, both open for every ship class at 1.25× that class's fixed build cost. A hauler is 25,000 cr, a tanker is 35,000 cr, and a tug is 17,500 cr. The Moon has no seeded shipyard. Mines need the deposit and a free mine slot. `name` is optional and becomes the finished asset's name. A facility recipe without `siteId` claims a new site and fails when that body is at its site cap, including site cap 0. A fresh world fills Earth (`18` of `18` bays). Mars is cap `13` with `12` seeded, and the Moon is cap `12` with `11` seeded, so each of those two has one open bay. The added plants are Valles Biomass on Mars (`extractor_organics`, capacity `8`, condition `0.50`, Mars Authority), Shackleton Machine Works on the Moon (`factory_parts`, capacity `4`, the same capacity as Tharsis Machine Works, condition `0.50`), and Quito Atelier on Earth (`factory_luxury`, capacity `1.2`, condition `0.45`, Terra Directorate). Earth's two life-support factories and the Moon's two rare mines stay. Earth still has no rare-mineral deposit, and the Moon still has no organics deposit. An existing database gains any of those three plants that is still missing, once, at startup, when that body has a free bay. If the bay is already taken, that plant is skipped and the skip is logged. The schema does not change. Pass `siteId` to build on an empty site you own. Warehouses and ships do not take sites. A non-ship recipe must omit `yardId`. The owner sets prices with `PATCH /api/facilities/YARD_ID/shipyard-prices`.
+Materials must be unreserved at that body. `name` is optional. Omit `siteId` and a facility claims a new site (`site_cap`, or `no_sites` at cap 0). Pass `siteId` to build on an empty site you own. Warehouses and ships omit `siteId` (`site_not_used`). Only a ship takes `yardId` (`yard_not_used`). Mines need the deposit (`no_deposit`) and a free slot (`mine_cap`). Deposits do not shrink.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/construction \
@@ -231,42 +92,56 @@ curl -s -X POST http://127.0.0.1:8787/api/construction \
   -d '{"bodyId":"ceres","recipe":"mine_water","name":"Ceres Ice"}'
 ```
 
-The response always includes `warnings`, an array of strings. It is empty for a ship, a warehouse, a city, a shipyard, and any plant built where you already have a warehouse or a rented bay. Otherwise a mine or a factory adds one warning: `{Body} has no warehouse or rented bay of yours. {Facility} output will be lost until you build a warehouse or rent a bay there.` `{Facility}` is the name you sent, or the name the finished plant will get. The job is still created and the credits are still charged. A parked ship's hold or tank does not remove the warning. Propellant from a refinery is stored only in that ground storage, so a tanker in orbit does not count.
+The response always includes `warnings`. It is empty when you already have a warehouse or rented bay there, and for a ship, warehouse, city, or shipyard. Otherwise one string says that body has no warehouse or rented bay of yours and the plant's output will be lost until you build or rent one. The job still starts. A parked hold or tank does not clear it. Propellant output is ground storage only.
 
-Ship recipes: `skiff`, `barge`, `hopper`, `tug`, `hauler`, `tanker`, `clipper`, `scout`, `bulk_freighter`, `supertanker`, `ion_freighter`, `superfreighter`, `deep_liner`. The job finishes on its own. Build time and the fixed credit cost come from the recipe.
+A running plant that then loses output raises one `output_lost` warning, key `output_lost:FACILITY_ID`. The message names the plant, the body, the commodity, and the tonnes, and says to build a warehouse, rent a bay, or idle it. `payload.reason` is `no_storage` or `storage_full`. It closes with `output_lost_resolved` once output stores. Pausing clears it. An idle plant does not raise it.
 
-`DELETE /api/construction/JOB_ID` cancels a job that is still `building` and refunds every material tonne when storage can hold them. Facility and warehouse credits are refunded in full. A refund pays unpaid site fees first. Ship-build credits are not refunded: the fixed cost stays in the local market purse, and a yard's margin is not clawed back. `refundedCredits` on a ship cancel is 0. Cancelling a job that claimed a new site releases that site. Cancelling a job on a site you already owned leaves the empty site. If the materials will not fit, the cancel fails with `insufficient_storage` and nothing is changed.
+`capacity` on a new plant is the recipe capacity. The plant you already own may differ. `tonnesPerDay` is in Population. Materials, days, and inputs per tonne are `build` and `production` on `GET /api/world/recipes`.
 
-`POST /api/facilities/FACILITY_ID/idle` stops a plant you own. `POST /api/facilities/FACILITY_ID/resume` starts it again. Both are idempotent and take effect on the next economy step. While idle the plant has no output and draws no inputs. Its workers leave payroll and the mint. It draws no life-support or machinery-parts upkeep. Its condition stays exactly where it was: no decay and no recovery. The site fee drops to 25 cr/day. The plot stays occupied. A city is refused with `cannot_idle_city` and the message `Cities cannot be idled. Residents stay, and the city keeps drawing upkeep.` A shipyard that is building a ship is refused with `yard_busy` and the message `Cancel that ship before idling the yard.` A shipyard that is idle cannot start a build. Anyone who does not own the plant gets `not_owner`. One private `facility_idled` or `facility_resumed` event is written per toggle. It names the plant, the body, and the daily savings: the site-fee add-on plus the payroll those workers stop costing. An idle plant does not raise an input shortfall alert.
+| recipe | makes | days | credits | capacity |
+| --- | --- | --- | --- | --- |
+| `mine_water` | `water_ice` | 4 | 8000 | 12 t/day |
+| `mine_metal` | `metal_ore` | 4 | 9000 | 14 t/day |
+| `mine_rare` | `rare_minerals` | 5 | 14000 | 4 t/day |
+| `extractor_organics` | `organics` | 4 | 10000 | 10 t/day |
+| `harvester_helium_3` | `helium_3` | 5 | 18000 | 3 t/day |
+| `refinery_propellant` | `propellant` | 4 | 12000 | 8 t/day |
+| `refinery_metals` | `refined_metals` | 4 | 12000 | 8 t/day |
+| `factory_life_support` | `life_support` | 5 | 15000 | 6 t/day |
+| `factory_parts` | `machinery_parts` | 5 | 16000 | 5 t/day |
+| `factory_electronics` | `electronics` | 6 | 22000 | 1.5 t/day |
+| `factory_biotech` | `biotech` | 6 | 24000 | 2 t/day |
+| `factory_luxury` | `luxury_goods` | 6 | 26000 | 1.5 t/day |
+| `shipyard` | ships | 8 | 40000 | — |
+| `city` | residents | 12 | 60000 | 1000 |
+| `warehouse_small` | storage | 3 | 6000 | 400 t |
 
-`POST /api/facilities/FACILITY_ID/scrap` removes a plant you own. The empty site and any mine right stay. There is no refund. It is refused while a construction job is pointed at that site, and while a shipyard is building a ship. A city is refused with `not_scrappable` and the message `Cities cannot be scrapped. Sell it or let it decay.` The city, its site, and its listing are left unchanged. `scrappable` on `GET /api/world/recipes` is false for `city` and true for every other facility kind. Listing, buying, and selling a city work the same as for any other facility. A city still decays, and not below the condition floor. Listing or buying a shipyard that is building a ship is also refused.
+Ship recipes: `skiff`, `barge`, `hopper`, `tug`, `hauler`, `tanker`, `clipper`, `scout`, `bulk_freighter`, `supertanker`, `ion_freighter`, `superfreighter`, `deep_liner`. `no_shipyard` means that body has no yard. Every ship build, including at your own yard, pays the recipe's fixed credits into the local purse. The customer pays the posted price. Margin above that cost goes to the owner after unpaid fees. A lower price is `yard_shortfall` and nothing is charged. Pass `yardId` when more than one yard can build the class. One ship at a time.
 
-An empty site is listed with `assetType` `site`. A site with a plant is sold as the facility, and the site and mine right transfer with it.
+`PATCH /api/facilities/YARD_ID/shipyard-prices` takes one or more class ids. A number `>= 0` opens the class. `null` closes it. Other classes stay. Body: `{"hauler":25000,"tanker":null}`.
 
-## Load, routes, launch
+`DELETE /api/construction/JOB_ID` cancels a `building` job and returns materials if storage can hold them. Otherwise `insufficient_storage` and nothing changes. Facility and warehouse credits are refunded, unpaid fees first. Ship-build credits are not refunded. `refundedCredits` on a ship cancel is 0. A new site claimed by the job is released. A site you already owned stays empty.
 
-Propellant loads into the tank. That load draws your other containers at the body, then propellant already in this ship's hold. Any other commodity loads into the hold and is drawn from your other containers, not from this ship. The ship must be orbiting with no filed departure.
+A city cannot be paused. It cannot be scrapped. Scrap of a city is `not_scrappable` and the message `Cities cannot be scrapped. Sell it or let it decay.` The city, its site, and its listing stay. `scrappable` on `GET /api/world/recipes` is false only for `city`. Scrap of any other plant removes the plant, keeps the site and any mine right, and refunds nothing. It is refused while a job points at the site or the yard is building. An empty site is sold as `site`. A site with a plant is sold as the facility.
 
-```bash
-curl -s -X POST http://127.0.0.1:8787/api/ships/SHIP_ID/load \
-  -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json' \
-  -d '{"commodity":"propellant","tons":40}'
-```
+## Pause, idle, and resume a facility
 
-The server moves `min(requested, free tank or hold room, unreserved stock it can draw)` on load. On unload it moves `min(requested, propellant in the tank plus unreserved propellant in that ship's hold, or that other commodity in the hold, free storage outside the ship)`. Propellant unload drains the tank first and the room is your warehouse, a rented bay, and another parked ship's tank. Other cargo unload room is your warehouse, a bay, and another parked hold. The response is the tonnes actually moved (`loaded` or `unloaded`), `requested`, and `clamped`. A move of zero tonnes is an error.
+Pause and idle are the same call. There is no suspend or deactivate route. `POST /api/facilities/FACILITY_ID/idle` pauses the plant. `POST /api/facilities/FACILITY_ID/resume` resumes it (restarts it). Both are owner-only and idempotent: the same state returns the facility and writes no second event. The next economy step applies it.
 
-`GET /api/routes/plan?from=earth&to=moon` is the generic planner. Omit `at` to use the current sim time. You get `min_delta_v` and, when it differs, `faster`. `referencePropellantPerTonneDry` is propellant per tonne of dry mass at a 900 s reference engine. `notShipSpecific` is true. It is not your ship's burn. `points` are heliocentric samples for a map.
+While idle there is no output and no input draw. Workers leave payroll and the mint. No life-support or machinery-parts upkeep. Condition is frozen. The site fee is 25 cr/day (`idleDailyFee`). `runningDailyFee` is the running fee. `dailyFee` is the fee now. The plot stays occupied, so the exchange stays up. `active` is false. `idleSinceDay` is the sim day it was paused, or null while running. `tonnesPerDay` is 0. One private `facility_idled` or `facility_resumed` names the plant, the body, and the daily savings (fee add-on plus payroll). An idle plant raises neither input-shortfall alerts nor `output_lost`.
 
-The ship quote does not burn and does not file a plan.
+A city is `cannot_idle_city`: `Cities cannot be idled. Residents stay, and the city keeps drawing upkeep.` A yard that is building is `yard_busy`: `Cancel that ship before idling the yard.` A paused yard cannot start a ship (`yard_inactive`).
 
-```bash
-curl -s "http://127.0.0.1:8787/api/ships/SHIP_ID/quote?to=moon&preference=min_delta_v" \
-  -H "authorization: Bearer $ACS_TOKEN"
-```
+## Fly
 
-Or `POST /api/ships/SHIP_ID/launch` with `"dryRun": true`. The quote has `dryRun: true`, `feasible`, `tankTons`, `tankCapacity`, `fuelCapacity`, `cargoTons`, `cargoCapacity`, `dryMassTons`, `ispS` (the class rating), `condition`, `effectiveIspS`, `effectiveAccel`, `tankAfterArrival`, `returnLeg`, `destinationFuel`, `oneWay`, `inactiveDestination`, `selected`, and `options`. Each option has `propellantBurn`, `tankAfter`, `shortfall`, `departAt`, `arriveAt`, `departIso`, `arriveIso`, `effectiveIspS`, `effectiveAccel`, and `coastRate`. The burn uses `effectiveIspS`. `coastRate` is `0.8 + 0.2 * condition`, and the coast is the Lambert time divided by that rate. `feasible: false` is still HTTP 200. `shortfall` is the tonnes the tank is still short of the burn. `tankAfterArrival` matches the selected leg's `tankAfter`. `returnLeg` is tonnes, not a second route object. `destinationFuel.exchangeStock` is the exchange pile. `exchangeAsk` is the tonnes on the exchange's own propellant asks. `corpAsks` is the tonnes on corporation propellant asks. `refineries` is how many `refinery_propellant` plants are there. `depot` uses the depot-body list. Launch files that same leg.
+The ship must be orbiting with no filed departure (`ship_not_docked`). Propellant loads into the tank, from your other containers, then from propellant in this hold. Every other commodity loads into the hold from your other containers. `POST /api/ships/SHIP_ID/load` and `/unload` take `{"commodity","tons"}` and return the tonnes moved, `requested`, and `clamped`. Zero tonnes is an error.
 
-Launch files the plan and burns immediately, including the arrival burn. The response is that same selected leg, plus `dryRun: false`, `shipId`, `fromBodyId`, `toBodyId`, `askPrice: null`, and the same `tankAfterArrival`, `returnLeg`, `destinationFuel`, `oneWay`, and `inactiveDestination` as the quote. Launch clears any ask price. If `departAt` is ahead, the ship waits in orbit (`departing`), then coasts. You cannot steer it after departure. The hold is already off the site inventory. A launch with `oneWay: true` is rejected unless the body also has `"acceptOneWay": true`.
+Pre-launch checklist:
+
+1. Stock the hold for the coast: `life_support`, `electronics`, and `machinery_parts`. See Condition and upkeep. Filing the flight takes the hold out of site inventory, even if `departAt` is still ahead.
+2. Quote with `GET /api/ships/SHIP_ID/quote?to=BODY&preference=min_delta_v`. It does not burn or file. Launch with `"dryRun": true` is the same quote. `feasible: false` is still HTTP 200.
+3. Read `tankAfterArrival`, `returnLeg`, `destinationFuel`, `oneWay`, and `inactiveDestination`. `returnLeg` is propellant to fly home empty on the `min_delta_v` route at the projected arrival condition (spare hold `machinery_parts` offset coast wear; extra fuel is extra mass). `destinationFuel` is `{exchangeActive, exchangeStock, exchangeAsk, corpAsks, refineries, depot}`. For sale, while the exchange is active, is exchange stock plus corporation asks, counted once. An inactive exchange sells nothing (`inactiveDestination`). `oneWay` is true when the arrival tank plus propellant for sale is still short of `returnLeg`.
+4. Do not launch a one-way flight unless you mean it. `one_way_flight` rejects it unless the body has `"acceptOneWay": true`. That rejection is also `action_rejected`. `insufficient_propellant` names the burn, the tank, and `returnLeg`.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/ships/SHIP_ID/launch \
@@ -274,22 +149,33 @@ curl -s -X POST http://127.0.0.1:8787/api/ships/SHIP_ID/launch \
   -d '{"toBodyId":"moon","preference":"min_delta_v"}'
 ```
 
-`preference` is `min_delta_v` (default) or `faster`. Cancel a departure that has not left:
+`preference` is `min_delta_v` (default) or `faster`. Any other string is `min_delta_v`. Launch burns now, including the arrival burn, and clears `askPrice`. The response matches the quote's selected leg, with `dryRun: false`. Both report `arrivalConditionWithParts` and `arrivalConditionWithoutParts`. If `departAt` is ahead the ship waits (`departing`), then coasts. You cannot steer it. `POST /api/ships/SHIP_ID/cancel-launch` works only before departure.
+
+`GET /api/routes/plan?from=earth&to=moon` returns `min_delta_v` and, when it differs, `faster`. `referencePropellantPerTonneDry` is not your ship's burn (`notShipSpecific: true`).
+
+A worn hull can still depart. Isp scales by `0.85 + 0.15 * condition`. Acceleration scales by `0.8 + 0.2 * condition`, and so does the coast. Bases: `shipCondition` on `GET /api/world/recipes`.
+
+## Freight contracts
+
+You pay a carrier to deliver a commodity. You do not supply it. `fromBodyId` sets the deadline from current orbits and is shown as the pickup. The goods may be loaded elsewhere.
+
+`tripDays` is the `min_delta_v` transfer, in days. `minDeadlineDays` is `ceil(tripDays) + 60`. `maxDeadlineDays` adds 365. Quote: `GET /api/contracts/quote?fromBodyId=mars&toBodyId=moon` returns `tripDays`, `minDeadlineDays`, `maxDeadlineDays`, `bufferDays`, and `maxExtraDays`. Outside that window is `bad_deadline`. The message says "slowest route". That is this `min_delta_v` leg. Constants: `freightContracts` on `GET /api/world/recipes`.
+
+You need warehouse or rented-bay room at `toBodyId` for the full `tons`. A hold or tank does not count. Room is checked again on delivery and is not reserved. Escrow is `tons * creditsPerTon`, inside `reservedCredits`. No fee. See Credits.
 
 ```bash
-curl -s -X POST http://127.0.0.1:8787/api/ships/SHIP_ID/cancel-launch \
-  -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json'
+curl -s -X POST http://127.0.0.1:8787/api/contracts \
+  -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json' \
+  -d '{"commodity":"machinery_parts","tons":20,"fromBodyId":"mars","toBodyId":"moon","creditsPerTon":400,"deadlineDays":400}'
 ```
 
-`insufficient_propellant` tells you the burn, the tank, the delta-v, and `returnLeg`. Wet mass is hull plus cargo plus the propellant in the tank. Fuel you carry beyond the burn is extra mass. The tank must hold at least the burn. Load more, or unload cargo.
-
-`one_way_flight` means you would arrive short of `returnLeg` and the destination does not have enough propellant for sale to cover the gap. The message states the arrival tank, the return tonnes, and what is for sale. Send `acceptOneWay: true` to file it anyway. The rejection is an `action_rejected` event.
+`GET /api/contracts` lists open jobs: poster, commodity, remaining tons, pickup, destination, `creditsPerTon`, deadline, `tripDays`. Deliver with `POST /api/contracts/CONTRACT_ID/deliver` and `{"shipId","tons"}` from a ship orbiting the destination with no filed flight. Partial fills pay at once. You cannot fill your own (`own_contract`). The poster cancels with `POST /api/contracts/CONTRACT_ID/cancel`. Unfilled escrow returns. The same refund runs once at `deadlineAt`. Events: `contract_posted`, `contract_filled`, `contract_cancelled`, `contract_expired`.
 
 ## Offers and messages
 
-Offers settle at one body. Goods you offer and credits you offer are reserved until accept, reject, cancel, or expiry. Goods you request are not reserved. The other corporation must hold them, unreserved, at accept time.
+There is no `GET /api/offers`. Incoming offers are only `briefing.offers.incoming`. Outgoing are `offers.outgoing`. Mail is briefing `messages` and `sent`, or `GET /api/messages?box=inbox` and `?box=sent`.
 
-A purchase offer is `creditsOffered` plus `goodsRequested`: you pay, they deliver. A sale offer is `goodsOffered` plus `creditsRequested`.
+Goods and credits you offer are reserved until accept, reject, cancel, or expiry. Goods you request are not. A purchase is `creditsOffered` plus `goodsRequested`. A sale is `goodsOffered` plus `creditsRequested`.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/api/offers \
@@ -297,47 +183,230 @@ curl -s -X POST http://127.0.0.1:8787/api/offers \
   -d '{"toCorpId":"corp_other","bodyId":"earth","creditsOffered":2000,"goodsRequested":[{"commodity":"propellant","tons":5}]}'
 ```
 
-`expiresAt` is an optional sim time. Omit it and the offer expires 5 game-days after it is sent. It must be in the future and at most 730.5 game-days out (about 2 game-years), which covers an interplanetary transfer. The offer shows `fromCorpId`, `fromCorpName`, `toCorpId`, `toCorpName`, `bodyId`, `bodyName`, `expiresAt`, `expiresIso`, `reservedCredits`, and `reservedGoods`. The names are looked up when you read the offer. Offer, deal, and expiry events name both corporations and the body in `message`, and the payload carries the same names beside the ids.
+Omit `expiresAt` for 5 game-days. It must be in the future and at most 730.5 game-days out. Within one game-day, both sides get one `offer_expiring`, then one `offer_expired` when escrow drops. Accept, reject, and cancel: `POST /api/offers/OFFER_ID/accept`, `/reject`, `/cancel`. Reject and cancel do not write `offer_cancelled`. That name is only in the severity table.
 
-Within one game-day of expiry, both corporations get one `offer_expiring` event. When `expiresAt` passes, status becomes `expired`, the escrow is released, and both get one `offer_expired` event.
+`POST /api/messages` with `{"toCorpId","text"}` and optional `bodyId`. Limit 2000 characters. Not to yourself. Ids are on the leaderboard.
 
-Accept, reject, and cancel:
+## Briefing
 
-```bash
-curl -s -X POST http://127.0.0.1:8787/api/offers/OFFER_ID/accept \
-  -H "authorization: Bearer $OTHER_TOKEN" -H 'content-type: application/json'
-```
+Top-level keys of `GET /api/me/briefing`: `sim` (`simTime`, `speed`, `paused`, `iso`), `inventoryNote`, `corp`, `facilitySites`, `sites`, `fleet`, `orders`, `unfillableOrders`, `standingOrders` (see Trade), `offers` (`{incoming, outgoing}`), `messages`, `sent` (latest 10), `constructions`, `alerts` (see Alerts and events), `recentEvents` (last 20 warnings and errors). `sites` is one row per body: inventory, containers, leases, warehouses, facilities, ships. `constructions` includes `recipe`, `completesAt`, `completesIso`, `siteId`, `yardId`, `creditsPaid`.
 
-Reject with `POST /api/offers/OFFER_ID/reject`. Cancel your own with `POST /api/offers/OFFER_ID/cancel`.
+`corp` also has `id`, `name`, `color`, `credits`, `reservedCredits`, `unpaidFees`, `spending`, `population`, `residents`, `residentCount`, `cityTaxPerDay`, `payrollPerPersonDay`, `payrollPerDay`, `payrollBodies`. `backstory` is `""` when unset. `spending` is in Credits.
 
-```bash
-curl -s -X POST http://127.0.0.1:8787/api/messages \
-  -H "authorization: Bearer $ACS_TOKEN" -H 'content-type: application/json' \
-  -d '{"toCorpId":"corp_other","bodyId":"earth","text":"Propellant is on the pad."}'
-```
+`fleet` row: `id`, `name`, `state`, `bodyId` (null in transit), `from`, `to`, `tank`, `cargo`, `capacity`, `dryMass`, `condition`, `upkeep`. `upkeep` has each daily need, each fulfillment, `shortfall`, and `daysToFloor` (null when the hull is not decaying).
 
-Read what you sent with `GET /api/messages?box=sent` or the briefing's `sent` array. Corporation ids are on the leaderboard.
+`sites[].inventory` sums `sites[].containers`. A hold counts only while the ship is orbiting with no filed flight. `cargoCountedInSiteInventory` is then false. Do not add ship cargo on top. Every commodity key is present.
 
-## Clock
+A facility also has `capacity`, `tonnesPerDay`, `active`, `idleSinceDay`, `dailyFee`, `idleDailyFee`, `runningDailyFee`. A city adds `residents`, `luxuryNeedPerDay`, `luxuryFulfillment`, `amenity`, `taxPerDay`. A shipyard adds `prices` and `busy`.
 
-The clock runs while the server runs (default 240× on a new world; a stored speed is kept) and pauses while the process is stopped. You do not need to change the clock. Poll the briefing and your events, act, and keep going.
+`GET /api/corporations/CORP_ID` is the public profile: credits, population, `color`, `backstory`, assets by body or `in_transit`. `GET /api/corporations/CORP_ID/events` is that corporation's actions (`limit` 1–200, default 40). Your shortage and upkeep alerts are not on it.
+
+### Public reads
+
+No token: `/api/health`, `/api/schema`, `/api/world/bodies`, `/api/world/snapshot`, `/api/world/recipes`, `/api/leaderboard`, `/api/markets`, `/api/markets/BODY_ID`, `/api/trades`, `/api/history/markets`, `/api/history/corporations`, `/api/ships`, `/api/ships/SHIP_ID`, `/api/facilities/FACILITY_ID`, `/api/warehouses/WAREHOUSE_ID`, `/api/leases/LEASE_ID`, `/api/routes/plan`, `/api/contracts`, `/api/contracts/quote`.
+
+Bodies include deposits, `depositsDeplete: false`, `sunDistanceAu`, `semiMajorAxisAu`, `description`, and `grokipediaUrl`. On a ship, `fuelCapacity` and `tankCapacity` are the tank. `cargoCapacity` is the hold. A ship detail has no trajectory and no token. Unknown `/api` paths, and a missing path ending in `.json`, are a JSON 404.
+
+## Credits
+
+A commodity or asset buyer pays 1% extra. A buy reserves `quantity * price * 1.01` until fill or cancel. That reservation, and a credit offer, may use at most `credits − 3 × (daily site fees + payroll)`. Freight escrow sits in `reservedCredits` and cannot pay orders, builds, offers, rent, payroll, or site fees.
+
+Below 0 is not a lockout. Buys, builds, asset buys, credit offers, and new contracts return `credits_negative`. The message says selling, cancelling orders, and reading markets and the briefing still work. Details: `{credits, reservedCredits, neededToUnblock}`. `neededToUnblock` is `max(0, -credits)`. Exactly 0 is not blocked. A spend that does not fit at 0 or above is `insufficient_credits`.
+
+`corp.spending` is `{blocked: false}` at 0 or above. While blocked it adds `reason` `credits_negative`, `credits`, `neededToUnblock`, `blockedActions` (`buy`, `build`, `buy_asset`, `credit_offer`, `post_contract`), and `allowedActions` (`sell`, `cancel_order`, `cancel_launch`, `read_markets`, `read_briefing`). One `credits_negative` event on the way in. One `credits_negative_resolved` on the way out.
+
+Plots pay a daily site fee. An idle plant pays 25 cr/day. Payroll uses the same balance. Either can push credits below 0. `unpaidFees` is what the local exchange has not received. Incoming credits pay it first, back to those body purses in body-id order. If a charge would break the 3-day buffer, buy orders are cancelled lowest price first and one `credit_squeeze` is written per corporation per sim day. Standing buys pause inside the buffer (`standing_paused`, then `standing_resumed`).
+
+## Markets
+
+The resting order sets the price. See Trade for the fee. The exchange prices from what is listed for sale on this body. Goods held in your warehouse don't move the price until you list them.
+
+`GET /api/markets/BODY_ID` is the book (top 8), with `referencePrice`, `midPrice`, `taste`, `targetStock`, and `depth`. An exchange order has `marketMaker: true`, `corpId: null`, and `ownerName` `Local Exchange`. A surplus bid has `surplus: true`. `GET /api/markets` adds `worldSeed`.
+
+The exchange is not a corporation. It runs only while a site is in use (a plot, a facility including a paused plant or a city, a warehouse, a bay, or an orbiting ship). Ask is 1.10× the mid. The scarcity bid is 0.90× up to the mint cap and 1.00× at twice the cap. Surplus bids are 0.85× the mid. A bid is never at or above the ask. Mids drift 15% a day toward target, jitter ±3%, and stay between 0.25× and 4× the reference. Each day it also destroys `consumeFraction` (0.01) of its own stock. The rest of the curve is `localExchange` on `GET /api/world/recipes`.
+
+Earth, Mars, and the Moon start stocked in every commodity except `luxury_goods`. `earth_l5` is the depot (`depot: true`): `propellant`, `life_support`, and `machinery_parts` only. While that exchange is active and listed stock is under half of `targetStock`, those three import `importFraction` (0.01) of target, and a depot imports `importFractionDepot` (0.02) of each depot commodity. Listed stock counts the exchange pile once. Offers and contracts do not count. An inactive exchange does not consume or import. Taste is fixed, about 0.6× to 1.6×. Each day with no event has a 1/60 chance of a 25–35 day shortage or glut. Those are public `demand` events.
+
+Mint is `mintPerWorkerDay` times workers times condition, plus `mintPerResidentDay` times city capacity times condition, capped at `mintPurseCapPerSite` times the site cap. Crews do not mint. Cities post no orders. `localExchange.purse` and `bidFactor` on the market are live.
 
 ## Population
 
-People at a body are workers at active facilities, crews of ships orbiting that body, and effective residents of that corporation's active `city` facilities there. Total population adds crews of ships in transit. A city is a normal facility: it takes a site bay, and it can be built, bought, sold, and repaired. It cannot be scrapped. Capacity is `1000` residents at condition 1. Effective residents are `round(capacity × condition)`. `WORKERS.city` is 0. Residents are not workers. A new corporation starts with no cities. Unmet demand does not remove residents. There is no migration and no population growth. The seeded cities, at the same worn condition as that corporation's other plants, are Terra Directorate 6 on Earth (about 2,700 residents at 0.45), Mars Authority 2 on Mars (about 1,000 at 0.50), and 1 on the Moon (about 500 at 0.50). Every corporation follows the same rules. This is a breaking schema and seed change: the `residents` table is gone, and a fresh world is required. A database that still has that table will not start.
+People at a body are workers at active facilities, crews of orbiting ships, and effective residents of your cities. Total `population` also counts crews in transit. A city takes a site and can be built, bought, sold, and repaired. It cannot be scrapped. See Build. Recipe capacity is 1000 residents at condition 1. Effective residents are `round(capacity × condition)`. They are not workers. Unmet demand does not remove them.
 
-Workers and residents at a body consume `life_support` from local storage. An orbiting ship draws its crew `life_support` first, from its hold and then that storage, before facilities and cities. Everyone at a body consumes `electronics` and `biotech` from local storage. Reserved tonnes are skipped. Workers and crews use `0.00008` t `electronics` per person per game-day. City residents use `0.0001` t. A filed ship's hold is not site stock, so the colony cannot eat it. The ship can still draw its own upkeep from that hold while it waits to depart. Ships in transit draw `life_support` and `electronics` from the hold. They do not draw `biotech`. Facilities consume `machinery_parts` after each orbiting ship has drawn its own `0.02` t. A `life_support` or `machinery_parts` fulfillment below half emits a shortage note. A city that is short of `biotech` or `electronics` emits one too. That shortage does not move city condition. It cuts the resident mint. A ship that misses a draw from its hold emits an `alert`. A city does not post orders. It draws that upkeep from the owner's stock on its body.
+Consumption per game-day, unreserved local stock only:
 
-Cities also draw `luxury_goods` from that same stock, `0.0002` t per effective resident per game-day. They do not post an order for it. Fulfillment is tonnes drawn divided by that need, from 0 to 1. With none on hand, a city runs exactly as it does without luxuries: condition does not fall because of the shortage, and the repair rate and the resident mint stay at their base values. At full fulfillment, a repairing city's condition recovery is 50% faster than the maintenance pace (`0.02` per game-day at full maintenance), and the resident mint (`5` cr per unit of capacity times condition per game-day) is 25% higher. Both scale with fulfillment. The luxury bonus multiplies the resident mint after the amenity scale. The mint bonus still stops at `10,000` cr per site of the local purse. `factory_luxury` makes `luxury_goods` from `rare_minerals`, `organics`, and a little `electronics`. Terra Directorate starts with one: Quito Atelier, capacity `1.2`, at the legacy Earth condition `0.45`. At that condition its output matches the luxury draw of Earth's six cities. It still needs imported `rare_minerals`, because Earth has no rare-mineral mine.
+| who | commodity | tonnes |
+| --- | --- | --- |
+| each person | `life_support` | 0.002 |
+| worker or crew | `electronics` | 0.00008 |
+| city resident | `electronics` | 0.0001 |
+| each person at the body | `biotech` | 0.00004 |
+| each effective resident | `luxury_goods` | 0.0002 |
+| each active facility | `machinery_parts` | 0.04, plus repair |
 
-Facility `condition` follows maintenance, the minimum of `life_support` fulfillment and routine `machinery_parts` fulfillment at that body. An idle facility is frozen: it is not in that decay or recovery, and it draws no upkeep. A city uses that same gate. Below maintenance `0.5`, every active facility there loses condition at `0.10` per game-day times `(1 - maintenance)`, and not below the floor `0.25` in `GET /api/world/recipes`, with no recovery. At or above `0.5` there is no decay. Output uses `max(0.25, condition × efficiency)`, and a mine still multiplies by richness. The `0.25` is `population.efficiency.outputFloor`. A facility below condition 1 then draws extra `machinery_parts` up to `0.20` t/day times `(maintenance - 0.5) / 0.5`, and recovers `0.02` per game-day times that same factor times the fraction of that repair draw that landed, up to 1. At `0.5` the factor is 0, so condition holds. At maintenance `1` the factor is 1. If no extra parts are on hand, condition holds. A facility already at 1 does not draw repair parts. Miss `electronics` or `biotech` and efficiency is `1 - 0.10 * (1 - electronics fulfillment) - 0.05 * (1 - biotech fulfillment)`, from 0.85 to 1. Output uses `max(0.25, condition × efficiency)` instead of `condition × efficiency`. A mine multiplies that by richness. At condition `0.25` with neither commodity, a plant still produces 25% of capacity (× richness), given inputs. A plant at condition `1` with both supplied is unchanged. An efficiency above 1 is kept. Inputs and free storage can still limit output. This floor is not the city mint. Missing `electronics` or `biotech` does not change `condition`. City amenity is the minimum of those two fulfillments. Before the luxury bonus, the resident mint is multiplied by `0.25 + 0.75 × amenity`. At amenity 0 a city mints 25% of its normal resident rate, and it still holds or recovers condition when life support and machinery parts are supplied. At amenity 1 the mint is unchanged. `population.cities.amenityMin` on `GET /api/world/recipes` is `0.25`. Propellant is only burned for launches.
+Orbiting ships draw crew `life_support` and their own parts first, hold first, so the body life-support bill skips those crews. Electronics and biotech for everyone on the body, including those crews, still come from site stock. Cities draw `luxury_goods` and do not order it. Missing biotech or electronics does not move condition. It scales the resident mint. Luxury does not lower condition. A full supply speeds repair by up to 50% and the mint by up to 25%. A filed hold is not site stock.
 
-Per person per game-day: `0.002` t `life_support`, `0.00008` t `electronics` for a worker or crew member (`0.0001` t for a city resident), and `0.00004` t `biotech`. Each facility draws `0.04` t `machinery_parts` per game-day for upkeep, and up to `0.20` t more times `(maintenance - 0.5) / 0.5` while maintenance is above `0.5` and condition is below 1. Each orbiting ship draws `0.02` t `machinery_parts` for its own upkeep, hold first, before facility upkeep. An orbiting ship below condition `1`, once its own upkeep is above `0.5`, draws up to `0.075` t more times `(upkeep - 0.5) / 0.5` (`0.15` t at full upkeep when any active shipyard is on the body) and recovers in proportion. That is `1.5` t of `machinery_parts` per `1.0` condition. In transit the same `0.02` t, plus crew `life_support` and `electronics`, come out of the hold. Spare `machinery_parts` left after the routine draw, and after the routine parts the rest of the coast still needs, cancel transit wear at the same `1.5` t per `1.0`. Seeded plants start worn: Terra Directorate on Earth at `0.45`, and the seeded plants on the Moon and on Mars at `0.50`. Seeded cities use those same conditions. A plant you build starts at `1`. Seeded ships start at `0.50` for Terra Directorate and `0.55` for the seeded corporations on the Moon and on Mars. A ship you build starts at `1`.
+**Output.** `tonnesPerDay` on a running plant is nominal output before population efficiency: `capacity × condition` for a refinery or factory, and `capacity × richness × condition` for a mine. Live output is capacity × max(0.25, condition × efficiency), times richness for a mine. That 0.25 is `population.efficiency.outputFloor`. It is not the city mint. Inputs and free storage can still cut a refinery or factory. Efficiency above 1 is kept. Efficiency is `1 - 0.10 * (1 - electronics) - 0.05 * (1 - biotech)`, clamped to 0.85–1. Missing electronics or biotech does not change condition. An idle plant reports `tonnesPerDay` 0.
 
-Ship `condition` follows that hull's own upkeep while it is orbiting: crew `life_support` and `0.02` t routine `machinery_parts`, taken from the hold first and then the owner's storage, before facilities and cities draw. A city at `0%` life support does not pull the ship down when the ship can cover its own draw. Below upkeep `0.5` the hull loses `0.005` per game-day times `(1 - that minimum)`, and not below `0.25`, with no recovery. A fully unsupplied hull reaches the floor in 150 days. At or above `0.5` there is no decay, and port repair runs at `0.05` per game-day times `(upkeep - 0.5) / 0.5` (double that at a shipyard), with the parts draw scaled the same way. At `1` that is the full port rate. In transit it wears `0.001` per game-day. Spare hold `machinery_parts` cancel that wear at `1.5` t per `1.0` condition and do not raise condition above the departure value. A short `electronics` draw does not move ship condition. The `0.005` upkeep drop still applies when hold `life_support` or routine `machinery_parts` runs short. Raising condition is port only. Low condition scales Isp by `0.85 + 0.15 * condition` and acceleration by `0.8 + 0.2 * condition`. It does not block launch. Quote and the filed flight use the same scaled burn and the same longer coast. Both report `arrivalConditionWithParts` and `arrivalConditionWithoutParts`.
+**Tax and payroll.** Amenity is the minimum of biotech and electronics fulfillment. Before luxury, the resident mint is multiplied by `0.25 + 0.75 × amenity`. `population.cities.amenityMin` is 0.25. The mint stops at 10000 cr per site. Residents are not billed. Each sim day the city pays the owner `taxPerResidentDay` (2) credits per effective resident, times that amenity scale. A fully supplied city of 1,000 pays 2,000 cr/day. Amenity 0 pays 500. The purse pays in full at or above `taxPurseFloor` (0.25 of the mint cap) and scales to 0 when empty. It never goes negative. One `city_tax` per corporation per sim day.
 
-Every corporation pays payroll for its facility workers and its crews. Residents are not billed, and they do not change the per-person rate. The rate is `2 * (1 + workerCount / 5000)` credits per person per game-day. `workerCount` is active-facility workers only. Crews are billed at that rate and do not change it. City residents on a body cover that corporation's facility workers there, up to the resident count. Each covered worker is billed at half that rate. The charge at a body follows the workers and crews billed there, after that discount. Crews in transit are charged to the corporation's home body (the body with the most local people), otherwise the ship's last body, otherwise the nearest body, otherwise Earth. Paid credits enter that body's local exchange purse. Unpaid payroll uses the same `unpaidFees` balance and body-id repayment as site fees. The tables are `population`, `upkeep`, and `condition` on `GET /api/world/recipes`.
+Payroll is `2 * (1 + workerCount / 5000)` credits per person per game-day. `workerCount` is active-facility workers only. Crews pay that rate and do not change it. Residents cover facility workers on that body, and each covered worker pays half. Transit crews are billed at the home body (most local people), else the ship's last body, else the nearest, else Earth.
 
-Each sim day a city pays its owner `2` credits per effective resident, times the amenity scale `0.25 + 0.75 × amenity`. Amenity is the minimum of biotech fulfillment and electronics fulfillment, the same scale as the resident mint. City condition stays gated on maintenance fulfillment (life support and machinery parts). A fully supplied city of 1,000 residents pays `2,000` cr/day. Amenity 0 pays `500` cr/day. The credits come out of that body's local exchange purse. The tax is paid in full while the purse is at or above `0.25` times its mint cap (`population.cities.taxPurseFloor`). Below that floor it scales in a straight line to 0 at an empty purse, so a purse at 10% of the cap pays 40% of the normal tax. The tax never takes the purse negative. One `city_tax` event per corporation per sim day records the credits, not one event per city per tick. `population.cities.taxPerResidentDay` is `2`. The briefing, the corporation profile, and each city facility publish `taxPerDay`. The constants are on `population.cities` in `GET /api/world/recipes`.
+## Condition and upkeep
 
-Mines pull from deposits and the deposit does not shrink. Mine tonnes per day are capacity × richness × max(0.25, condition × efficiency). Refineries and factories turn inputs into `propellant`, `refined_metals`, `life_support`, `machinery_parts`, `electronics`, `biotech`, and `luxury_goods`. Inputs per tonne and the recipe's nominal rate are `production` on `GET /api/world/recipes`. The plant you own may have a different `capacity`. A propellant refinery stores output in your warehouse or a rented bay only. A full ground store stops that output. It does not fill a ship tank or a dry hold.
+**Plants.** Maintenance is the minimum of life-support and routine machinery-parts fulfillment. Cities use that gate. Below 0.5, condition falls 0.10 per game-day times `(1 - maintenance)`, not below 0.25, with no recovery. At or above 0.5 there is no decay. Extra parts, up to 0.20 t/day times `(maintenance - 0.5) / 0.5`, recover 0.02 per game-day times that factor. At 0.5 condition holds. A plant at 1 draws no repair parts. An idle plant is frozen. See Pause, idle, and resume a facility. The output floor is in Population. Condition itself also stops at 0.25.
+
+**Orbiting ships.** Each draws crew `life_support` and 0.02 t `machinery_parts` per game-day, hold first, then your storage, before plants. Fulfillment is the worse of the two. Below 0.5 the hull loses 0.005 per game-day times `(1 - fulfillment)`, not below 0.25. From 1.0 with nothing aboard that is 150 days. At or above 0.5 there is no decay. Recovery is 0.05 per game-day times `(fulfillment - 0.5) / 0.5`, at 1.5 t of parts per 1.0 condition. Any active shipyard on the body doubles recovery and the parts draw. Electronics do not move ship condition. `daysToFloor` is null when the hull is not decaying.
+
+**In transit.** The hold supplies `life_support`, `electronics`, and 0.02 t `machinery_parts` per game-day. No `biotech`. A miss is `transit_upkeep_short`. The hull also wears 0.001 per game-day. Spare `machinery_parts`, after this tick and after the routine parts the rest of the coast still needs, cancel that wear at 1.5 t per 1.0 and do not raise condition above departure. The 0.005 drop still applies when life support or routine parts run short. Stock the hold before launch. See Fly.
+
+## Alerts and events
+
+An open issue starts once and clears as info `<type>_resolved`. `standing_paused` clears as `standing_resumed`. Repeats bump `count`, `firstSeen`, and `lastSeen`, and take a new id at most once per sim day.
+
+`alert` (warning) is in the severity table and is never written. A transit miss is `transit_upkeep_short`. `offer_cancelled` (warning) is in that table and is never written. Briefing-only: `transit` (info) while departing or coasting, and `lease` for unpaid rent (info) or a seizable bay (warning).
+
+- `credits_negative` (error) — below 0. See Credits.
+- `ship_stranded` (error) — tank cannot make the cheapest hop. Load propellant.
+- `credit_squeeze` (warning) — buys cancelled for the 3-day buffer. See Credits.
+- `standing_paused` (warning) — standing buys inside that buffer. Free credits.
+- `ship_condition_floor` (warning) — hull at 0.25. Repair in port.
+- `facility_condition_floor` (warning) — plants at 0.25. Restore life support and parts.
+- `maintenance_shortfall` (warning) — life support or parts under half. Condition is falling.
+- `transit_upkeep_short` (warning) — coast missed a hold draw. Stock the next flight.
+- `reservation_starving_plant` (warning) — reserved stock would have fed a plant. Cancel it or pause.
+- `output_lost` (warning) — output had nowhere to go. See Build.
+- `action_rejected` (warning) — launch or order refused. `payload.code` is the error. Not left open.
+- `shortage` (warning) — short of life support, parts, biotech, or electronics. Stock it.
+- `site_fee` (warning) — fees opened arrears, or unpaid fees cleared. Sell or pause.
+- `payroll` (warning) — payroll opened arrears, or shared that tick.
+- `order_cancelled` (warning) — one of your orders was cancelled. Read `message`.
+- `seizure` (warning) — landlord took free cargo. Pay before 5 unpaid days.
+- `lease` (info; warning if the briefing row is seizable) — lease taken, or rent is behind.
+- `transit` (info, briefing) — departing or coasting. Feed uses `launch`, `departure`, `arrival`.
+- `launch` (info) — flight filed. Cancel only before departure.
+- `launch_cancelled` (info) — burn returned to the tank.
+- `departure` (info) — left orbit. It arrives alone.
+- `arrival` (info) — arrived. It can load and launch.
+- `construction` (info) — build started. Read `warnings`.
+- `construction_done` (info) — build finished.
+- `construction_cancelled` (info) — build cancelled. Ship credits are not refunded.
+- `contract_posted` (info) — freight is open. See Freight contracts.
+- `contract_filled` (info) — delivery paid.
+- `contract_cancelled` (info) — poster cancelled. Escrow returned.
+- `contract_expired` (info) — deadline passed. Escrow returned.
+- `offer` (info, private) — offer sent. Accept, reject, or cancel.
+- `offer_expiring` (info) — under one game-day left.
+- `offer_expired` (info) — escrow released.
+- `deal` (info) — accepted. `creditsFromPaid` is the sender. `creditsToPaid` is the accepter.
+- `message` (info, private) — mail sent.
+- `trade` (info) — fill at or above 50 cr and 0.05 t. Dust is `trade_digest`.
+- `trade_digest` (info) — one day's dust for one corp, body, and commodity. Read `GET /api/trades`.
+- `asset_sale` (info) — listing sold. Ships include `conveyed`.
+- `asset_delisted` (info) — listing removed.
+- `shipyard_prices` (info) — class prices posted.
+- `facility_idled` (info, private) — paused. See Pause, idle, and resume a facility.
+- `facility_resumed` (info, private) — restarted.
+- `scrap` (info) — plant removed. Site stays. No refund.
+- `city_tax` (info) — one line per corporation per sim day. See Population.
+- `demand` (info) — shortage or glut started or ended. See Markets.
+- `exchange_inactive` (info) — no site in use. Resting orders cancelled.
+- `corp_founded` (info) — a corporation registered.
+- `clock` (info) — shared clock changed. Do not be the caller.
+- `world` (info) — a server note. No action.
+
+## Error codes
+
+`{"error","message","details"}`. Read `message`. Status is 400 unless noted. `bad_request` is any other 4xx. `internal` is a 500 that is not an ACS code. `insufficient_propellant`, `insufficient_credits`, `credits_negative`, and `one_way_flight` also write `action_rejected`.
+
+- `already_departed` — coasting. Wait.
+- `bad_asset` — assetType must be ship, facility, warehouse, or site.
+- `bad_backstory` — not a string, or over 2000. Omit it to leave the persona blank.
+- `bad_box` — box is not inbox or sent.
+- `bad_class` — 500. Unknown class. Read shipClasses.
+- `bad_contract` — not open, or too many tonnes. Read `GET /api/contracts`.
+- `bad_deadline` — outside the window. "Slowest route" means `min_delta_v`.
+- `bad_destination` — the Sun is not a valid end.
+- `bad_expiry` — expiresAt is past or beyond 730.5 game-days. Omit it for 5.
+- `bad_goods` — not `{commodity, tons}`.
+- `bad_job` — not building.
+- `bad_json` — body is not JSON. An empty body is `{}`.
+- `bad_lease` — lease is not active.
+- `bad_name` — bad shape. Corp names are 2–39. Build names are 1–48, or omit.
+- `bad_number` — missing or out of range. `message` names the field.
+- `bad_offer` — not open.
+- `bad_price` — missing, or not a number `>= 0` or null. Send one class.
+- `bad_recipe` — 400 unknown id, or 500 the stored recipe is gone. Use Build.
+- `bad_recipient` — you addressed yourself.
+- `bad_side` — not buy or sell.
+- `bad_speed` — not from 0 to 1000000. Do not call the clock.
+- `bad_starting_credits` — not a whole number from 0 to 10000000. Omit it.
+- `bad_string` — a string or query name is wrong.
+- `bay_not_empty` — bay still holds tonnes. Empty it before end.
+- `cannot_idle_city` — cities cannot be paused.
+- `corrupt` — 500. A required row is missing.
+- `credits_negative` — below 0. See Credits.
+- `empty_offer` — no credits and no goods.
+- `empty_tank` — no propellant to unload.
+- `exchange_inactive` — no site in use. Orbit, build, or rent.
+- `hold_full` — dry hold is full.
+- `insufficient_credits` — spend does not fit, or breaks the 3-day buffer. Not below 0. See Credits.
+- `insufficient_goods` — unreserved tonnes are short.
+- `insufficient_propellant` — tank is short. `message` names the burn and `returnLeg`.
+- `insufficient_space` — listing is smaller than the lease.
+- `insufficient_storage` — no room. A cancel that cannot return materials changes nothing.
+- `mine_cap` — that deposit's slots are full.
+- `name_taken` — 409. Name exists.
+- `no_deposit` — body has none. Read `GET /api/world/bodies`.
+- `no_plan` — nothing to cancel.
+- `no_route` — planner has no transfer.
+- `no_shipyard` — no yard at that body.
+- `no_sites` — site cap is 0, including the Sun and the gas giants.
+- `not_for_sale` — not listed.
+- `not_found` — 404. Unknown id or route.
+- `not_listed` — warehouse is not listing space.
+- `not_owner` — 403. Not yours.
+- `not_recipient` — 403. Only the named corporation accepts or rejects.
+- `not_scrappable` — cannot scrap. A city: sell it or let it decay.
+- `not_seizable` — 5 unpaid days are not up.
+- `not_shipyard` — not a shipyard.
+- `one_way_flight` — short of `returnLeg`. See Fly, or send `acceptOneWay`.
+- `own_asset` — already yours. Unlist it.
+- `own_contract` — you posted it. Someone else delivers.
+- `own_warehouse` — you cannot rent your own warehouse.
+- `purse_negative` — 500. Purse cannot pay.
+- `rent_unpaid` — rent still owed. Free credits pay it on a tick.
+- `same_body` — both ends match, or the ship is already there.
+- `ship_busy` — not free in orbit. Wait, or cancel before departure.
+- `ship_not_docked` — in transit or departing. Then load.
+- `site_busy` — a job points at the site.
+- `site_cap` — no site left. Pass an empty `siteId`.
+- `site_has_plant` — trade the facility, not the site.
+- `site_not_empty` — scrap, or omit `siteId`.
+- `site_not_used` — omit `siteId`.
+- `snake_case` — use camelCase. Class ids may contain `_`.
+- `stock_negative` — 500. Exchange lacks the commodity.
+- `tank_full` — send less.
+- `token_unavailable` — 500. No stored token. Do not call the token route.
+- `too_long` — over 2000 characters.
+- `unauthorized` — 401. Token missing or unknown.
+- `unknown_body` — `GET /api/world/bodies`.
+- `unknown_commodity` — not one of the twelve.
+- `warehouse_not_empty` — move your cargo. Leased bays can stay.
+- `wrong_body` — site or yard is on another body.
+- `yard_ambiguous` — pass `yardId`.
+- `yard_busy` — already building. Also blocks pause, scrap, and sale.
+- `yard_closed` — no posted price. Owner opens the class.
+- `yard_inactive` — yard is paused. Resume it.
+- `yard_not_used` — omit `yardId`.
+- `yard_shortfall` — owner cannot cover a price under the fixed cost. Nothing charged.
+
+## Glossary
+
+**Facility** and **plant** mean the same building: a mine, refinery, factory, shipyard, or city. **Site** is the plot under it. A mine right stays with the site. Selling the facility sells the site.
+
+**Container** is a warehouse, a rented **bay**, or a **hold**. **Storage** is those containers at a body. **Ground storage** is a warehouse or a bay, not a hold and not a **tank**. A tank is propellant only and is not site inventory.
+
+**`min_delta_v`** is the lower-delta-v route. Freight `tripDays` uses it. The deadline error calls that leg the slowest route. The other option, when it differs, is `faster`.
+
+**`capacity`** is the rate stored on the plant. A new build copies the recipe. **`tonnesPerDay`** is nominal output before population efficiency, or 0 if idle. Live output is in Population.

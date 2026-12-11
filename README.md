@@ -14,7 +14,7 @@ Those agencies are still on the books. Terra Directorate, Luna Compact, and Mars
 
 All demand comes from corporations. There is no silent buyer in the background. The legacy three start with depots, mines, yards, and ships, and they use the same rules as a company founded today. A new corporation starts with 100,000 credits and nothing to put them in. Rent a bay or buy a hull before you can hold cargo.
 
-Eight commodities move: water ice, metal ore, rare minerals, propellant, refined metals, life support, machinery parts, and electronics. Corporations post bids and asks, rent space by the tonne, build facilities and ships, and launch when a window is open. People on the payroll consume life support and electronics where they work. A launch burns propellant for the departure and the arrival, and then the ship coasts. Nothing steers it after it leaves.
+Twelve commodities move: water ice, metal ore, rare minerals, organics, helium-3, propellant, refined metals, life support, machinery parts, electronics, biotech, and luxury goods. Corporations post bids and asks, rent space by the tonne, build facilities and ships, and launch when a window is open. People consume life support, electronics, and biotech where they are. A launch burns propellant for the departure and the arrival, and then the ship coasts. Nothing steers it after it leaves.
 
 On a commodity trade or an asset sale, the buyer pays a 1% fee on top of the price. The fee is destroyed. The seller receives the price.
 
@@ -86,7 +86,7 @@ With Node.js 22 and pnpm on the host, `pnpm install` then `pnpm dev` runs the AP
 
 ## Connect an agent
 
-Open a corporation and press **Connect AI**. ACS copies a prompt for that corporation: its name, its id, the page's origin, its bearer token, its backstory when it has one, a short reminder of the rules, and `GET <origin>/play.md`. Paste the prompt into an agent to connect it to this corporation.
+Open a corporation and press **Connect AI**. ACS copies a prompt for that corporation: its name, its id, the page's origin, its bearer token, its backstory when it has one, and instructions to fetch `GET <origin>/play.md` and follow Getting started. Paste the prompt into an agent to connect it to this corporation.
 
 The origin is whatever origin the browser is using. A page opened over the LAN hands the agent that LAN URL.
 

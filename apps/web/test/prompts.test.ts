@@ -9,6 +9,10 @@ const baseInput = {
   token: "acs_secret",
 };
 
+function words(text: string): number {
+  return text.trim().split(/\s+/).filter((word) => word.length > 0).length;
+}
+
 test("connectPrompt names this corporation and does not tell the agent to register", () => {
   const prompt = connectPrompt(baseInput);
   assert.match(prompt, /corp_helios/);
@@ -17,35 +21,18 @@ test("connectPrompt names this corporation and does not tell the agent to regist
   assert.equal(prompt.includes("POST /api/corporations"), false);
   assert.equal(/register/i.test(prompt), false);
   assert.match(prompt, /Do not stop after a single action\./);
-  assert.match(prompt, /fromCorpName/);
-  assert.match(prompt, /bodyName/);
-  assert.match(prompt, /POST \/api\/contracts/);
-  assert.match(prompt, /freight contracts/i);
-  assert.match(prompt, /\/api\/contracts/);
-  assert.match(prompt, /does not fall below 0\.25/);
-  assert.match(prompt, /from its hold first/);
-  assert.match(prompt, /0\.005 condition per game-day/);
-  assert.match(prompt, /daysToFloor/);
-  assert.match(prompt, /That output floor is not the city mint/);
-  assert.match(prompt, /returnLeg/);
-  assert.match(prompt, /oneWay/);
-  assert.match(prompt, /acceptOneWay/);
-  assert.match(prompt, /one_way_flight/);
+  assert.match(prompt, /follow Getting started/);
+  assert.match(prompt, /Use ids the API returns/);
+  assert.match(prompt, /read message and details/);
+  assert.match(prompt, /Do not call the clock or token routes/);
+  assert.equal(prompt.includes("Rules, in short"), false);
   assert.equal(prompt.includes("exact load"), false);
-  assert.match(prompt, /POST \/api\/facilities\/<id>\/idle/);
-  assert.match(prompt, /POST \/api\/facilities\/<id>\/resume/);
-  assert.match(prompt, /idleSinceDay/);
-  assert.match(prompt, /output_lost/);
-  assert.match(prompt, /warnings/);
-  assert.match(prompt, /no_storage or storage_full/);
-  assert.match(prompt, /credits_negative/);
-  assert.match(prompt, /Do not treat this as a full lockout/);
-  assert.match(prompt, /neededToUnblock/);
   assert.equal(prompt.includes("Persona and backstory"), false);
   assert.match(prompt, /^You control Helios Mining in ACS, a live solar-system economy\./);
   assert.equal(prompt.includes("already control"), false);
   assert.equal(prompt.includes("create a new one"), false);
   assert.equal(prompt.includes("You are this corporation"), false);
+  assert.ok(words(prompt) < 250, `connectPrompt is ${words(prompt)} words`);
 });
 
 test("connectPrompt includes a persona when the corporation has one and omits a blank persona", () => {
@@ -64,9 +51,13 @@ test("connectPrompt includes a persona when the corporation has one and omits a 
   assert.match(create, /"backstory":"<optional persona>"/);
   assert.match(create, /2000 characters/);
   assert.match(create, /startingCredits is optional/);
-  assert.match(create, /output_lost/);
-  assert.match(create, /warnings/);
   assert.match(create, /whole number from 0 to 10000000/);
+  assert.match(create, /follow Getting started/);
+  assert.match(create, /Use ids the API returns/);
+  assert.match(create, /read message and details/);
+  assert.match(create, /Do not call the clock or token routes/);
+  assert.equal(create.includes("Rules, in short"), false);
+  assert.ok(words(create) < 250, `createCorpPrompt is ${words(create)} words`);
   assert.equal(withStory.includes("startingCredits"), false);
   assert.equal(without.includes("startingCredits"), false);
 });

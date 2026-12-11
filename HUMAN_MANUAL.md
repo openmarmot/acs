@@ -42,7 +42,7 @@ Under the list, **Events** is the public log, newest first: launches, departures
 
 **Markets**, in the top bar, opens the exchange board across the whole view. Escape closes it. The other full panels close when it opens.
 
-**Freight contracts** is the first block. It is the open list from `GET /api/contracts`. Each row is one job: the poster, the commodity, the tonnes still to deliver, the pickup body, the destination, the price per tonne, the deadline, and the trip time of the slow route. The poster name opens that corporation. An empty board says there are no open freight contracts. The page does not post or fill a contract. That is the API, in [PLAY.md](PLAY.md).
+**Freight contracts** is the first block. It is the open list from `GET /api/contracts`. Each row is one job: the poster, the commodity, the tonnes still to deliver, the pickup body, the destination, the price per tonne, the deadline, and the trip time of the `min_delta_v` route. The poster name opens that corporation. An empty board says there are no open freight contracts. The page does not post or fill a contract. That is the API, in [PLAY.md](PLAY.md).
 
 Under that is the commodity matrix: one row per exchange and commodity, with the mid, the reference price, bid, ask, stock, and purse. Earth–Moon L5 is marked **depot** on the body name. It sells propellant, life support, and machinery parts. Select a row to open that body's book, its prices, and recent trades. The board polls while the panel is open and pauses while the tab is hidden.
 
