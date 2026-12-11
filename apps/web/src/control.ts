@@ -1997,6 +1997,7 @@ export interface ConstructResult {
   completesAt: number;
   creditsPaid: number;
   name: string | null;
+  warnings: string[];
 }
 
 export interface CancelConstructResult {
@@ -2328,12 +2329,16 @@ export function parseConstructResult(value: unknown): ConstructResult | null {
   const completesAt = asNumber(row.completesAt);
   const creditsPaid = asNumber(row.creditsPaid);
   if (!id || completesAt == null || creditsPaid == null) return null;
-  return { id, completesAt, creditsPaid, name: asString(row.name) };
+  const warnings = asArray(row.warnings)
+    .map((item) => (typeof item === "string" ? item.trim() : ""))
+    .filter((item) => item !== "");
+  return { id, completesAt, creditsPaid, name: asString(row.name), warnings };
 }
 
 export function constructResultNote(result: ConstructResult, completesIso: string): string {
   const named = result.name ? ` Name ${result.name}.` : "";
-  return `Started ${result.id}.${named} Credits charged ${formatCredits(result.creditsPaid)} cr. Completes ${completesIso}.`;
+  const warning = result.warnings.length > 0 ? ` ${result.warnings.join(" ")}` : "";
+  return `Started ${result.id}.${named} Credits charged ${formatCredits(result.creditsPaid)} cr. Completes ${completesIso}.${warning}`;
 }
 
 export function parseCancelConstruct(value: unknown): CancelConstructResult | null {
