@@ -1404,7 +1404,7 @@ describe("acs world", () => {
       forSale: null,
     });
     expect(mined.json().condition).toBeCloseTo(LEGACY_FACILITY_CONDITION["Terra Directorate"] ?? 0, 6);
-    expect(mined.json().tonnesPerDay).toBeCloseTo(18 * 0.2 * 0.45, 4);
+    expect(mined.json().nominalTonnesPerDay).toBeCloseTo(18 * 0.2 * 0.45, 4);
     expect(mined.json().events).toEqual([]);
     expect(mined.body).not.toMatch(/token/);
 
@@ -1416,10 +1416,10 @@ describe("acs world", () => {
       active: true,
     });
     expect(refined.json().condition).toBeCloseTo(0.45, 6);
-    expect(refined.json().tonnesPerDay).toBeCloseTo(8 * 0.45, 4);
+    expect(refined.json().nominalTonnesPerDay).toBeCloseTo(8 * 0.45, 4);
     const shipyard = await ctx.app.inject({ method: "GET", url: `/api/facilities/${yard.id}` });
     expect(shipyard.json().output).toBeNull();
-    expect(shipyard.json().tonnesPerDay).toBeNull();
+    expect(shipyard.json().nominalTonnesPerDay).toBeNull();
     expect(shipyard.json().productionNote).toMatch(/shipyard/i);
 
     const station = await ctx.app.inject({ method: "GET", url: `/api/warehouses/${depot.id}` });
@@ -1742,11 +1742,11 @@ describe("acs world", () => {
     const listed = profile.facilities.find((row: { name: string }) => row.name === "Peak Electrolysis");
     expect(listed.capacity).toBe(6);
     expect(listed.condition).toBeCloseTo(0.5, 6);
-    expect(listed.tonnesPerDay).toBeCloseTo(3, 4);
+    expect(listed.nominalTonnesPerDay).toBeCloseTo(3, 4);
     const detail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${listed.id}` });
     expect(detail.json().capacity).toBe(6);
     expect(detail.json().condition).toBeCloseTo(0.5, 6);
-    expect(detail.json().tonnesPerDay).toBeCloseTo(3, 4);
+    expect(detail.json().nominalTonnesPerDay).toBeCloseTo(3, 4);
     const cancelled = await ctx.app.inject({ method: "DELETE", url: `/api/orders/${sell.json().id}`, headers: auth(token) });
     expect(cancelled.statusCode).toBe(200);
     const freed = (await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(token) })).json();
@@ -4213,7 +4213,7 @@ describe("local exchange", () => {
     });
     const facilityRoute = schema.json().routes.find((route: { path: string }) => route.path === "/api/facilities/:id");
     expect(facilityRoute.exampleResponse.condition).toBe(0.5);
-    expect(facilityRoute.exampleResponse.tonnesPerDay).toBe(3);
+    expect(facilityRoute.exampleResponse.nominalTonnesPerDay).toBe(3);
     const market = schema.json().routes.find((route: { method: string; path: string }) => route.method === "GET" && route.path === "/api/markets/:bodyId");
     expect(market.exampleResponse.commodities.water_ice.referencePrice).toBe(80);
     expect(market.exampleResponse.commodities.water_ice.asks[0].ownerName).toBe("Local Exchange");
@@ -5369,7 +5369,7 @@ describe("organics, helium-3, and biotech", () => {
     const detail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${extractor.id}` });
     expect(detail.json()).toMatchObject({ kind: "extractor_organics", output: "organics", capacity: 10 });
     expect(detail.json().condition).toBeCloseTo(0.45, 6);
-    expect(detail.json().tonnesPerDay).toBeCloseTo(10 * 0.9 * 0.45, 4);
+    expect(detail.json().nominalTonnesPerDay).toBeCloseTo(10 * 0.9 * 0.45, 4);
     const right = ctx.sim.db.prepare("SELECT mine_right FROM sites WHERE facility_id = ?").get(extractor.id) as { mine_right: string };
     expect(right.mine_right).toBe("organics");
     const moonRare = ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = 'moon' AND kind = 'mine_rare'").get() as { n: number };
@@ -5434,7 +5434,7 @@ describe("organics, helium-3, and biotech", () => {
     ctx.sim.advance(4 * 86400);
     const marsFac = (ctx.sim.db.prepare("SELECT facility_id FROM sites WHERE id = ?").get(marsSite) as { facility_id: string }).facility_id;
     const marsDetail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${marsFac}` });
-    expect(marsDetail.json().tonnesPerDay).toBeCloseTo(2, 4);
+    expect(marsDetail.json().nominalTonnesPerDay).toBeCloseTo(2, 4);
     expect(marsDetail.json().output).toBe("organics");
     const scrapped = await ctx.app.inject({
       method: "POST",
@@ -5466,7 +5466,7 @@ describe("organics, helium-3, and biotech", () => {
     const moonFac = (ctx.sim.db.prepare("SELECT facility_id, mine_right FROM sites WHERE id = ?").get(moonSite) as { facility_id: string; mine_right: string });
     expect(moonFac.mine_right).toBe("helium_3");
     const moonDetail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${moonFac.facility_id}` });
-    expect(moonDetail.json().tonnesPerDay).toBeCloseTo(0.45, 4);
+    expect(moonDetail.json().nominalTonnesPerDay).toBeCloseTo(0.45, 4);
     expect(moonDetail.json().output).toBe("helium_3");
     const moonScrap = await ctx.app.inject({
       method: "POST",
@@ -6010,7 +6010,7 @@ describe("output floor", () => {
     expect(heldTons(ctx, "Mid Pit", "deimos", "metal_ore")).toBeCloseTo(10 * deimosRich * outputFactor(0.5, outputEfficiency(0, 0)) * days, 4);
 
     const mineDetail = await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_floor_mine" });
-    expect(mineDetail.json().tonnesPerDay).toBeCloseTo(10 * ceresRich * OUTPUT_FLOOR, 4);
+    expect(mineDetail.json().nominalTonnesPerDay).toBeCloseTo(10 * ceresRich * OUTPUT_FLOOR, 4);
     expect(mineDetail.json().productionNote).toMatch(/max\(0\.25, condition × efficiency\)/);
     expect(mineDetail.json().productionNote).toMatch(/richness/);
     const refineryDetail = await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_healthy_refinery" });
@@ -6019,7 +6019,7 @@ describe("output floor", () => {
     const cityDetail = await ctx.app.inject({ method: "GET", url: "/api/facilities/fac_floor_hab" });
     expect(cityDetail.json().productionNote).toMatch(/does not produce a commodity/i);
     expect(cityDetail.json().productionNote).not.toMatch(/max\(0\.25/);
-    expect(cityDetail.json().tonnesPerDay).toBeNull();
+    expect(cityDetail.json().nominalTonnesPerDay).toBeNull();
 
     const rules = await ctx.app.inject({ method: "GET", url: "/api/world/recipes" });
     const efficiency = rules.json().population.efficiency;
@@ -6490,7 +6490,7 @@ describe("facility maintenance and legacy condition", () => {
     expect(built.condition).toBeCloseTo(1, 6);
     const detail = await ctx.app.inject({ method: "GET", url: `/api/facilities/${built.id}` });
     expect(detail.json().condition).toBeCloseTo(1, 6);
-    expect(detail.json().tonnesPerDay).toBeCloseTo(8, 4);
+    expect(detail.json().nominalTonnesPerDay).toBeCloseTo(8, 4);
   });
 });
 

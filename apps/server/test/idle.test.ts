@@ -118,7 +118,7 @@ describe("facility idle and resume", () => {
     expect(before.statusCode, before.body).toBe(200);
     expect(before.json().active).toBe(true);
     expect(before.json().idleSinceDay).toBeNull();
-    expect(before.json().tonnesPerDay).toBeCloseTo(4.8, 4);
+    expect(before.json().nominalTonnesPerDay).toBeCloseTo(4.8, 4);
     expect(before.json().dailyFee).toBe(runningFee);
     expect(before.json().idleDailyFee).toBe(SITE_FEE_BASE);
     expect(before.json().runningDailyFee).toBe(runningFee);
@@ -131,7 +131,7 @@ describe("facility idle and resume", () => {
     const idled = idle.json();
     expect(idled.active).toBe(false);
     expect(idled.idleSinceDay).toBe(Math.floor(ctx.sim.simTime / 86400));
-    expect(idled.tonnesPerDay).toBe(0);
+    expect(idled.nominalTonnesPerDay).toBe(0);
     expect(idled.dailyFee).toBe(SITE_FEE_BASE);
     expect(idled.condition).toBeCloseTo(0.6, 6);
     const savedAt = plantRow(ctx, fac).idle_since;
@@ -168,10 +168,10 @@ describe("facility idle and resume", () => {
       facilityKind: "refinery_propellant",
       runningDailyFee: runningFee,
     });
-    const listed = (brief.json().sites as Array<{ bodyId: string; facilities: Array<{ active: boolean; idleSinceDay: number; tonnesPerDay: number; dailyFee: number }> }>).find(
+    const listed = (brief.json().sites as Array<{ bodyId: string; facilities: Array<{ active: boolean; idleSinceDay: number; nominalTonnesPerDay: number; dailyFee: number }> }>).find(
       (row) => row.bodyId === "ceres",
     );
-    expect(listed?.facilities[0]).toMatchObject({ active: false, tonnesPerDay: 0, dailyFee: SITE_FEE_BASE, idleSinceDay: idled.idleSinceDay });
+    expect(listed?.facilities[0]).toMatchObject({ active: false, nominalTonnesPerDay: 0, dailyFee: SITE_FEE_BASE, idleSinceDay: idled.idleSinceDay });
 
     const profile = await ctx.app.inject({ method: "GET", url: `/api/corporations/${owner.id}` });
     const card = (profile.json().facilities as Array<{ id: string; active: boolean; idleSinceDay: number }>).find((row) => row.id === fac);
@@ -212,7 +212,7 @@ describe("facility idle and resume", () => {
     expect(resume.json().active).toBe(true);
     expect(resume.json().idleSinceDay).toBeNull();
     expect(resume.json().dailyFee).toBe(runningFee);
-    expect(resume.json().tonnesPerDay).toBeCloseTo(4.8, 4);
+    expect(resume.json().nominalTonnesPerDay).toBeCloseTo(4.8, 4);
     const repeat = await ctx.app.inject({ method: "POST", url: `/api/facilities/${fac}/resume`, headers: auth(owner.token), payload: {} });
     expect(repeat.statusCode, repeat.body).toBe(200);
     expect(eventCount(ctx, owner.id, "facility_resumed")).toBe(1);

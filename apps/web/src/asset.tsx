@@ -40,7 +40,7 @@ interface AssetDetail {
   runningDailyFee?: number | null;
   output: string | null;
   inputs: Record<string, number>;
-  tonnesPerDay: number | null;
+  nominalTonnesPerDay: number | null;
   residents?: number;
   luxuryNeedPerDay?: number;
   luxuryFulfillment?: number;
@@ -74,9 +74,9 @@ function formatInputs(inputs: Record<string, number> | undefined): string {
 
 function formatRate(detail: AssetDetail): string | null {
   if (detail.assetType !== "facility") return null;
-  if (detail.tonnesPerDay == null) return "none";
+  if (detail.nominalTonnesPerDay == null) return "none";
   const out = detail.output ? detail.output.replaceAll("_", " ") : "output";
-  return `${formatTons(detail.tonnesPerDay)} t/day ${out}`;
+  return `${formatTons(detail.nominalTonnesPerDay)} t/day ${out}`;
 }
 
 function endpoint(asset: AssetRef): string {

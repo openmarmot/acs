@@ -359,7 +359,7 @@ interface CorpLocation {
     runningDailyFee: number;
     askPrice: number | null;
     capacity: number;
-    tonnesPerDay: number | null;
+    nominalTonnesPerDay: number | null;
     output: string | null;
     residents?: number;
   }>;
@@ -504,7 +504,74 @@ export function neededToUnblock(credits: number): number {
 
 /** One sentence for every negative-credit refusal and for the credits_negative event. */
 export function creditsNegativeMessage(credits: number): string {
-  return `Can't spend: credits are ${credits}. Buys, builds, credit offers and new contracts are paused until credits are above 0. Selling, cancelling orders, and all market and briefing reads still work.`;
+  return `Can't spend: credits are ${credits}. Buys, builds, asset purchases, credit offers, and new contracts are paused until credits are above 0. Selling, cancelling orders, and all market and briefing reads still work.`;
+}
+
+/** Player-facing tonnes. Same rounding as `tons()`, without trailing zeros. */
+export function formatTonnes(n: number): string {
+  const rounded = tons(n);
+  if (Number.isInteger(rounded)) return String(rounded);
+  return rounded.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+export function insufficientPropellantMessage(args: {
+  kind: string;
+  fromName: string;
+  toName: string;
+  propellantBurn: number;
+  deltaV: number;
+  hullTons: number;
+  cargoTons: number;
+  effectiveIspS: number;
+  condition: number;
+  classIsp: number;
+  returnLeg: number;
+  tankTons: number;
+  tankCapacity: number;
+  shortfall: number;
+  shipId: string;
+}): string {
+  return `The ${args.kind} route from ${args.fromName} to ${args.toName} needs ${args.propellantBurn.toFixed(2)} t of tank propellant for ${args.deltaV.toFixed(2)} km/s (hull ${args.hullTons} t + cargo ${args.cargoTons.toFixed(2)} t, effective Isp ${args.effectiveIspS.toFixed(0)} s at condition ${(args.condition * 100).toFixed(0)}%, class Isp ${args.classIsp} s). This leg burns ${args.propellantBurn.toFixed(2)} t. Fuel you carry beyond that is extra mass, but you'll need ${args.returnLeg.toFixed(2)} t to return; see \`returnLeg\`. The tank has ${args.tankTons.toFixed(2)} t of ${args.tankCapacity} t, short ${formatTonnes(args.shortfall)} t. Load propellant or unload cargo, or POST again with preference "faster" or "min_delta_v". GET /api/ships/${args.shipId}/quote quotes this without burning.`;
+}
+
+export function oneWayFlightMessage(
+  toName: string,
+  outlook: {
+    tankAfterArrival: number;
+    returnLeg: number;
+    destinationFuel: {
+      exchangeActive: boolean;
+      exchangeStock: number;
+      corpAsks: number;
+      refineries: number;
+      depot: boolean;
+    };
+  },
+): string {
+  const fuel = outlook.destinationFuel;
+  const arrive = outlook.tankAfterArrival.toFixed(2);
+  const need = outlook.returnLeg.toFixed(2);
+  const sale = fuel.exchangeActive
+    ? `The ${toName} exchange has ${fuel.exchangeStock.toFixed(2)} t for sale`
+    : `${toName} has no active exchange, so its ${fuel.exchangeStock.toFixed(2)} t of exchange stock is not for sale`;
+  const corps = fuel.corpAsks > 1e-9 ? `, and corporations list ${fuel.corpAsks.toFixed(2)} t` : "";
+  const plants =
+    fuel.refineries > 0
+      ? ` ${fuel.refineries} propellant ${fuel.refineries === 1 ? "refinery is" : "refineries are"} there.`
+      : " No propellant refinery is there.";
+  const depot = fuel.depot ? ` ${toName} is a depot.` : "";
+  return `You'd arrive with ${arrive} t and need ${need} t to return. ${sale}${corps}.${plants}${depot} Pass "acceptOneWay": true to launch this one-way flight, or load more propellant or pick a nearer body.`;
+}
+
+export function outputLostMessage(
+  name: string,
+  body: string,
+  tonsLost: number,
+  commodity: string,
+  reason: "no_storage" | "storage_full",
+): string {
+  const where = reason === "storage_full" ? "storage is full" : "no storage";
+  return `${name} at ${body} lost ${tonsLost} t of ${commodity} today: ${where}. Build a warehouse, rent a bay, or idle the facility.`;
 }
 
 export function creditBlockDetails(
@@ -2767,10 +2834,27 @@ export class Simulation {
     const option = solved.options.find((row) => row.kind === leg.kind) ?? solved.options[0]!;
     const outlook = this.flightOutlook(ship, ship.body_id, solved.toBodyId, leg);
     if (!leg.feasible) {
+      const perf = this.shipPerformance(ship);
       throw new ApiError(
         400,
         "insufficient_propellant",
-        `The ${leg.kind} route from ${this.bodyName(ship.body_id)} to ${this.bodyName(solved.toBodyId)} needs ${leg.propellantBurn.toFixed(2)} t of tank propellant for ${leg.deltaV.toFixed(2)} km/s (hull ${ship.dry_mass_tons} t + cargo ${solved.cargo.toFixed(2)} t, effective Isp ${leg.effectiveIspS.toFixed(0)} s at condition ${(this.shipPerformance(ship).condition * 100).toFixed(0)}%, class Isp ${ship.isp_s} s). This leg burns ${leg.propellantBurn.toFixed(2)} t. Fuel you carry beyond that is extra mass, but you'll need ${outlook.returnLeg.toFixed(2)} t to return; see \`returnLeg\`. The tank has ${ship.tank_tons.toFixed(2)} t of ${ship.tank_capacity} t. Load propellant or unload cargo, or POST again with preference "faster" or "min_delta_v". GET /api/ships/${ship.id}/quote quotes this without burning.`,
+        insufficientPropellantMessage({
+          kind: leg.kind,
+          fromName: this.bodyName(ship.body_id),
+          toName: this.bodyName(solved.toBodyId),
+          propellantBurn: leg.propellantBurn,
+          deltaV: leg.deltaV,
+          hullTons: ship.dry_mass_tons,
+          cargoTons: solved.cargo,
+          effectiveIspS: leg.effectiveIspS,
+          condition: perf.condition,
+          classIsp: ship.isp_s,
+          returnLeg: outlook.returnLeg,
+          tankTons: ship.tank_tons,
+          tankCapacity: ship.tank_capacity,
+          shortfall: leg.shortfall,
+          shipId: ship.id,
+        }),
         {
           needed: leg.propellantBurn,
           shortfall: leg.shortfall,
@@ -3172,7 +3256,7 @@ export class Simulation {
 
   /**
    * Trip time is the min_delta_v leg from the flight solver at the current
-   * orbital geometry. That leg is the slowest standard route.
+   * orbital geometry.
    */
   private freightQuote(fromRaw: string, toRaw: string): {
     fromBodyId: string;
@@ -5384,7 +5468,7 @@ export class Simulation {
       active: true,
       refresh: true,
       severity: "warning",
-      message: `${fac.name} at ${body} lost ${tonsLost} t of ${commodity} today: no free storage. Build a warehouse, rent a bay, or idle the facility (#133).`,
+      message: outputLostMessage(fac.name, body, tonsLost, commodity, dayReason),
       payload: { facilityId: fac.id, facilityName: fac.name, bodyId: fac.body_id, commodity, tonsLost, reason: dayReason },
     });
   }
@@ -6822,7 +6906,7 @@ export class Simulation {
       ...facilityFeeView(fac.kind, fac.active === 1),
       output: production.output,
       inputs: production.inputs,
-      tonnesPerDay: production.tonnesPerDay,
+      nominalTonnesPerDay: production.nominalTonnesPerDay,
       productionNote: production.note,
       ...(fac.kind === "city"
         ? {
@@ -6862,7 +6946,7 @@ export class Simulation {
       active: null,
       output: null,
       inputs: {},
-      tonnesPerDay: null,
+      nominalTonnesPerDay: null,
       productionNote: null,
       inventory: this.zeroFill(this.holdInventory(box.id)),
       askPrice: wh.ask_price,
@@ -6902,7 +6986,7 @@ export class Simulation {
       active: lease.status === "active",
       output: null,
       inputs: {},
-      tonnesPerDay: null,
+      nominalTonnesPerDay: null,
       productionNote: null,
       inventory: this.zeroFill(bay ? this.holdInventory(bay.id) : {}),
       askPrice: null,
@@ -7578,19 +7662,19 @@ export class Simulation {
     return out;
   }
 
-  private facilityProduction(fac: Facility): { output: string | null; inputs: Record<string, number>; tonnesPerDay: number | null; note: string } {
+  private facilityProduction(fac: Facility): { output: string | null; inputs: Record<string, number>; nominalTonnesPerDay: number | null; note: string } {
     const nominal = this.runningFacilityProduction(fac);
     if (fac.active === 1) return nominal;
     const frozen = " This plant is idle. It has no output and draws no inputs, and its condition is frozen until it is resumed.";
-    if (nominal.tonnesPerDay == null) return { ...nominal, note: `${nominal.note}${frozen}` };
+    if (nominal.nominalTonnesPerDay == null) return { ...nominal, note: `${nominal.note}${frozen}` };
     return {
       ...nominal,
-      tonnesPerDay: 0,
-      note: `This plant is idle and produces nothing until it is resumed. Nominal output at this condition would be ${nominal.tonnesPerDay} t/day. ${nominal.note}`,
+      nominalTonnesPerDay: 0,
+      note: `This plant is idle and produces nothing until it is resumed. Nominal output at this condition would be ${nominal.nominalTonnesPerDay} t/day. ${nominal.note}`,
     };
   }
 
-  private runningFacilityProduction(fac: Facility): { output: string | null; inputs: Record<string, number>; tonnesPerDay: number | null; note: string } {
+  private runningFacilityProduction(fac: Facility): { output: string | null; inputs: Record<string, number>; nominalTonnesPerDay: number | null; note: string } {
     const mine = MINE_OUTPUT[fac.kind];
     if (mine) {
       const richness = depositOf(fac.body_id, mine);
@@ -7598,7 +7682,7 @@ export class Simulation {
       return {
         output: mine,
         inputs: {},
-        tonnesPerDay: rate,
+        nominalTonnesPerDay: rate,
         note: `Mine output before population efficiency is capacity × richness × condition (${fac.capacity} × ${richness} × ${fac.condition}), ${rate} t/day of ${mine}. The sim uses capacity × richness × max(${OUTPUT_FLOOR}, condition × efficiency). That floor is ${OUTPUT_FLOOR} of capacity × richness. An efficiency above 1 is kept. Deposits do not deplete.`,
       };
     }
@@ -7612,7 +7696,7 @@ export class Simulation {
       return {
         output: recipe.out,
         inputs,
-        tonnesPerDay: rate,
+        nominalTonnesPerDay: rate,
         note: `Nominal output before population efficiency is capacity × condition (${fac.capacity} × ${fac.condition}), ${rate} t/day of ${recipe.out}. The sim uses capacity × max(${OUTPUT_FLOOR}, condition × efficiency). Inputs and free storage can still limit it. An efficiency above 1 is kept.`,
       };
     }
@@ -7621,14 +7705,14 @@ export class Simulation {
       return {
         output: null,
         inputs: {},
-        tonnesPerDay: null,
+        nominalTonnesPerDay: null,
         note: `A city does not produce a commodity. Effective residents are round(capacity × condition) = round(${fac.capacity} × ${fac.condition}) = ${residents}. Residents are not on the payroll. They consume life_support, biotech, and electronics. Condition follows life_support and machinery_parts, the same gate as any other plant, and is repaired with machinery_parts. A shortage of biotech or electronics does not change condition. It scales the resident mint and the city tax. They also draw luxury_goods. A shortage of luxury goods does not change condition. luxuryNeedPerDay, luxuryFulfillment, amenity, and taxPerDay are on this facility.`,
       };
     }
     return {
       output: null,
       inputs: {},
-      tonnesPerDay: null,
+      nominalTonnesPerDay: null,
       note: "A shipyard does not produce a commodity. It is required to build a ship.",
     };
   }
@@ -7865,20 +7949,7 @@ export class Simulation {
   }
 
   private oneWayMessage(toBodyId: string, outlook: FlightOutlook): string {
-    const name = this.bodyName(toBodyId);
-    const fuel = outlook.destinationFuel;
-    const arrive = outlook.tankAfterArrival.toFixed(2);
-    const need = outlook.returnLeg.toFixed(2);
-    const sale = fuel.exchangeActive
-      ? `The ${name} exchange has ${fuel.exchangeStock.toFixed(2)} t for sale`
-      : `${name} has no active exchange, so its ${fuel.exchangeStock.toFixed(2)} t of exchange stock is not for sale`;
-    const corps = fuel.corpAsks > 1e-9 ? `, and corporations list ${fuel.corpAsks.toFixed(2)} t` : "";
-    const plants =
-      fuel.refineries > 0
-        ? ` ${fuel.refineries} propellant ${fuel.refineries === 1 ? "refinery is" : "refineries are"} there.`
-        : " No propellant refinery is there.";
-    const depot = fuel.depot ? ` ${name} is a depot.` : "";
-    return `You'd arrive with ${arrive} t and need ${need} t to return. ${sale}${corps}.${plants}${depot} Pass acceptOneWay true to launch this one-way flight.`;
+    return oneWayFlightMessage(this.bodyName(toBodyId), outlook);
   }
 
   private solveFlight(ship: Ship, toBodyIdRaw: string, preference?: string): { toBodyId: string; pref: string; options: RouteOption[]; cargo: number; dry: number } {
@@ -8128,7 +8199,7 @@ export class Simulation {
     askPrice: number | null;
     forSale: { askPrice: number } | null;
     capacity: number;
-    tonnesPerDay: number | null;
+    nominalTonnesPerDay: number | null;
     output: string | null;
     residents?: number;
     luxuryNeedPerDay?: number;
@@ -8152,7 +8223,7 @@ export class Simulation {
       askPrice: fac.ask_price,
       forSale: fac.ask_price == null ? null : { askPrice: fac.ask_price },
       capacity: fac.capacity,
-      tonnesPerDay: production.tonnesPerDay,
+      nominalTonnesPerDay: production.nominalTonnesPerDay,
       output: production.output,
       ...(city
         ? {

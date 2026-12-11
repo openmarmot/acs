@@ -234,8 +234,9 @@ describe("facility output with nowhere to put it", () => {
     });
     expect(row.payload.tonsLost).toBeCloseTo(expected, 6);
     expect(row.message).toBe(
-      `Ceres Pit at Ceres lost ${row.payload.tonsLost} t of water_ice today: no free storage. Build a warehouse, rent a bay, or idle the facility (#133).`,
+      `Ceres Pit at Ceres lost ${row.payload.tonsLost} t of water_ice today: no storage. Build a warehouse, rent a bay, or idle the facility.`,
     );
+    expect(row.message).not.toContain("#133");
     expect(commodityTons(ctx, miner.id, "water_ice")).toBe(0);
 
     const legacy = lostEvents(ctx, terra.id, "fac_terra_pit");
@@ -299,7 +300,9 @@ describe("facility output with nowhere to put it", () => {
     expect(rows[0]?.payload.tonsLost).toBeCloseTo(tons(8 * (HOUR / 86400)), 6);
     expect(rows[0]?.message).toContain("lost");
     expect(rows[0]?.message).toContain("propellant");
-    expect(rows[0]?.message).toContain("no free storage");
+    expect(rows[0]?.message).toContain("storage is full");
+    expect(rows[0]?.message).not.toContain("no storage");
+    expect(rows[0]?.message).not.toContain("#133");
     expect(commodityTons(ctx, miner.id, "propellant")).toBe(0);
     expect(commodityTons(ctx, miner.id, "water_ice")).toBeCloseTo(40, 6);
 

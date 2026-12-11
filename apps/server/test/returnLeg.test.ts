@@ -5,6 +5,7 @@ import { planRoutes, propellantForDeltaV } from "@acs/astro";
 import { afterEach, describe, expect, it } from "vitest";
 import { SHIP_CLASSES, effectiveIsp } from "../src/content.js";
 import { createApp, type AppContext } from "../src/http.js";
+import { formatTonnes } from "../src/sim.js";
 
 const open: AppContext[] = [];
 
@@ -175,7 +176,9 @@ describe("return legs on flight quotes", () => {
     expect(refused.json().message).toMatch(/You'd arrive with/);
     expect(refused.json().message).toMatch(/to return/);
     expect(refused.json().message).toMatch(/for sale/);
-    expect(refused.json().message).toMatch(/acceptOneWay/);
+    expect(refused.json().message).toContain('"acceptOneWay": true');
+    expect(refused.json().message).toMatch(/load more propellant/);
+    expect(refused.json().message).toMatch(/nearer body/);
     expect(refused.body.toLowerCase()).not.toContain("exact load");
     expect(refused.json().details.returnLeg).toBeCloseTo(dry.returnLeg, 4);
     expect(refused.json().details.tankAfterArrival).toBeCloseTo(dry.tankAfterArrival, 4);
@@ -335,6 +338,8 @@ describe("return legs on flight quotes", () => {
     expect(refused.json().message).toMatch(/This leg burns/);
     expect(refused.json().message).toMatch(/returnLeg/);
     expect(refused.json().message).toMatch(/Fuel you carry beyond that is extra mass/);
+    expect(refused.json().details.shortfall).toBeGreaterThan(0);
+    expect(refused.json().message).toContain(`short ${formatTonnes(refused.json().details.shortfall)} t`);
     expect(refused.body.toLowerCase()).not.toContain("exact load");
     expect(refused.json().details.returnLeg).toBeGreaterThan(20);
   });

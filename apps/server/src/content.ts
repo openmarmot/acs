@@ -323,7 +323,7 @@ export const CONTRACT_DEADLINE_BUFFER_DAYS = 60;
 /** How many days past the minimum deadline a freight poster may set. */
 export const CONTRACT_DEADLINE_MAX_EXTRA_DAYS = 365;
 
-/** Inclusive deadline window for a transfer of `tripDays`, using the slowest standard route. */
+/** Inclusive deadline window for a transfer of `tripDays`, using the min_delta_v route. */
 export function contractDeadlineBounds(tripDays: number): { minDeadlineDays: number; maxDeadlineDays: number } {
   const minDeadlineDays = Math.ceil(tripDays) + CONTRACT_DEADLINE_BUFFER_DAYS;
   return { minDeadlineDays, maxDeadlineDays: minDeadlineDays + CONTRACT_DEADLINE_MAX_EXTRA_DAYS };
@@ -333,7 +333,7 @@ export function contractDeadlineBounds(tripDays: number): { minDeadlineDays: num
 export function contractDeadlineMessage(fromName: string, toName: string, tripDays: number): string {
   const { minDeadlineDays, maxDeadlineDays } = contractDeadlineBounds(tripDays);
   const about = Math.ceil(tripDays);
-  return `${fromName}→${toName} is about ${about} days by the slowest route; deadlineDays must be ${minDeadlineDays}–${maxDeadlineDays}.`;
+  return `${fromName}→${toName} is about ${about} days by the min_delta_v route; deadlineDays must be ${minDeadlineDays}–${maxDeadlineDays}.`;
 }
 /** Facility condition never falls below this. Output scales with condition. */
 export const CONDITION_FLOOR = 0.25;

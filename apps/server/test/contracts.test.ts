@@ -146,6 +146,8 @@ describe("freight contracts", () => {
       expect(low.statusCode, low.body).toBe(400);
       expect(low.json().error).toBe("bad_deadline");
       expect(low.json().message).toBe(contractDeadlineMessage(body.fromBodyName, body.toBodyName, body.tripDays));
+      expect(low.json().message).toContain("min_delta_v");
+      expect(low.json().message).not.toContain("slowest route");
       expect(low.json().message).toContain(`${body.minDeadlineDays}–${body.maxDeadlineDays}`);
       expect(low.json().details.tripDays).toBeCloseTo(body.tripDays, 6);
       expect(low.json().details.minDeadlineDays).toBe(body.minDeadlineDays);
