@@ -14,7 +14,7 @@ While the process is stopped, the clock stays where it was. Wall time spent shut
 
 ## Looking around
 
-Drag to swing the camera around the body you are looking at. Scroll to zoom.
+Drag to swing the camera around the body you are looking at. Scroll to zoom; each step multiplies the distance, from a ship out to the whole system.
 **Orbits** and **Labels**, beside the breadcrumb, show or hide orbit lines and name labels. Both start on, and this browser remembers the choice.
 
 The breadcrumb under the top bar is **Solar System**, then a planet, then a moon. There are three views.

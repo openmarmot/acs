@@ -33,6 +33,7 @@ import {
   worldClipPlanes,
   type Sphere,
 } from "./focusCamera";
+import { attachExponentialZoom } from "./cameraZoom";
 import { hullLengthKm } from "./shipShape";
 import { pixelsForWorldLength, shownBodyRadius, SYSTEM_VIEW_CAMERA, SYSTEM_VIEW_FOV_DEG, worldLengthForPixels } from "./screenScale";
 import { ShipField } from "./shipField";
@@ -138,6 +139,9 @@ export function mountScene(canvas: HTMLCanvasElement, labelRoot: HTMLElement, ho
   controls.target.set(0, 0, 0);
   controls.minDistance = OVERVIEW_MIN_DISTANCE;
   controls.maxDistance = CAMERA_MAX_DISTANCE;
+  // Wheel and middle-drag dolly multiply distance. The controls still clamp
+  // each step to minDistance and maxDistance, and damping still eases orbit and pan.
+  attachExponentialZoom(controls);
 
   scene.add(new THREE.AmbientLight(0xc5ced8, 0.11));
   scene.add(new THREE.HemisphereLight(0x1a2433, 0x07080c, 0.03));
