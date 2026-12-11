@@ -800,9 +800,9 @@ export const WORKERS: Record<string, number> = {
 export const DEPOSITS: Record<string, Partial<Record<Commodity, number>>> = {
   mercury: { metal_ore: 0.8, rare_minerals: 0.35 },
   venus: { metal_ore: 0.25, organics: 0.7 },
-  earth: { metal_ore: 0.2, water_ice: 0.15, organics: 0.9 },
+  earth: { metal_ore: 0.2, water_ice: 1.0, organics: 0.9 },
   moon: { metal_ore: 0.45, rare_minerals: 0.3, water_ice: 0.2, helium_3: 0.15 },
-  mars: { metal_ore: 0.5, water_ice: 0.55, organics: 0.2 },
+  mars: { metal_ore: 0.5, water_ice: 0.75, organics: 0.2 },
   phobos: { metal_ore: 0.3, water_ice: 0.15 },
   deimos: { metal_ore: 0.25, water_ice: 0.2 },
   bennu: { organics: 0.75, water_ice: 0.55 },
