@@ -852,13 +852,23 @@ th { color: var(--dim); font-weight: 500; }
 .system-toolbar input[type="search"]:focus,
 .system-toolbar select:focus { outline: 1px solid var(--amber); border-color: var(--amber); }
 .system-count { margin-left: auto; }
-.system-group { margin-top: 6px; }
+.system-row { padding-top: 12px; border-top: 1px solid var(--line); }
+.system-row:first-of-type { border-top: none; padding-top: 4px; }
 .system-empty { margin: 18px 0; }
-.body-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+.row-context { margin: 0 0 8px; letter-spacing: 0.08em; text-transform: uppercase; font-size: 11px; }
+.body-row {
+  display: flex;
+  flex-wrap: wrap;
   gap: 12px;
+  align-items: stretch;
 }
+.body-row .body-card {
+  flex: 1 1 260px;
+  min-width: 240px;
+  max-width: 420px;
+  width: auto;
+}
+.body-row .body-card:first-child { flex-grow: 0; }
 .body-card {
   display: grid;
   grid-template-columns: 132px minmax(0, 1fr);
@@ -1157,7 +1167,7 @@ th { color: var(--dim); font-weight: 500; }
 @media (max-width: 800px) {
   .corp-grid, .command-grid, .summary-grid, .markets-layout, .corp-charts, .fleet-charts { grid-template-columns: 1fr; }
   .fleet-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .body-grid { grid-template-columns: 1fr; }
+  .body-row .body-card { flex-basis: 100%; max-width: none; }
   .body-card { grid-template-columns: 96px minmax(0, 1fr); }
   .body-globe { width: 96px; height: 96px; }
   .ship-preview { width: 56px; height: 56px; border-radius: 8px; }

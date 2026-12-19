@@ -1,4 +1,4 @@
-import { BODIES } from "@acs/astro";
+import { AU_KM, BODIES, DEFAULT_EPOCH_S, getBody, semiMajorAxisAu } from "@acs/astro";
 
 /** Scan groups for the catalog bodies. Pluto and Eris share the Kuiper group. */
 export const BODY_GROUPS = [
@@ -93,7 +93,7 @@ export const OPEN_BODY_FILTER: BodyFilter = {
   group: "all",
   kind: "all",
   exchangeOnly: false,
-  sort: "catalog",
+  sort: "distance",
 };
 
 const GROUP_BY_ID = new Map<string, BodyGroupId>();
@@ -414,23 +414,95 @@ function compareCards(a: BodyCard, b: BodyCard, sort: BodySort): number {
   }
 }
 
+function matchesFilter(card: BodyCard, filter: BodyFilter): boolean {
+  if (filter.group !== "all" && card.group !== filter.group) return false;
+  if (filter.kind !== "all" && card.kind !== filter.kind) return false;
+  if (filter.exchangeOnly && card.exchangeKnown && !card.exchangeActive) return false;
+  return matchesSearch(card, filter.search.trim().toLowerCase());
+}
+
 export function selectBodyCards(cards: readonly BodyCard[], filter: BodyFilter): BodyCard[] {
-  const query = filter.search.trim().toLowerCase();
-  const matched = cards.filter((card) => {
-    if (filter.group !== "all" && card.group !== filter.group) return false;
-    if (filter.kind !== "all" && card.kind !== filter.kind) return false;
-    if (filter.exchangeOnly && card.exchangeKnown && !card.exchangeActive) return false;
-    return matchesSearch(card, query);
-  });
+  const matched = cards.filter((card) => matchesFilter(card, filter));
   return [...matched].sort((a, b) => compareCards(a, b, filter.sort));
 }
 
-export function groupSelected(cards: readonly BodyCard[]): Array<{ id: BodyGroupId; label: string; cards: BodyCard[] }> {
-  return BODY_GROUPS.map((group) => ({
-    id: group.id,
-    label: group.label,
-    cards: cards.filter((card) => card.group === group.id),
-  })).filter((group) => group.cards.length > 0);
+/** Mean heliocentric distance that places a row in the list, whatever time the payload arrived. */
+function rowMeanAu(card: BodyCard): number {
+  if (card.semiMajorAxisAu != null && Number.isFinite(card.semiMajorAxisAu)) return card.semiMajorAxisAu;
+  try {
+    return semiMajorAxisAu(card.id, DEFAULT_EPOCH_S);
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+/** Planetocentric axis used to order a parent's children from the nearest orbit out. */
+function planetocentricAxisKm(id: string): number {
+  try {
+    const orbit = getBody(id).orbit;
+    if (!orbit) return Number.POSITIVE_INFINITY;
+    return orbit.model === "fixed" ? orbit.aKm : orbit.el[0]! * AU_KM;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+/**
+ * One row in the panel: a sun-orbiting body (or the Sun itself) with its moons and
+ * stations beside it. The head is always present (it is how the row is keyed); the
+ * filter only decides whether the head or each child is shown.
+ */
+export interface BodyRow {
+  key: string;
+  parentId: string | null;
+  head: BodyCard;
+  headVisible: boolean;
+  children: BodyCard[];
+  meanAu: number;
+}
+
+export function assembleRows(cards: readonly BodyCard[], filter: BodyFilter): BodyRow[] {
+  const matchedIds = new Set(selectBodyCards(cards, filter).map((card) => card.id));
+  const rows: BodyRow[] = [];
+  const byHeadId = new Map<string, BodyRow>();
+  for (const card of cards) {
+    if (card.parentId !== null && card.parentId !== "sun") continue;
+    const row: BodyRow = {
+      key: card.id,
+      parentId: card.parentId,
+      head: card,
+      headVisible: matchedIds.has(card.id),
+      children: [],
+      meanAu: rowMeanAu(card),
+    };
+    rows.push(row);
+    byHeadId.set(card.id, row);
+  }
+  for (const card of cards) {
+    if (card.parentId === null || card.parentId === "sun") continue;
+    const row = byHeadId.get(card.parentId);
+    if (!row) continue;
+    if (!matchedIds.has(card.id)) continue;
+    row.children.push(card);
+  }
+  for (const row of rows) {
+    row.children.sort((a, b) => planetocentricAxisKm(a.id) - planetocentricAxisKm(b.id) || a.catalog - b.catalog);
+  }
+  const visible = rows.filter((row) => row.headVisible || row.children.length > 0);
+  visible.sort((a, b) => {
+    if (filter.sort === "distance") return a.meanAu - b.meanAu || a.head.catalog - b.head.catalog;
+    return compareCards(a.head, b.head, filter.sort);
+  });
+  return visible;
+}
+
+/** Small muted line for rows whose head was filtered out: which children are shown and where they orbit. */
+export function childrenContext(children: readonly BodyCard[], parentId: string | null): string {
+  const parent = parentName(parentId) ?? "the Sun";
+  const kinds = new Set(children.map((child) => child.kind));
+  if (kinds.size === 1 && kinds.has("moon")) return `Moons of ${parent}`;
+  if (kinds.size === 1 && kinds.has("station")) return `Stations of ${parent}`;
+  return `Bodies orbiting ${parent}`;
 }
 
 /**
