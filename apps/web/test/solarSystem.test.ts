@@ -6,12 +6,13 @@ import {
   BODY_SORTS,
   OPEN_BODY_FILTER,
   assembleBodyCards,
+  assembleRows,
   bodyGroup,
+  childrenContext,
   depositLine,
   exchangeLine,
   facilityLine,
   formatSunDistance,
-  groupSelected,
   parseBodiesPayload,
   parseMarketsPayload,
   parseSnapshotPayload,
@@ -69,25 +70,71 @@ test("every catalog body is in exactly one scan group", () => {
   assert.throws(() => bodyGroup("nibiru"), /No solar-system group/);
 });
 
-test("catalog order keeps each planet with its moons", () => {
+test("rows order sun-parented bodies by distance and keep moons beside their parent", () => {
   const cards = assembleBodyCards({ bodies: null, markets: null, snapshot: null });
   assert.equal(cards.length, 34);
-  const inner = groupSelected(selectBodyCards(cards, filter({ group: "inner" })));
+  const rows = assembleRows(cards, OPEN_BODY_FILTER);
   assert.deepEqual(
-    inner[0]?.cards.map((card) => card.id),
-    ["sun", "mercury", "venus", "earth", "moon", "earth_l5", "mars", "phobos", "deimos"],
+    rows.map((row) => row.head.id),
+    [
+      "sun", "mercury", "venus", "earth", "bennu", "eros", "mars", "vesta", "ceres", "pallas", "psyche",
+      "jupiter", "hektor", "saturn", "chariklo", "uranus", "neptune", "pluto", "eris",
+    ],
   );
-  const outer = groupSelected(selectBodyCards(cards, filter({ group: "outer" })))[0]?.cards.map((card) => card.id);
-  assert.deepEqual(outer?.slice(0, 5), ["jupiter", "io", "europa", "ganymede", "callisto"]);
-  assert.equal(outer?.at(-1), "triton");
-  const kuiper = groupSelected(selectBodyCards(cards, filter({ group: "kuiper" })))[0]?.cards.map((card) => card.id);
-  assert.deepEqual(kuiper, ["pluto", "eris"]);
-  const nea = groupSelected(selectBodyCards(cards, filter({ group: "nea" })))[0]?.cards.map((card) => card.id);
-  assert.deepEqual(nea, ["bennu", "eros"]);
-  const trojan = groupSelected(selectBodyCards(cards, filter({ group: "trojan" })))[0]?.cards.map((card) => card.id);
-  assert.deepEqual(trojan, ["hektor"]);
-  const centaur = groupSelected(selectBodyCards(cards, filter({ group: "centaur" })))[0]?.cards.map((card) => card.id);
-  assert.deepEqual(centaur, ["chariklo"]);
+  const byKey = new Map(rows.map((row) => [row.key, row]));
+  const children = (headId: string) => byKey.get(headId)?.children.map((card) => card.id);
+  assert.deepEqual(children("earth"), ["moon", "earth_l5"]);
+  assert.deepEqual(children("mars"), ["phobos", "deimos"]);
+  assert.deepEqual(children("jupiter"), ["io", "europa", "ganymede", "callisto"]);
+  assert.deepEqual(children("saturn"), ["enceladus", "rhea", "titan", "iapetus"]);
+  assert.deepEqual(children("uranus"), ["titania", "oberon"]);
+  assert.deepEqual(children("neptune"), ["triton"]);
+  assert.deepEqual(children("sun"), []);
+  assert.deepEqual(children("pluto"), []);
+  // 19 heads + 15 children = 34 cards.
+  assert.equal(rows.reduce((sum, row) => sum + (row.headVisible ? 1 : 0) + row.children.length, 0), 34);
+});
+
+test("filtered-out heads leave their moons visible beside the parent's slot", () => {
+  const cards = assembleBodyCards({ bodies: null, markets: null, snapshot: null });
+  const rows = assembleRows(cards, filter({ kind: "moon" }));
+  assert.deepEqual(
+    rows.map((row) => row.key),
+    ["earth", "mars", "jupiter", "saturn", "uranus", "neptune"],
+  );
+  for (const row of rows) assert.equal(row.headVisible, false);
+  const byKey = new Map(rows.map((row) => [row.key, row]));
+  assert.deepEqual(byKey.get("earth")?.children.map((card) => card.id), ["moon"]);
+  assert.deepEqual(byKey.get("mars")?.children.map((card) => card.id), ["phobos", "deimos"]);
+  assert.deepEqual(byKey.get("jupiter")?.children.map((card) => card.id), ["io", "europa", "ganymede", "callisto"]);
+  assert.deepEqual(byKey.get("saturn")?.children.map((card) => card.id), ["enceladus", "rhea", "titan", "iapetus"]);
+  assert.deepEqual(byKey.get("uranus")?.children.map((card) => card.id), ["titania", "oberon"]);
+  assert.deepEqual(byKey.get("neptune")?.children.map((card) => card.id), ["triton"]);
+});
+
+test("children context line names the parent's moons and stations", () => {
+  const cards = assembleBodyCards({ bodies: null, markets: null, snapshot: null });
+  const moon = cards.find((card) => card.id === "moon")!;
+  const l5 = cards.find((card) => card.id === "earth_l5")!;
+  const phobos = cards.find((card) => card.id === "phobos")!;
+  assert.equal(childrenContext([moon], "earth"), "Moons of Earth");
+  assert.equal(childrenContext([l5], "earth"), "Stations of Earth");
+  assert.equal(childrenContext([moon, l5], "earth"), "Bodies orbiting Earth");
+  assert.equal(childrenContext([phobos], "mars"), "Moons of Mars");
+  assert.equal(childrenContext([phobos], null), "Moons of the Sun");
+});
+
+test("Sort dropdown reorders rows, keeping moons beside their parent", () => {
+  const cards = assembleBodyCards({ bodies: null, markets: null, snapshot: null });
+  const rows = assembleRows(cards, filter({ sort: "name" }));
+  assert.deepEqual(
+    rows.map((row) => row.head.id),
+    ["bennu", "ceres", "chariklo", "earth", "eris", "eros", "hektor", "jupiter", "mars", "mercury", "neptune", "pallas", "pluto", "psyche", "saturn", "sun", "uranus", "venus", "vesta"],
+  );
+  // Earth and Jupiter rows keep their moons beside the parent.
+  const byKey = new Map(rows.map((row) => [row.key, row]));
+  assert.deepEqual(byKey.get("earth")?.children.map((card) => card.id), ["moon", "earth_l5"]);
+  assert.deepEqual(byKey.get("jupiter")?.children.map((card) => card.id), ["io", "europa", "ganymede", "callisto"]);
 });
 
 test("search, kind, group, and exchange filters narrow the grid", () => {

@@ -10,17 +10,17 @@ import {
   BODY_SORTS,
   OPEN_BODY_FILTER,
   assembleBodyCards,
+  assembleRows,
+  childrenContext,
   depositLine,
   exchangeLine,
   facilityLine,
   formatSunDistance,
-  groupSelected,
   kindLabel,
   parseBodiesPayload,
   parseMarketsPayload,
   parseSnapshotPayload,
   placeLine,
-  selectBodyCards,
   shipLine,
   siteLine,
   type BodyCard,
@@ -166,8 +166,11 @@ export function SystemOverview(props: { esc: boolean; onClose: () => void; onFoc
   }, []);
 
   const cards = useMemo(() => assembleBodyCards({ bodies, markets, snapshot }), [bodies, markets, snapshot]);
-  const shown = useMemo(() => selectBodyCards(cards, filter), [cards, filter]);
-  const groups = useMemo(() => groupSelected(shown), [shown]);
+  const rows = useMemo(() => assembleRows(cards, filter), [cards, filter]);
+  const shownCount = useMemo(
+    () => rows.reduce((sum, row) => sum + (row.headVisible ? 1 : 0) + row.children.length, 0),
+    [rows],
+  );
   const set = <K extends keyof BodyFilter>(key: K, value: BodyFilter[K]) => {
     setFilter((current) => ({ ...current, [key]: value }));
   };
@@ -176,7 +179,7 @@ export function SystemOverview(props: { esc: boolean; onClose: () => void; onFoc
     <FullPanel
       title="Solar System"
       kicker="Bodies"
-      lede={`All ${cards.length} bodies. Previews share one renderer. Click a body to close this panel and frame it.`}
+      lede={`All ${cards.length} bodies, ordered by distance from the Sun. Previews share one renderer. Click a body to close this panel and frame it.`}
       esc={props.esc}
       onClose={props.onClose}
     >
@@ -238,18 +241,21 @@ export function SystemOverview(props: { esc: boolean; onClose: () => void; onFoc
             />
             Exchanges only
           </label>
-          <span className="muted system-count" data-shown={shown.length}>
-            {shown.length} of {cards.length}
+          <span className="muted system-count" data-shown={shownCount}>
+            {shownCount} of {cards.length}
           </span>
         </div>
-        {groups.length === 0 && <p className="muted system-empty">No bodies match.</p>}
-        {groups.map((group) => (
-          <section key={group.id} className="system-group" data-group={group.id}>
-            <h3 className="kicker">
-              {group.label} · {group.cards.length}
-            </h3>
-            <div className="body-grid">
-              {group.cards.map((card) => (
+        {rows.length === 0 && <p className="muted system-empty">No bodies match.</p>}
+        {rows.map((row) => (
+          <section key={row.key} className="system-row" data-parent-id={row.parentId ?? "sun"}>
+            {!row.headVisible && row.children.length > 0 && (
+              <p className="row-context muted" data-context={row.key}>
+                {childrenContext(row.children, row.parentId)}
+              </p>
+            )}
+            <div className="body-row">
+              {row.headVisible && <BodyCardButton card={row.head} onFocus={props.onFocus} />}
+              {row.children.map((card) => (
                 <BodyCardButton key={card.id} card={card} onFocus={props.onFocus} />
               ))}
             </div>
