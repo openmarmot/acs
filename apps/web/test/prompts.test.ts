@@ -5,7 +5,7 @@ import { connectPrompt, createCorpPrompt } from "../src/prompts.ts";
 const baseInput = {
   name: "Helios Mining",
   id: "corp_helios",
-  base: "http://127.0.0.1:8787/",
+  base: "http://10.11.0.10:8787/",
   token: "acs_secret",
 };
 
@@ -17,7 +17,9 @@ test("connectPrompt names this corporation and does not tell the agent to regist
   const prompt = connectPrompt(baseInput);
   assert.match(prompt, /corp_helios/);
   assert.match(prompt, /acs_secret/);
-  assert.match(prompt, /http:\/\/127\.0\.0\.1:8787\/play\.md/);
+  assert.match(prompt, /http:\/\/10\.11\.0\.10:8787\/play\.md/);
+  assert.equal(prompt.includes("127.0.0.1"), false);
+  assert.equal(prompt.includes("Where an example uses"), false);
   assert.equal(prompt.includes("POST /api/corporations"), false);
   assert.equal(/register/i.test(prompt), false);
   assert.match(prompt, /Do not stop after a single action\./);
@@ -47,11 +49,14 @@ test("connectPrompt includes a persona when the corporation has one and omits a 
   assert.ok(withStory.includes(story));
   assert.ok(withStory.indexOf("Persona and backstory:") < withStory.indexOf("Send these headers"));
   assert.equal(withStory.includes("POST /api/corporations"), false);
-  const create = createCorpPrompt("http://127.0.0.1:8787/");
+  const create = createCorpPrompt("http://10.11.0.10:8787/");
   assert.match(create, /"backstory":"<optional persona>"/);
   assert.match(create, /2000 characters/);
   assert.match(create, /startingCredits is optional/);
   assert.match(create, /whole number from 0 to 10000000/);
+  assert.match(create, /http:\/\/10\.11\.0\.10:8787\/play\.md/);
+  assert.equal(create.includes("127.0.0.1"), false);
+  assert.equal(create.includes("Where an example uses"), false);
   assert.match(create, /follow Getting started/);
   assert.match(create, /Use ids the API returns/);
   assert.match(create, /read message and details/);
