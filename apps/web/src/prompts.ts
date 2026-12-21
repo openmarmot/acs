@@ -15,7 +15,6 @@ export function personaSection(backstory: string | null | undefined): string {
  */
 function playLoop(base: string): string {
   return `Fetch the manual and follow Getting started: GET ${base}/play.md
-Where an example uses http://127.0.0.1:8787, call ${base} instead.
 
 Poll:
 1. GET ${base}/api/me/briefing and read alerts first.

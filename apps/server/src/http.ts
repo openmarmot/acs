@@ -4,7 +4,7 @@ import websocket from "@fastify/websocket";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { isShipClass, shipClassIds, worldRules } from "./content.js";
 import { ApiError, str } from "./errors.js";
 import { apiSchema } from "./schema.js";
@@ -33,6 +33,33 @@ export interface AppContext {
 interface SocketLike {
   send: (data: string) => void;
   on: (event: string, listener: () => void) => void;
+}
+
+const DEFAULT_PLAY_ORIGIN = "http://127.0.0.1:8787";
+
+function firstHeaderValue(value: string | string[] | undefined): string | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw !== "string") return undefined;
+  const first = raw.split(",")[0]?.trim() ?? "";
+  return first === "" ? undefined : first;
+}
+
+function playOrigin(req: FastifyRequest): string {
+  const forwardedProto = firstHeaderValue(req.headers["x-forwarded-proto"])?.toLowerCase();
+  const scheme =
+    forwardedProto === "http" || forwardedProto === "https" ? forwardedProto : req.protocol === "https" ? "https" : "http";
+  const host = firstHeaderValue(req.headers["x-forwarded-host"]) ?? firstHeaderValue(req.headers.host);
+  if (!host) return DEFAULT_PLAY_ORIGIN;
+  return `${scheme}://${host}`;
+}
+
+function rewritePlaybook(markdown: string, origin: string): string {
+  const wsOrigin = origin.startsWith("https://") ? `wss://${origin.slice("https://".length)}` : `ws://${origin.replace(/^http:\/\//, "")}`;
+  return markdown
+    .replaceAll("http://127.0.0.1:8787", origin)
+    .replaceAll("http://localhost:8787", origin)
+    .replaceAll("ws://127.0.0.1:8787", wsOrigin)
+    .replaceAll("ws://localhost:8787", wsOrigin);
 }
 
 function repoMarkdown(name: string): string {
@@ -251,9 +278,9 @@ export async function createApp(opts: AppOptions): Promise<AppContext> {
 
   app.get("/api/health", async () => ({ ok: true, ...sim.clockView() }));
   app.get("/api/schema", async () => apiSchema());
-  app.get("/play.md", async (_req, reply) => {
+  app.get("/play.md", async (req, reply) => {
     reply.type("text/markdown; charset=utf-8");
-    return readFileSync(repoMarkdown("PLAY.md"), "utf8");
+    return rewritePlaybook(readFileSync(repoMarkdown("PLAY.md"), "utf8"), playOrigin(req));
   });
   app.get("/api/world/bodies", async () => sim.bodiesPayload());
   app.get("/api/world/snapshot", async () => sim.snapshot());
