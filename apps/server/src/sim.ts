@@ -89,6 +89,7 @@ import {
   TRANSFORMS,
   WORKERS,
   SITE_FEE_ADDON,
+  STANDING_MIN_ORDER_TONS,
   dailySiteFee,
   facilityFeeView,
   depositOf,
@@ -1805,12 +1806,13 @@ export class Simulation {
       const have = this.available(row.corp_id, row.body_id, row.commodity);
       try {
         this.savepoint("standing", () => {
+          const minQty = Math.min(row.batch_tons, STANDING_MIN_ORDER_TONS);
           if (row.side === "buy" && have < row.target_tons - 1e-6) {
             const qty = Math.min(row.batch_tons, row.target_tons - have);
-            if (qty > 1e-6) this.placeOrder(row.corp_id, { bodyId: row.body_id, commodity: row.commodity, side: "buy", quantity: qty, price: row.limit_price, standingId: row.id });
+            if (qty + 1e-12 >= minQty) this.placeOrder(row.corp_id, { bodyId: row.body_id, commodity: row.commodity, side: "buy", quantity: qty, price: row.limit_price, standingId: row.id });
           } else if (row.side === "sell" && have > row.target_tons + 1e-6) {
             const qty = Math.min(row.batch_tons, have - row.target_tons);
-            if (qty > 1e-6) this.placeOrder(row.corp_id, { bodyId: row.body_id, commodity: row.commodity, side: "sell", quantity: qty, price: row.limit_price, standingId: row.id });
+            if (qty + 1e-12 >= minQty) this.placeOrder(row.corp_id, { bodyId: row.body_id, commodity: row.commodity, side: "sell", quantity: qty, price: row.limit_price, standingId: row.id });
           }
         });
       } catch (error) {
@@ -4210,7 +4212,6 @@ export class Simulation {
    * taken from that body's purse. The scale is the mint's amenity scale. The purse
    * pays in full at or above CITY_TAX_PURSE_FLOOR of its mint cap, and scales linearly
    * to 0 when empty. The withdrawal never takes the purse negative.
-   * One info event per corporation per sim day, covering every city, not one per tick.
    */
   private payCityTax(days: number): void {
     if (days <= 0) return;
@@ -4221,7 +4222,6 @@ export class Simulation {
       list.push(city);
       byBody.set(city.body_id, list);
     }
-    const paid = new Map<string, { credits: number; cities: Array<{ facilityId: string; name: string; bodyId: string; residents: number; amenity: number; credits: number }> }>();
     for (const [bodyId, rows] of [...byBody.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       const purse = Math.max(0, this.readPurse(bodyId).credits);
       const scale = cityTaxPurseScale(purse, exchangePurseCap(siteCapsFor(bodyId).sites));
@@ -4243,107 +4243,20 @@ export class Simulation {
         for (const row of charges) row.wanted *= factor;
       }
       let remaining = purse;
-      const taken: Array<{ city: Facility; residents: number; amenity: number; pay: number }> = [];
+      const taken: Array<{ city: Facility; pay: number }> = [];
       for (const row of charges) {
         let pay = this.meteredAmount(`citytax:${row.city.id}`, row.wanted);
         if (pay > remaining) pay = remaining;
         pay = tons(pay);
         remaining = tons(Math.max(0, remaining - pay));
-        taken.push({ city: row.city, residents: row.residents, amenity: row.amenity, pay });
+        taken.push({ city: row.city, pay });
       }
       const spend = tons(taken.reduce((total, row) => total + row.pay, 0));
       if (spend > 1e-12) this.spendPurse(bodyId, spend, 0);
       for (const row of taken) {
         if (row.pay > 1e-12) this.receiveCredits(row.city.owner_corp_id, row.pay);
-        const bucket = paid.get(row.city.owner_corp_id) ?? { credits: 0, cities: [] };
-        bucket.credits = tons(bucket.credits + row.pay);
-        bucket.cities.push({
-          facilityId: row.city.id,
-          name: row.city.name,
-          bodyId,
-          residents: row.residents,
-          amenity: tons(row.amenity),
-          credits: row.pay,
-        });
-        paid.set(row.city.owner_corp_id, bucket);
       }
     }
-    for (const corpId of [...paid.keys()].sort()) {
-      const bucket = paid.get(corpId);
-      if (!bucket || bucket.cities.length === 0) continue;
-      this.recordCityTax(corpId, bucket.credits, bucket.cities, days);
-    }
-  }
-
-  private cityTaxMessage(name: string, credits: number, cityCount: number): string {
-    const places = cityCount === 1 ? "1 city" : `${cityCount} cities`;
-    if (credits <= 1e-9) return `${name} collected 0.00 cr in city tax from ${places}. The local purse was too low to pay.`;
-    return `${name} collected ${credits.toFixed(2)} cr in city tax from ${places}.`;
-  }
-
-  /** One city_tax row per corporation per sim day. Later ticks of that day update it. */
-  private recordCityTax(
-    corpId: string,
-    tickCredits: number,
-    tickCities: Array<{ facilityId: string; name: string; bodyId: string; residents: number; amenity: number; credits: number }>,
-    days: number,
-  ): void {
-    const corp = this.requireCorp(corpId);
-    const key = `city_tax:${corpId}`;
-    // The clock is already at the end of the step. Bucket by the step's start so a
-    // tick that lands on midnight stays with the day it finished, and four ticks are one event.
-    const stepStart = this.simTime - days * 86400;
-    const day = Math.floor(stepStart / 86400);
-    const existing = get<EventRow>(this.db, "SELECT * FROM events WHERE event_key = ? ORDER BY id DESC LIMIT 1", key);
-    let credits = tons(tickCredits);
-    const merged = new Map<string, { facilityId: string; name: string; bodyId: string; residents: number; amenity: number; credits: number }>();
-    let sameDay = false;
-    if (existing) {
-      const prev = JSON.parse(existing.payload_json) as {
-        day?: number;
-        credits?: number;
-        cities?: Array<{ facilityId: string; name: string; bodyId: string; residents: number; amenity: number; credits: number }>;
-      };
-      sameDay = prev.day === day;
-      if (sameDay) {
-        credits = tons((Number(prev.credits) || 0) + tickCredits);
-        for (const row of prev.cities ?? []) {
-          if (row.facilityId) merged.set(row.facilityId, { ...row });
-        }
-      }
-    }
-    for (const row of tickCities) {
-      const prior = merged.get(row.facilityId);
-      if (!prior) merged.set(row.facilityId, { ...row });
-      else {
-        prior.credits = tons(prior.credits + row.credits);
-        prior.residents = row.residents;
-        prior.amenity = row.amenity;
-        prior.name = row.name;
-      }
-    }
-    const cities = [...merged.values()].sort((a, b) => a.bodyId.localeCompare(b.bodyId) || a.facilityId.localeCompare(b.facilityId));
-    const message = this.cityTaxMessage(corp.name, credits, cities.length);
-    const payload = { day, credits, cities };
-    if (existing && sameDay) {
-      run(
-        this.db,
-        "UPDATE events SET message = ?, payload_json = ?, last_seen = ?, severity = 'info' WHERE id = ?",
-        message,
-        JSON.stringify(payload),
-        this.simTime,
-        existing.id,
-      );
-      return;
-    }
-    this.log("city_tax", message, {
-      corpId,
-      public: false,
-      severity: "info",
-      eventKey: key,
-      coalesce: false,
-      payload,
-    });
   }
 
   /** Sim day the plant was idled. Null while it is running. */
@@ -5383,6 +5296,7 @@ export class Simulation {
     }
     this.resolveStaleIssues("shortage");
     this.resolveStaleIssues("maintenance_shortfall");
+    this.resolveStaleIssues("transit_upkeep_short");
     this.resolveStaleIssues("output_lost");
     this.syncCreditStates();
     this.syncHullAndPlantStates();
@@ -6859,7 +6773,6 @@ export class Simulation {
       "credit_squeeze",
       "ship_stranded",
       "payroll",
-      "city_tax",
       "site_fee",
       "action_rejected",
       "order_cancelled",
@@ -8733,6 +8646,16 @@ export class Simulation {
           );
         }
         return;
+      }
+    }
+    // Continuous alerts refresh at most once per sim day. output_lost still
+    // accumulates tonnes on the open row through the day.
+    if (spec.refresh && spec.type !== "output_lost") {
+      const existing = get<EventRow>(this.db, "SELECT * FROM events WHERE event_key = ? AND open = 1 ORDER BY id DESC LIMIT 1", spec.key);
+      if (existing) {
+        const lastDay = Math.floor((existing.last_seen ?? existing.sim_time) / 86400);
+        const today = Math.floor(this.simTime / 86400);
+        if (today - lastDay < ALERT_REFRESH_DAYS) return;
       }
     }
     this.log(spec.type, spec.message, {
