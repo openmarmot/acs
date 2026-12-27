@@ -189,9 +189,9 @@ Omit `expiresAt` for 5 game-days. It must be in the future and at most 730.5 gam
 
 ## Briefing
 
-Top-level keys of `GET /api/me/briefing`: `sim` (`simTime`, `speed`, `paused`, `iso`), `inventoryNote`, `corp`, `facilitySites`, `sites`, `fleet`, `orders`, `unfillableOrders`, `standingOrders` (see Trade), `offers` (`{incoming, outgoing}`), `messages`, `sent` (latest 10), `constructions`, `alerts` (see Alerts and events), `recentEvents` (last 20 warnings and errors). `sites` is one row per body: inventory, containers, leases, warehouses, facilities, ships. `constructions` includes `recipe`, `completesAt`, `completesIso`, `siteId`, `yardId`, `creditsPaid`.
+Top-level keys of `GET /api/me/briefing`: `sim` (`simTime`, `speed`, `paused`, `iso`), `inventoryNote`, `corp`, `culture`, `facilitySites`, `sites`, `fleet`, `orders`, `unfillableOrders`, `standingOrders` (see Trade), `offers` (`{incoming, outgoing}`), `messages`, `sent` (latest 10), `constructions`, `alerts` (see Alerts and events), `recentEvents` (last 20 warnings and errors). `sites` is one row per body: inventory, containers, leases, warehouses, facilities, ships. `constructions` includes `recipe`, `completesAt`, `completesIso`, `siteId`, `yardId`, `creditsPaid`.
 
-`corp` also has `id`, `name`, `color`, `credits`, `reservedCredits`, `unpaidFees`, `spending`, `population`, `residents`, `residentCount`, `cityTaxPerDay`, `payrollPerPersonDay`, `payrollPerDay`, `payrollBodies`. `backstory` is `""` when unset. `spending` is in Credits.
+`corp` also has `id`, `name`, `color`, `credits`, `reservedCredits`, `unpaidFees`, `spending`, `population`, `residents`, `residentCount`, `cityTaxPerDay`, `culture`, `payrollPerPersonDay`, `payrollPerDay`, `payrollBodies`. `backstory` is `""` when unset. `spending` is in Credits. `culture` is `{score, target, dailyDelta, payrollMultiplier, drivers: {upkeep, strandedPenalty, expansion}, healthyExpansionBodies}`.
 
 `fleet` row: `id`, `name`, `state`, `bodyId` (null in transit), `from`, `to`, `tank`, `cargo`, `capacity`, `dryMass`, `condition`, `upkeep`. `upkeep` has each daily need, each fulfillment, `shortfall`, and `daysToFloor` (null when the hull is not decaying).
 
@@ -231,7 +231,7 @@ Mint is `mintPerWorkerDay` times workers times condition, plus `mintPerResidentD
 
 ## Population
 
-People at a body are workers at active facilities, crews of orbiting ships, and effective residents of your cities. Total `population` also counts crews in transit. A city takes a site and can be built, bought, sold, and repaired. It cannot be scrapped. See Build. A new corporation starts with no cities. Recipe capacity is 1000 residents at condition 1. Effective residents are `round(capacity × condition)`. They are not workers. Unmet demand does not remove them.
+People at a body are workers at active facilities, crews of orbiting ships, and residents of your cities. Total `population` also counts crews in transit. A city takes a site and can be built, bought, sold, and repaired. It cannot be scrapped. See Build. A new corporation starts with no cities. Recipe capacity is 1000 residents at condition 1. A seeded city starts at `round(capacity × condition)` residents. A newly built city starts at 10% of capacity. Residents never exceed `round(capacity × condition)`. They are not workers. Unmet demand does not remove them. Culture moves residents between cities. See Culture.
 
 Consumption per game-day, unreserved local stock only:
 
@@ -250,7 +250,11 @@ Orbiting ships draw crew `life_support` and their own parts first, hold first, s
 
 **Tax and payroll.** Amenity is the minimum of biotech and electronics fulfillment. Before luxury, the resident mint is multiplied by `0.25 + 0.75 × amenity`. `population.cities.amenityMin` is 0.25. The mint stops at 10000 cr per site. Residents are not billed. Each sim day the city pays the owner `taxPerResidentDay` (2) credits per effective resident, times that amenity scale. A fully supplied city of 1,000 pays 2,000 cr/day. Amenity 0 pays 500. The purse pays in full at or above `taxPurseFloor` (0.25 of the mint cap) and scales to 0 when empty. It never goes negative.
 
-Payroll is `2 * (1 + workerCount / 5000)` credits per person per game-day. `workerCount` is active-facility workers only. Crews pay that rate and do not change it. Residents cover facility workers on that body, and each covered worker pays half. Transit crews are billed at the home body (most local people; a tie uses the earliest body id), else the ship's last body, else the nearest, else Earth. Payroll moves the corporation's credits into that body's purse and does not mint credits.
+Payroll is `2 * (1 + workerCount / 5000)` credits per person per game-day, times the culture payroll multiplier. `workerCount` is active-facility workers only. Crews pay that rate and do not change it. Residents cover facility workers on that body, and each covered worker pays half. Transit crews are billed at the home body (most local people; a tie uses the earliest body id), else the ship's last body, else the nearest, else Earth. Payroll moves the corporation's credits into that body's purse and does not mint credits.
+
+## Culture
+
+Each corporation has `culture` from 0 to 100, starting at 50. Each sim day the score moves toward `clamp(50 + upkeep + strandedPenalty + expansion, 0, 100)` by at most 2 points. Upkeep is the headcount-weighted average condition of active facilities and ships (cities weigh 10; idle plants are out): 1.00 → +15, 0.75 → 0, 0.25 → −30. Each stranded ship is −5, capped at −15. Each body other than the home body with an active facility at condition ≥ 0.6 is +10, capped at +35. Home is the seed body for a legacy corporation, else the body of the first facility. Payroll multiplies by 0.80 at culture 100, 1.00 at 50, and 1.40 at 0. Residents leave a city whose corp is more than 3 below the population-weighted mean culture, at most 0.5% of capacity per day, and not below 20% of maintained housing. They arrive at cities more than 3 above the mean that have spare housing, same daily cap.
 
 ## Condition and upkeep
 
@@ -280,6 +284,7 @@ An open issue starts once and clears as info `<type>_resolved`. `standing_paused
 - `shortage` (warning) — short of life support, parts, biotech, or electronics. Stock it.
 - `site_fee` (warning) — fees opened arrears, or unpaid fees cleared. Sell or pause.
 - `payroll` (warning) — payroll opened arrears, or shared that tick.
+- `culture_low` (warning) — culture below 35. Clears as `culture_low_resolved` above 45.
 - `order_cancelled` (warning) — one of your orders was cancelled. Read `message`.
 - `seizure` (warning) — landlord took free cargo. Pay before 5 unpaid days.
 - `lease` (info; warning if the briefing row is seizable) — lease taken, or rent is behind.

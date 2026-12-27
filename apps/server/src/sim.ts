@@ -101,6 +101,8 @@ import {
   effectiveIsp,
   cityAmenityScale,
   cityResidentCount,
+  cityEffectiveResidents,
+  cityHousing,
   cityTaxPerDay,
   cityTaxPurseScale,
   cityRecoveryPerDay,
@@ -108,6 +110,22 @@ import {
   maintenanceRepairPace,
   residentMintScale,
   laborPoolCoveredWorkers,
+  clampCulture,
+  cultureExpansionComponent,
+  culturePayrollScale,
+  cultureStep,
+  cultureStrandedPenalty,
+  cultureTarget,
+  cultureUpkeepComponent,
+  CULTURE_CITY_WEIGHT,
+  CULTURE_DEFAULT,
+  CULTURE_EXPANSION_CONDITION,
+  CULTURE_LOW,
+  CULTURE_LOW_CLEAR,
+  CULTURE_MIGRATION_CAP_FRACTION,
+  CULTURE_MIGRATION_DEADBAND,
+  CULTURE_MIGRATION_FLOOR_FRACTION,
+  newCityResidents,
   OUTPUT_FLOOR,
   outputEfficiency,
   outputFactor,
@@ -163,6 +181,8 @@ interface Corp {
   last_active_ms: number | null;
   color: string | null;
   backstory: string;
+  culture: number;
+  home_body_id: string | null;
 }
 
 interface Container {
@@ -219,6 +239,7 @@ interface Facility {
   price_tanker: number | null;
   price_tug: number | null;
   prices_json: string | null;
+  residents: number | null;
 }
 
 interface Warehouse {
@@ -460,6 +481,7 @@ const SEVERITY_BY_TYPE: Record<string, Severity> = {
   shortage: "warning",
   site_fee: "warning",
   payroll: "warning",
+  culture_low: "warning",
   order_cancelled: "warning",
   offer_cancelled: "warning",
   seizure: "warning",
@@ -931,7 +953,7 @@ export class Simulation {
       const backstory = backstoryRaw === undefined ? "" : cleanBackstory(backstoryRaw);
       run(
         this.db,
-        "INSERT INTO corporations (id, name, token_hash, token, credits, reserved_credits, legacy, created_sim_time, last_active_ms, color, backstory) VALUES (?, ?, ?, ?, ?, 0, 0, ?, NULL, ?, ?)",
+        "INSERT INTO corporations (id, name, token_hash, token, credits, reserved_credits, legacy, created_sim_time, last_active_ms, color, backstory, culture, home_body_id) VALUES (?, ?, ?, ?, ?, 0, 0, ?, NULL, ?, ?, ?, NULL)",
         id,
         name,
         hashToken(token),
@@ -940,6 +962,7 @@ export class Simulation {
         this.simTime,
         color,
         backstory,
+        CULTURE_DEFAULT,
       );
       this.log("corp_founded", `${name} was founded.`, { corpId: id, public: true, payload: { id, name } });
       return { corporation: { id, name, credits, color, backstory }, token };
@@ -2291,6 +2314,7 @@ export class Simulation {
         assetId,
       );
       run(this.db, "UPDATE sites SET owner_corp_id = ?, ask_price = NULL WHERE facility_id = ?", corpId, assetId);
+      this.noteHomeBody(corpId, this.facility(assetId).body_id);
     } else if (assetType === "site") {
       run(this.db, "UPDATE sites SET owner_corp_id = ?, ask_price = NULL WHERE id = ?", corpId, assetId);
     } else {
@@ -4169,10 +4193,11 @@ export class Simulation {
       const bodies: Array<{ bodyId: string; people: number; charged: number; paid: number; short: number }> = [];
       for (const [bodyId, people] of assignment) {
         const billPeople = payrollBillPeople(people, this.localFacilityWorkers(corp.id, bodyId), this.residentCount(corp.id, bodyId));
+        const cultureScale = culturePayrollScale(corp.culture ?? CULTURE_DEFAULT);
         const result = this.chargeBodyFee(
           corp.id,
           bodyId,
-          this.meteredAmount(`payroll:${corp.id}:${bodyId}`, rate * billPeople * days),
+          this.meteredAmount(`payroll:${corp.id}:${bodyId}`, rate * billPeople * days * cultureScale),
         );
         charged = tons(charged + result.charged);
         paid = tons(paid + result.paid);
@@ -4228,7 +4253,7 @@ export class Simulation {
       const amenityOf = new Map<string, number>();
       const charges: Array<{ city: Facility; residents: number; amenity: number; wanted: number }> = [];
       for (const city of rows) {
-        const residents = cityResidentCount(city.capacity, city.condition);
+        const residents = this.cityResidents(city);
         if (residents <= 0) continue;
         let amenity = amenityOf.get(city.owner_corp_id);
         if (amenity === undefined) {
@@ -5125,9 +5150,9 @@ export class Simulation {
     const workers = new Map<string, number>();
     const residents = new Map<string, number>();
     const luxuryGroups = new Map<string, { corpId: string; bodyId: string; dailyNeed: number; base: number }>();
-    for (const row of all<{ body_id: string; owner_corp_id: string; kind: string; capacity: number; condition: number }>(
+    for (const row of all<{ body_id: string; owner_corp_id: string; kind: string; capacity: number; condition: number; residents: number | null }>(
       this.db,
-      "SELECT body_id, owner_corp_id, kind, capacity, condition FROM facilities WHERE active = 1",
+      "SELECT body_id, owner_corp_id, kind, capacity, condition, residents FROM facilities WHERE active = 1",
     )) {
       const condition = Number.isFinite(row.condition) ? Math.max(0, row.condition) : 0;
       const head = WORKERS[row.kind] ?? 0;
@@ -5136,7 +5161,7 @@ export class Simulation {
         const key = `${row.owner_corp_id}\0${row.body_id}`;
         const group = luxuryGroups.get(key) ?? { corpId: row.owner_corp_id, bodyId: row.body_id, dailyNeed: 0, base: 0 };
         group.base += row.capacity * condition;
-        group.dailyNeed += cityResidentCount(row.capacity, condition) * LUXURY_PER_RESIDENT_DAY;
+        group.dailyNeed += cityEffectiveResidents(row.capacity, condition, row.residents) * LUXURY_PER_RESIDENT_DAY;
         luxuryGroups.set(key, group);
       }
     }
@@ -5167,6 +5192,8 @@ export class Simulation {
     this.stepIssueKeys.clear();
     this.siteUseCache = new Map();
     this.settleInactiveExchanges();
+    this.clampCityResidents();
+    this.migrateCityResidents(days);
     const siteFeeCrossed = this.chargeSiteFees(days);
     this.chargePayroll(days, siteFeeCrossed);
     // Fees and payroll are in the purse. City tax pays the owner from that purse, then the
@@ -5301,7 +5328,22 @@ export class Simulation {
     this.syncCreditStates();
     this.syncHullAndPlantStates();
     this.accrueRent(days);
+    this.rollCultureDay(step);
     this.siteUseCache = null;
+  }
+
+  /** Move culture once per completed sim day, after payroll for that day has been charged. */
+  private rollCultureDay(step: number): void {
+    const prevDay = Math.floor((this.simTime - step) / 86400);
+    const day = Math.floor(this.simTime / 86400);
+    if (day <= prevDay) {
+      for (const corp of all<{ id: string; culture: number }>(this.db, "SELECT id, culture FROM corporations")) {
+        this.syncCultureLow(corp.id, clampCulture(corp.culture ?? CULTURE_DEFAULT));
+      }
+      return;
+    }
+    this.clampCityResidents();
+    this.updateCulture(day - prevDay);
   }
 
   private produce(corpId: string, days: number, efficiency: Map<string, number>): void {
@@ -5471,7 +5513,7 @@ export class Simulation {
   private luxuryCoverage(corpId: string, bodyId: string): { dailyNeed: number; fulfillment: number } {
     let dailyNeed = 0;
     for (const city of this.cityFacilities(corpId, bodyId)) {
-      dailyNeed += cityResidentCount(city.capacity, city.condition) * LUXURY_PER_RESIDENT_DAY;
+      dailyNeed += this.cityResidents(city) * LUXURY_PER_RESIDENT_DAY;
     }
     const onHand = dailyNeed > 0 ? this.available(corpId, bodyId, "luxury_goods") : 0;
     return { dailyNeed, fulfillment: luxuryFulfillment(onHand, dailyNeed) };
@@ -5479,7 +5521,7 @@ export class Simulation {
 
   private cityLuxuryFields(fac: Facility): { luxuryNeedPerDay: number; luxuryFulfillment: number } {
     if (fac.active !== 1) return { luxuryNeedPerDay: 0, luxuryFulfillment: 0 };
-    const need = cityResidentCount(fac.capacity, fac.condition) * LUXURY_PER_RESIDENT_DAY;
+    const need = this.cityResidents(fac) * LUXURY_PER_RESIDENT_DAY;
     const coverage = this.luxuryCoverage(fac.owner_corp_id, fac.body_id);
     return { luxuryNeedPerDay: tons(need), luxuryFulfillment: tons(coverage.fulfillment) };
   }
@@ -5499,7 +5541,7 @@ export class Simulation {
     const scale = cityTaxPurseScale(purse, exchangePurseCap(siteCapsFor(bodyId).sites));
     const amenityOf = new Map<string, number>();
     const rows = cities.map((city) => {
-      const residents = cityResidentCount(city.capacity, city.condition);
+      const residents = this.cityResidents(city);
       let amenity = amenityOf.get(city.owner_corp_id);
       if (amenity === undefined) {
         amenity = residents > 0 ? this.cityAmenityFulfillment(city.owner_corp_id, bodyId, 1) : 0;
@@ -5514,11 +5556,228 @@ export class Simulation {
     return out;
   }
 
+  /** Residents of one city, clamped to maintained housing. */
+  private cityResidents(city: Pick<Facility, "capacity" | "condition" | "residents">): number {
+    return cityEffectiveResidents(city.capacity, city.condition, city.residents);
+  }
+
   /** Effective residents of active cities at one body. Missing cities are 0. */
   residentCount(corpId: string, bodyId: string): number {
     let n = 0;
-    for (const city of this.cityFacilities(corpId, bodyId)) n += cityResidentCount(city.capacity, city.condition);
+    for (const city of this.cityFacilities(corpId, bodyId)) n += this.cityResidents(city);
     return n;
+  }
+
+  private clampCityResidents(): void {
+    for (const city of all<Facility>(this.db, "SELECT * FROM facilities WHERE kind = 'city'")) {
+      const housing = cityHousing(city.capacity, city.condition);
+      const stored = city.residents == null || !Number.isFinite(Number(city.residents)) ? housing : Math.max(0, Number(city.residents));
+      const next = Math.min(stored, housing);
+      if (city.residents == null || Math.abs(next - Number(city.residents)) > 1e-9) {
+        run(this.db, "UPDATE facilities SET residents = ? WHERE id = ?", next, city.id);
+      }
+    }
+  }
+
+  private cultureDrivers(corpId: string): {
+    score: number;
+    target: number;
+    dailyDelta: number;
+    payrollMultiplier: number;
+    drivers: { upkeep: number; strandedPenalty: number; expansion: number };
+    healthyExpansionBodies: string[];
+  } {
+    const corp = this.requireCorp(corpId);
+    const score = clampCulture(corp.culture ?? CULTURE_DEFAULT);
+    let weighted = 0;
+    let heads = 0;
+    for (const fac of all<Facility>(this.db, "SELECT * FROM facilities WHERE owner_corp_id = ? AND active = 1", corpId)) {
+      const weight = fac.kind === "city" ? CULTURE_CITY_WEIGHT : (WORKERS[fac.kind] ?? 0);
+      if (!(weight > 0)) continue;
+      weighted += weight * Math.min(1, Math.max(0, fac.condition));
+      heads += weight;
+    }
+    for (const ship of all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ?", corpId)) {
+      const weight = Math.max(0, ship.crew);
+      if (!(weight > 0)) continue;
+      weighted += weight * Math.min(1, Math.max(0, ship.condition ?? 1));
+      heads += weight;
+    }
+    const upkeep = cultureUpkeepComponent(heads > 0 ? weighted / heads : null);
+    let stranded = 0;
+    for (const ship of all<Ship>(this.db, "SELECT * FROM ships WHERE owner_corp_id = ?", corpId)) {
+      const escape = this.cheapestEscapeTons(ship);
+      if (ship.state === "orbiting" && escape != null && ship.tank_tons + 1e-9 < escape) stranded += 1;
+    }
+    const strandedPenalty = cultureStrandedPenalty(stranded);
+    const home = corp.home_body_id;
+    const healthy = new Set<string>();
+    for (const fac of all<Facility>(
+      this.db,
+      "SELECT * FROM facilities WHERE owner_corp_id = ? AND active = 1 AND condition >= ?",
+      corpId,
+      CULTURE_EXPANSION_CONDITION,
+    )) {
+      if (home && fac.body_id === home) continue;
+      if (!home) continue;
+      healthy.add(fac.body_id);
+    }
+    const healthyExpansionBodies = [...healthy].sort();
+    const expansion = cultureExpansionComponent(healthyExpansionBodies.length);
+    const target = cultureTarget(upkeep, strandedPenalty, expansion);
+    const dailyDelta = Math.min(2, Math.max(-2, target - score));
+    return {
+      score,
+      target,
+      dailyDelta,
+      payrollMultiplier: culturePayrollScale(score),
+      drivers: { upkeep, strandedPenalty, expansion },
+      healthyExpansionBodies,
+    };
+  }
+
+  cultureView(corpId: string): {
+    score: number;
+    target: number;
+    dailyDelta: number;
+    payrollMultiplier: number;
+    drivers: { upkeep: number; strandedPenalty: number; expansion: number };
+    healthyExpansionBodies: string[];
+  } {
+    const view = this.cultureDrivers(corpId);
+    return {
+      score: tons(view.score),
+      target: tons(view.target),
+      dailyDelta: tons(view.dailyDelta),
+      payrollMultiplier: tons(view.payrollMultiplier),
+      drivers: {
+        upkeep: tons(view.drivers.upkeep),
+        strandedPenalty: tons(view.drivers.strandedPenalty),
+        expansion: tons(view.drivers.expansion),
+      },
+      healthyExpansionBodies: view.healthyExpansionBodies,
+    };
+  }
+
+  private updateCulture(days: number): void {
+    if (days <= 0) return;
+    for (const corp of all<Corp>(this.db, "SELECT * FROM corporations")) {
+      const view = this.cultureDrivers(corp.id);
+      const next = cultureStep(view.score, view.target, days);
+      run(this.db, "UPDATE corporations SET culture = ? WHERE id = ?", next, corp.id);
+      this.syncCultureLow(corp.id, next);
+    }
+  }
+
+  private syncCultureLow(corpId: string, culture: number): void {
+    const key = `culture_low:${corpId}`;
+    const open = get<{ id: number }>(this.db, "SELECT id FROM events WHERE event_key = ? AND open = 1 LIMIT 1", key);
+    if (culture < CULTURE_LOW) {
+      this.observeIssue({
+        type: "culture_low",
+        key,
+        corpId,
+        active: true,
+        refresh: false,
+        severity: "warning",
+        message: `Culture is ${culture.toFixed(1)}, below 35. Repair ships and plants, and keep off-home outposts maintained.`,
+        resolvedMessage: `Culture recovered above 45.`,
+        payload: { culture },
+      });
+      return;
+    }
+    if (culture > CULTURE_LOW_CLEAR && open) {
+      this.resolveKey(corpId, key, "culture_low", "Culture recovered above 45.");
+    }
+  }
+
+  private migrateCityResidents(days: number): void {
+    if (days <= 0) return;
+    const cities = all<Facility>(this.db, "SELECT * FROM facilities WHERE kind = 'city' AND active = 1 ORDER BY id ASC");
+    if (cities.length === 0) return;
+    const cultureOf = new Map<string, number>();
+    const popOf = new Map<string, number>();
+    for (const city of cities) {
+      if (!cultureOf.has(city.owner_corp_id)) {
+        cultureOf.set(city.owner_corp_id, clampCulture(this.requireCorp(city.owner_corp_id).culture ?? CULTURE_DEFAULT));
+      }
+      popOf.set(city.owner_corp_id, (popOf.get(city.owner_corp_id) ?? 0) + this.cityResidents(city));
+    }
+    let weighted = 0;
+    let pop = 0;
+    for (const [corpId, residents] of popOf) {
+      weighted += (cultureOf.get(corpId) ?? CULTURE_DEFAULT) * residents;
+      pop += residents;
+    }
+    if (!(pop > 0)) return;
+    const mean = weighted / pop;
+
+    const leaving = new Map<string, number>();
+    let pool = 0;
+    for (const city of cities) {
+      const culture = cultureOf.get(city.owner_corp_id) ?? CULTURE_DEFAULT;
+      if (!(culture < mean - CULTURE_MIGRATION_DEADBAND)) continue;
+      const housing = cityHousing(city.capacity, city.condition);
+      const residents = this.cityResidents(city);
+      const floor = CULTURE_MIGRATION_FLOOR_FRACTION * housing;
+      const rate = Math.min(1, (mean - culture) / 50);
+      const wanted = city.capacity * CULTURE_MIGRATION_CAP_FRACTION * days * rate;
+      const canLeave = Math.max(0, residents - floor);
+      const leave = Math.min(wanted, canLeave);
+      if (leave > 1e-12) {
+        leaving.set(city.id, leave);
+        pool += leave;
+      }
+    }
+    if (!(pool > 1e-12)) return;
+
+    type Dest = { city: Facility; spare: number; cap: number; weight: number };
+    const dests: Dest[] = [];
+    for (const city of cities) {
+      const culture = cultureOf.get(city.owner_corp_id) ?? CULTURE_DEFAULT;
+      if (!(culture > mean + CULTURE_MIGRATION_DEADBAND)) continue;
+      const housing = cityHousing(city.capacity, city.condition);
+      const residents = this.cityResidents(city);
+      const spare = Math.max(0, housing - residents);
+      if (!(spare > 0)) continue;
+      const cap = Math.min(spare, city.capacity * CULTURE_MIGRATION_CAP_FRACTION * days);
+      if (!(cap > 0)) continue;
+      dests.push({ city, spare, cap, weight: (culture - mean) * spare });
+    }
+    const weightSum = dests.reduce((sum, row) => sum + row.weight, 0);
+    if (!(weightSum > 0)) return;
+
+    const incoming = new Map<string, number>();
+    let placed = 0;
+    const remaining = dests.map((row) => ({ ...row, room: row.cap }));
+    let leftover = pool;
+    for (let pass = 0; pass < 8 && leftover > 1e-12; pass++) {
+      const open = remaining.filter((row) => row.room > 1e-12);
+      const openWeight = open.reduce((sum, row) => sum + row.weight, 0);
+      if (!(openWeight > 0)) break;
+      let moved = 0;
+      for (const row of open) {
+        const share = leftover * (row.weight / openWeight);
+        const take = Math.min(share, row.room);
+        if (!(take > 0)) continue;
+        incoming.set(row.city.id, (incoming.get(row.city.id) ?? 0) + take);
+        row.room -= take;
+        moved += take;
+      }
+      leftover -= moved;
+      placed += moved;
+      if (moved <= 1e-12) break;
+    }
+    if (!(placed > 1e-12)) return;
+    const scale = placed / pool;
+    for (const city of cities) {
+      const leave = (leaving.get(city.id) ?? 0) * scale;
+      const arrive = incoming.get(city.id) ?? 0;
+      if (leave <= 1e-12 && arrive <= 1e-12) continue;
+      const next = Math.max(0, this.cityResidents(city) - leave + arrive);
+      const housing = cityHousing(city.capacity, city.condition);
+      run(this.db, "UPDATE facilities SET residents = ? WHERE id = ?", Math.min(next, housing), city.id);
+    }
   }
 
   private cityFacilities(corpId: string, bodyId?: string): Facility[] {
@@ -5582,7 +5841,7 @@ export class Simulation {
     >();
     const taxByBody = new Map<string, Map<string, { taxPerDay: number; amenity: number }>>();
     for (const city of this.cityFacilities(corpId)) {
-      const residents = cityResidentCount(city.capacity, city.condition);
+      const residents = this.cityResidents(city);
       if (residents <= 0 && city.capacity <= 0) continue;
       const luxury = this.cityLuxuryFields(city);
       let taxes = taxByBody.get(city.body_id);
@@ -5759,6 +6018,7 @@ export class Simulation {
     payrollBodies: Array<{ bodyId: string; people: number; residents: number; laborPoolCovered: number; perDay: number }>;
   } {
     const rate = payrollPerPersonDay(this.payrollWorkers(corpId));
+    const cultureScale = culturePayrollScale(this.requireCorp(corpId).culture ?? CULTURE_DEFAULT);
     const payrollBodies = [...this.payrollAssignment(corpId).entries()]
       .filter(([, people]) => people > 0)
       .sort((a, b) => a[0].localeCompare(b[0]))
@@ -5767,10 +6027,10 @@ export class Simulation {
         const workers = this.localFacilityWorkers(corpId, bodyId);
         const laborPoolCovered = laborPoolCoveredWorkers(workers, residents);
         const billPeople = payrollBillPeople(people, workers, residents);
-        return { bodyId, people, residents, laborPoolCovered, perDay: tons(rate * billPeople) };
+        return { bodyId, people, residents, laborPoolCovered, perDay: tons(rate * billPeople * cultureScale) };
       });
     return {
-      payrollPerPersonDay: tons(rate),
+      payrollPerPersonDay: tons(rate * cultureScale),
       payrollPerDay: tons(payrollBodies.reduce((sum, row) => sum + row.perDay, 0)),
       payrollBodies,
     };
@@ -5784,7 +6044,7 @@ export class Simulation {
   private projectedPayrollPerDay(corpId: string, adjust: { bodyId: string; workerDelta: number } | null): number {
     const delta = adjust?.workerDelta ?? 0;
     const workers = Math.max(0, this.payrollWorkers(corpId) + delta);
-    const rate = payrollPerPersonDay(workers);
+    const rate = payrollPerPersonDay(workers) * culturePayrollScale(this.requireCorp(corpId).culture ?? CULTURE_DEFAULT);
     const assignment = this.payrollAssignment(corpId);
     if (adjust && delta !== 0) {
       const nextPeople = Math.max(0, (assignment.get(adjust.bodyId) ?? 0) + delta);
@@ -5898,9 +6158,11 @@ export class Simulation {
         residents,
         residentCount,
         cityTaxPerDay,
+        culture: clampCulture(corp.culture ?? CULTURE_DEFAULT),
         ...this.payrollView(corp.id),
         backstory: corp.backstory ?? "",
       },
+      culture: this.cultureView(corp.id),
       facilitySites: this.facilitySitesForCorp(corpId, bodies),
       sites,
       fleet: ships.map((ship) => this.fleetRow(ship)),
@@ -6637,7 +6899,7 @@ export class Simulation {
       ...facilityFeeView(f.kind, f.active === 1),
       ...(f.kind === "city"
         ? {
-            residents: cityResidentCount(f.capacity, f.condition),
+            residents: this.cityResidents(f),
             ...this.cityLuxuryFields(f),
             ...(this.cityTaxViews(f.body_id).get(f.id) ?? { taxPerDay: 0, amenity: 0 }),
           }
@@ -6673,6 +6935,7 @@ export class Simulation {
         credits: c.credits,
         population: this.population(c.id),
         residentCount: this.residentRows(c.id).reduce((sum, row) => sum + row.count, 0),
+        culture: clampCulture(c.culture ?? CULTURE_DEFAULT),
         ...this.payrollView(c.id),
         ships: get<{ n: number }>(this.db, "SELECT COUNT(*) AS n FROM ships WHERE owner_corp_id = ?", c.id)?.n ?? 0,
         facilities: get<{ n: number }>(this.db, "SELECT COUNT(*) AS n FROM facilities WHERE owner_corp_id = ?", c.id)?.n ?? 0,
@@ -6823,7 +7086,7 @@ export class Simulation {
       productionNote: production.note,
       ...(fac.kind === "city"
         ? {
-            residents: cityResidentCount(fac.capacity, fac.condition),
+            residents: this.cityResidents(fac),
             ...this.cityLuxuryFields(fac),
             ...(this.cityTaxViews(fac.body_id).get(fac.id) ?? { taxPerDay: 0, amenity: 0 }),
           }
@@ -7614,12 +7877,13 @@ export class Simulation {
       };
     }
     if (fac.kind === "city") {
-      const residents = cityResidentCount(fac.capacity, fac.condition);
+      const housing = cityHousing(fac.capacity, fac.condition);
+      const residents = this.cityResidents(fac);
       return {
         output: null,
         inputs: {},
         nominalTonnesPerDay: null,
-        note: `A city does not produce a commodity. Effective residents are round(capacity × condition) = round(${fac.capacity} × ${fac.condition}) = ${residents}. Residents are not on the payroll. They consume life_support, biotech, and electronics. Condition follows life_support and machinery_parts, the same gate as any other plant, and is repaired with machinery_parts. A shortage of biotech or electronics does not change condition. It scales the resident mint and the city tax. They also draw luxury_goods. A shortage of luxury goods does not change condition. luxuryNeedPerDay, luxuryFulfillment, amenity, and taxPerDay are on this facility.`,
+        note: `A city does not produce a commodity. Residents are ${residents}, capped at maintained housing round(capacity × condition) = round(${fac.capacity} × ${fac.condition}) = ${housing}. Residents are not on the payroll. They consume life_support, biotech, and electronics. Condition follows life_support and machinery_parts, the same gate as any other plant, and is repaired with machinery_parts. A shortage of biotech or electronics does not change condition. It scales the resident mint and the city tax. They also draw luxury_goods. A shortage of luxury goods does not change condition. luxuryNeedPerDay, luxuryFulfillment, amenity, and taxPerDay are on this facility.`,
       };
     }
     return {
@@ -8140,7 +8404,7 @@ export class Simulation {
       output: production.output,
       ...(city
         ? {
-            residents: cityResidentCount(fac.capacity, fac.condition),
+            residents: this.cityResidents(fac),
             ...this.cityLuxuryFields(fac),
             ...(this.cityTaxViews(fac.body_id).get(fac.id) ?? { taxPerDay: 0, amenity: 0 }),
           }
@@ -9197,7 +9461,8 @@ export class Simulation {
   }
 
   private seedFacility(corpId: string, bodyId: string, kind: string, name: string, capacity: number, ask: number | null, condition = 1): string {
-    const id = this.insertFacility(corpId, bodyId, kind, name, capacity, ask, condition);
+    const residents = kind === "city" ? cityResidentCount(capacity, condition) : null;
+    const id = this.insertFacility(corpId, bodyId, kind, name, capacity, ask, condition, residents);
     run(
       this.db,
       "INSERT INTO sites (id, body_id, owner_corp_id, facility_id, mine_right, ask_price, claim_job_id, created_sim_time) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",
@@ -9358,11 +9623,20 @@ export class Simulation {
     return { id: fac.id, siteId: site.id, mineRight: site.mine_right };
   }
 
-  private insertFacility(corpId: string, bodyId: string, kind: string, name: string, capacity: number, ask: number | null, condition = 1): string {
+  private insertFacility(
+    corpId: string,
+    bodyId: string,
+    kind: string,
+    name: string,
+    capacity: number,
+    ask: number | null,
+    condition = 1,
+    residents: number | null = kind === "city" ? newCityResidents(capacity) : null,
+  ): string {
     const id = nid("fac");
     run(
       this.db,
-      "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+      "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time, residents) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
       id,
       bodyId,
       corpId,
@@ -9372,8 +9646,16 @@ export class Simulation {
       ask,
       condition,
       this.simTime,
+      residents,
     );
+    this.noteHomeBody(corpId, bodyId);
     return id;
+  }
+
+  private noteHomeBody(corpId: string, bodyId: string): void {
+    const corp = get<{ home_body_id: string | null }>(this.db, "SELECT home_body_id FROM corporations WHERE id = ?", corpId);
+    if (!corp || corp.home_body_id) return;
+    run(this.db, "UPDATE corporations SET home_body_id = ? WHERE id = ? AND home_body_id IS NULL", bodyId, corpId);
   }
 
   private insertWarehouse(corpId: string, bodyId: string, name: string, capacity: number, listed: number, rate: number | null, ask: number | null): string {
@@ -9452,7 +9734,7 @@ export class Simulation {
     const backstory = LEGACY_BACKSTORIES[name] ?? "";
     run(
       this.db,
-      "INSERT INTO corporations (id, name, token_hash, token, credits, reserved_credits, legacy, created_sim_time, last_active_ms, color, backstory) VALUES (?, ?, ?, ?, ?, 0, 1, ?, NULL, ?, ?)",
+      "INSERT INTO corporations (id, name, token_hash, token, credits, reserved_credits, legacy, created_sim_time, last_active_ms, color, backstory, culture, home_body_id) VALUES (?, ?, ?, ?, ?, 0, 1, ?, NULL, ?, ?, ?, ?)",
       id,
       name,
       hashToken(token),
@@ -9461,6 +9743,8 @@ export class Simulation {
       this.simTime,
       color,
       backstory,
+      CULTURE_DEFAULT,
+      name.startsWith("Terra") ? "earth" : name.startsWith("Luna") ? "moon" : "mars",
     );
     return id;
   }

@@ -69,9 +69,9 @@ describe("log and trade noise", () => {
     const corp = await register(ctx, "Tax Brief");
     ctx.sim.db
       .prepare(
-        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES ('fac_noise_city', 'vesta', ?, 'city', 'Noise Hab', ?, 1, NULL, 1, ?)",
+        "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time, residents) VALUES ('fac_noise_city', 'vesta', ?, 'city', 'Noise Hab', ?, 1, NULL, 1, ?, ?)",
       )
-      .run(corp.id, CITY_RESIDENT_CAPACITY, ctx.sim.simTime);
+      .run(corp.id, CITY_RESIDENT_CAPACITY, ctx.sim.simTime, CITY_RESIDENT_CAPACITY);
     stockAt(ctx, corp.id, "vesta", { life_support: 20, machinery_parts: 5, electronics: 2, biotech: 2 });
     const cap = EXCHANGE_MINT_PURSE_CAP_PER_SITE * siteCapsFor("vesta").sites;
     ctx.sim.db.prepare("UPDATE body_purses SET credits = ?, reserved_credits = 0 WHERE body_id = 'vesta'").run(cap * 0.5);

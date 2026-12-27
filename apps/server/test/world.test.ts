@@ -4111,9 +4111,9 @@ function forecastWorkerMint(ctx: AppContext, dtSeconds: number, bodyId?: string)
 function insertCity(ctx: AppContext, id: string, corpId: string, bodyId: string, capacity: number, condition = 1): void {
   ctx.sim.db
     .prepare(
-      "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time) VALUES (?, ?, ?, 'city', ?, ?, 1, NULL, ?, ?)",
+      "INSERT INTO facilities (id, body_id, owner_corp_id, kind, name, capacity, active, ask_price, condition, created_sim_time, residents) VALUES (?, ?, ?, 'city', ?, ?, 1, NULL, ?, ?, ?)",
     )
-    .run(id, bodyId, corpId, id, capacity, condition, ctx.sim.simTime);
+    .run(id, bodyId, corpId, id, capacity, condition, ctx.sim.simTime, cityResidentCount(capacity, condition));
 }
 
 function cityTaxEventCount(ctx: AppContext): number {
@@ -5535,7 +5535,7 @@ describe("residents, biotech upkeep, and payroll", () => {
     expect(population.payroll.scalePopulation).toBe(5000);
     expect(population.payroll.formula).toContain("workerCount / scalePopulation");
     expect(population.cities.residentCapacity).toBe(CITY_RESIDENT_CAPACITY);
-    expect(population.cities.effectiveResidents).toBe("round(capacity * condition)");
+    expect(population.cities.effectiveResidents).toBe("min(residents, round(capacity * condition))");
     expect(population.electronicsTonnesPerResidentPerDay).toBe(ELECTRONICS_PER_RESIDENT_DAY);
     expect(population.cities.laborPoolPayrollRelief).toBe(LABOR_POOL_PAYROLL_RELIEF);
     expect(population.cities.seeded).toEqual(
@@ -5828,9 +5828,13 @@ describe("residents, biotech upkeep, and payroll", () => {
     const deimosPurse = purseOf(ctx, "deimos").credits;
     const mintedAgain = forecastWorkerMint(ctx, 86400);
     const owedBefore = worldMoney(ctx).combined;
+    const aligned = Math.ceil(ctx.sim.simTime / 86400) * 86400;
+    ctx.sim.simTime = aligned;
+    ctx.sim.db.prepare("UPDATE clock SET sim_time = ? WHERE id = 1").run(aligned);
+    const culture = (ctx.sim.db.prepare("SELECT culture FROM corporations WHERE id = ?").get(poor.id) as { culture: number }).culture;
     ctx.sim.advance(86400);
     const workers = WORKERS.mine_metal ?? 0;
-    const payroll = payrollPerPersonDay(workers) * workers;
+    const payroll = payrollPerPersonDay(workers) * workers * (culture >= 50 ? 1 - ((culture - 50) / 50) * 0.2 : 1 + ((50 - culture) / 50) * 0.4);
     const poorMid = worldMoney(ctx).rows.find((row) => row.id === poor.id);
     expect(poorMid?.credits).toBeCloseTo(-(25 + payroll), 3);
     expect(poorMid?.unpaid_fees).toBeCloseTo(25 + payroll, 3);
@@ -5917,7 +5921,7 @@ describe("residents, biotech upkeep, and payroll", () => {
     stockAt(ctx, healing.id, "pallas", { life_support: 20, electronics: 2, biotech: 2, machinery_parts: 5 });
     ctx.sim.advance(6 * 3600);
     expect(condition("fac_heal")).toBeCloseTo(0.4 + CONDITION_RECOVER_PER_DAY * 0.25, 5);
-    expect(ctx.sim.residentCount(healing.id, "pallas")).toBe(cityResidentCount(CITY_RESIDENT_CAPACITY, condition("fac_heal")));
+    expect(ctx.sim.residentCount(healing.id, "pallas")).toBe(cityResidentCount(CITY_RESIDENT_CAPACITY, 0.4));
   });
 });
 
