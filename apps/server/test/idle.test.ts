@@ -218,6 +218,9 @@ describe("facility idle and resume", () => {
     expect(eventCount(ctx, owner.id, "facility_resumed")).toBe(1);
     expect(plantRow(ctx, fac).idle_since).toBeNull();
 
+    const aligned = Math.ceil(ctx.sim.simTime / 86400) * 86400;
+    ctx.sim.simTime = aligned;
+    ctx.sim.db.prepare("UPDATE clock SET sim_time = ? WHERE id = 1").run(aligned);
     const resumedBrief = await ctx.app.inject({ method: "GET", url: "/api/me/briefing", headers: auth(owner.token) });
     expect(resumedBrief.json().corp.population).toBe(head);
     const payroll = resumedBrief.json().corp.payrollPerDay as number;

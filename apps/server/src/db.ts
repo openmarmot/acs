@@ -25,7 +25,9 @@ CREATE TABLE IF NOT EXISTS corporations (
   created_sim_time REAL NOT NULL,
   last_active_ms INTEGER,
   color TEXT,
-  backstory TEXT NOT NULL DEFAULT ''
+  backstory TEXT NOT NULL DEFAULT '',
+  culture REAL NOT NULL DEFAULT 50,
+  home_body_id TEXT
 );
 CREATE TABLE IF NOT EXISTS warehouses (
   id TEXT PRIMARY KEY,
@@ -82,7 +84,8 @@ CREATE TABLE IF NOT EXISTS facilities (
   price_hauler REAL,
   price_tanker REAL,
   price_tug REAL,
-  prices_json TEXT
+  prices_json TEXT,
+  residents REAL
 );
 CREATE TABLE IF NOT EXISTS ships (
   id TEXT PRIMARY KEY,
@@ -363,6 +366,15 @@ export function openDatabase(dbPath: string): DatabaseSync {
   }
   if (!hasColumn(db, "ships", "condition")) {
     db.exec("ALTER TABLE ships ADD COLUMN condition REAL NOT NULL DEFAULT 1");
+  }
+  if (!hasColumn(db, "corporations", "culture")) {
+    db.exec("ALTER TABLE corporations ADD COLUMN culture REAL NOT NULL DEFAULT 50");
+  }
+  if (!hasColumn(db, "corporations", "home_body_id")) {
+    db.exec("ALTER TABLE corporations ADD COLUMN home_body_id TEXT");
+  }
+  if (!hasColumn(db, "facilities", "residents")) {
+    db.exec("ALTER TABLE facilities ADD COLUMN residents REAL");
   }
   const legacyResidents = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'residents'").get();
   if (legacyResidents) {

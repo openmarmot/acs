@@ -246,7 +246,7 @@ const routes: ApiRoute[] = [
         cities: {
           facilityKind: "city",
           residentCapacity: CITY_RESIDENT_CAPACITY,
-          effectiveResidents: "round(capacity * condition)",
+          effectiveResidents: "min(residents, round(capacity * condition))",
           luxuryTonnesPerResidentPerDay: LUXURY_PER_RESIDENT_DAY,
           luxuryRecoveryBonus: LUXURY_RECOVERY_BONUS,
           luxuryMintBonus: LUXURY_MINT_BONUS,
@@ -306,7 +306,7 @@ const routes: ApiRoute[] = [
     authRequired: false,
     summary: "Corporations ranked by credits, with color, backstory, and payroll. Public.",
     exampleRequest: null,
-    exampleResponse: [{ id: "corp_x", name: "Helios Mining", credits: 100000, color: "#2a9aaa", backstory: "", lastActiveMs: null, population: 0, residentCount: 0, payrollPerPersonDay: 2, payrollPerDay: 0, payrollBodies: [], ships: 0, facilities: 0, legacy: false }],
+    exampleResponse: [{ id: "corp_x", name: "Helios Mining", credits: 100000, color: "#2a9aaa", backstory: "", lastActiveMs: null, population: 0, residentCount: 0, culture: 50, payrollPerPersonDay: 2, payrollPerDay: 0, payrollBodies: [], ships: 0, facilities: 0, legacy: false }],
   },
   {
     method: "GET",
@@ -581,6 +581,7 @@ const routes: ApiRoute[] = [
       facilityCount: 1,
       population: 4000,
       residentCount: 450,
+      culture: 50,
       residents: [{ bodyId: "earth", count: 450, cities: [{ id: "fac_city", name: "Quito Hab", condition: 0.45, capacity: 1000, residents: 450, luxuryNeedPerDay: 0.09, luxuryFulfillment: 0, amenity: 0, taxPerDay: 225 }] }],
       cityTaxPerDay: 225,
       payrollPerPersonDay: 3.6,
@@ -749,6 +750,7 @@ const routes: ApiRoute[] = [
 
     exampleRequest: { headers: token },
     exampleResponse: {
+      culture: { score: 68.4, target: 72, dailyDelta: 1.8, payrollMultiplier: 0.926, drivers: { upkeep: 12, strandedPenalty: 0, expansion: 10 }, healthyExpansionBodies: ["phobos"] },
       fleet: [{ id: "ship_x", name: "Runner", state: "orbiting", bodyId: "earth", from: null, to: null, tank: 80, cargo: 4, capacity: 50, dryMass: 40, condition: 0.5, upkeep: exampleUpkeep }],
       unfillableOrders: [{ id: "order_x", reason: "no counterparty asks", lockedCredits: 10.1, lockedGoods: null }],
       sent: [],

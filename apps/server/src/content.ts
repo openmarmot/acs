@@ -507,6 +507,102 @@ export function laborPoolCoveredWorkers(facilityWorkers: number, residents: numb
   return Math.min(Math.max(0, facilityWorkers), Math.max(0, residents));
 }
 
+/** Culture stays in 0–100. Missing or non-finite values read as the default 50. */
+export const CULTURE_DEFAULT = 50;
+export const CULTURE_MIN = 0;
+export const CULTURE_MAX = 100;
+/** Culture moves toward its target by at most this many points per sim day. */
+export const CULTURE_DAILY_RATE = 2;
+/** City staff proxy in the headcount-weighted upkeep average. WORKERS.city is 0. */
+export const CULTURE_CITY_WEIGHT = 10;
+export const CULTURE_UPKEEP_FULL = 15;
+export const CULTURE_UPKEEP_FLOOR = -30;
+export const CULTURE_STRANDED_EACH = -5;
+export const CULTURE_STRANDED_CAP = -15;
+export const CULTURE_EXPANSION_EACH = 10;
+export const CULTURE_EXPANSION_CAP = 35;
+export const CULTURE_EXPANSION_CONDITION = 0.6;
+export const CULTURE_LOW = 35;
+export const CULTURE_LOW_CLEAR = 45;
+export const CULTURE_MIGRATION_DEADBAND = 3;
+export const CULTURE_MIGRATION_CAP_FRACTION = 0.005;
+export const CULTURE_MIGRATION_FLOOR_FRACTION = 0.2;
+/** Newly built cities start at this fraction of capacity. */
+export const NEW_CITY_OCCUPANCY = 0.1;
+
+export function clampCulture(value: number): number {
+  if (!Number.isFinite(value)) return CULTURE_DEFAULT;
+  return Math.min(CULTURE_MAX, Math.max(CULTURE_MIN, value));
+}
+
+/**
+ * Headcount-weighted average condition mapped to −30…+15.
+ * 1.00 → +15, 0.75 → 0, 0.25 → −30. No active assets: 0.
+ */
+export function cultureUpkeepComponent(avgCondition: number | null): number {
+  if (avgCondition == null || !Number.isFinite(avgCondition)) return 0;
+  const avg = Math.min(1, Math.max(0, avgCondition));
+  if (avg >= 0.75) return ((avg - 0.75) / 0.25) * CULTURE_UPKEEP_FULL;
+  return ((avg - 0.75) / 0.5) * -CULTURE_UPKEEP_FLOOR;
+}
+
+/** −5 per stranded ship, floored at −15. */
+export function cultureStrandedPenalty(strandedShips: number): number {
+  const n = Math.max(0, Math.floor(strandedShips));
+  if (n === 0) return 0;
+  return Math.max(CULTURE_STRANDED_CAP, n * CULTURE_STRANDED_EACH);
+}
+
+/** +10 per healthy off-home body, capped at +35. */
+export function cultureExpansionComponent(healthyBodies: number): number {
+  const n = Math.max(0, Math.floor(healthyBodies));
+  return Math.min(CULTURE_EXPANSION_CAP, n * CULTURE_EXPANSION_EACH);
+}
+
+export function cultureTarget(upkeep: number, strandedPenalty: number, expansion: number): number {
+  return clampCulture(CULTURE_DEFAULT + upkeep + strandedPenalty + expansion);
+}
+
+/** Move culture toward target by at most ±2 points per sim day. */
+export function cultureStep(culture: number, target: number, days: number): number {
+  const current = clampCulture(culture);
+  const goal = clampCulture(target);
+  const span = CULTURE_DAILY_RATE * Math.max(0, days);
+  const delta = Math.min(span, Math.max(-span, goal - current));
+  return clampCulture(current + delta);
+}
+
+/**
+ * Payroll multiplier from culture.
+ * 100 → 0.80, 50 → 1.00, 0 → 1.40. Piecewise linear.
+ */
+export function culturePayrollScale(culture: number): number {
+  const score = clampCulture(culture);
+  if (score >= 50) return 1 - ((score - 50) / 50) * 0.2;
+  return 1 + ((50 - score) / 50) * 0.4;
+}
+
+/** Housing cap. Stored occupancy cannot exceed this. */
+export function cityHousing(capacity: number, condition: number): number {
+  return cityResidentCount(capacity, condition);
+}
+
+/**
+ * Residents a city currently houses. Null occupancy (legacy test rows) reads as the housing cap.
+ * Always clamped to round(capacity * condition).
+ */
+export function cityEffectiveResidents(capacity: number, condition: number, residents: number | null | undefined): number {
+  const housing = cityHousing(capacity, condition);
+  if (!(housing > 0)) return 0;
+  const stored = residents == null || !Number.isFinite(Number(residents)) ? housing : Math.max(0, Number(residents));
+  return Math.min(stored, housing);
+}
+
+export function newCityResidents(capacity: number): number {
+  if (!(capacity > 0)) return 0;
+  return capacity * NEW_CITY_OCCUPANCY;
+}
+
 /**
  * Headcount a payroll bill uses. `people` is facility workers and crews, not residents.
  * Covered local workers are billed at (1 - LABOR_POOL_PAYROLL_RELIEF) by subtracting that fraction
@@ -1266,7 +1362,7 @@ export function worldRules(): Record<string, unknown> {
       cities: {
         facilityKind: "city",
         residentCapacity: CITY_RESIDENT_CAPACITY,
-        effectiveResidents: "round(capacity * condition)",
+        effectiveResidents: "min(residents, round(capacity * condition))",
         laborPoolPayrollRelief: LABOR_POOL_PAYROLL_RELIEF,
         luxuryTonnesPerResidentPerDay: LUXURY_PER_RESIDENT_DAY,
         luxuryRecoveryBonus: LUXURY_RECOVERY_BONUS,
