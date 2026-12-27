@@ -910,6 +910,9 @@ export interface BuildRecipe {
   requiresDeposit?: Commodity;
 }
 
+/** Standing dispatch waits until the gap is at least this many tonnes, or `batchTons` if smaller. */
+export const STANDING_MIN_ORDER_TONS = 0.5;
+
 /** Credits per game-day for an empty site, or a site whose plant is not finished. */
 export const SITE_FEE_BASE = 25;
 

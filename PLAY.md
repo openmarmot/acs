@@ -64,7 +64,7 @@ curl -s -X POST http://127.0.0.1:8787/api/orders \
 
 The response reports `filled`, `resting`, `feeRate`, `notional`, `fee`, `buyerPaid`, and `sellerReceived` for the immediate fill. `DELETE /api/orders/ORDER_ID` releases the reservation.
 
-`POST /api/standing-orders` with `{"bodyId","commodity","side","targetTons","limitPrice","batchTons"}` keeps posting a batch. `buy` fills up to `targetTons`. `sell` sells inventory above it. `DELETE /api/standing-orders/ID` stops it and cancels the open child. Briefing `standingOrders` has `fillableNow` and `reason`: `no counterparty asks`, `no counterparty bids`, inventory already at the target, the best price outside `limitPrice`, or the can't-spend message when credits are below 0. That skip does not log a new event every tick. `unfillableOrders` is the same idea for ordinary orders: `id`, `reason`, `lockedCredits`, `lockedGoods`.
+`POST /api/standing-orders` with `{"bodyId","commodity","side","targetTons","limitPrice","batchTons"}` keeps posting a batch once the gap is at least `min(batchTons, 0.5)` t. `buy` fills up to `targetTons`. `sell` sells inventory above it. `DELETE /api/standing-orders/ID` stops it and cancels the open child. Briefing `standingOrders` has `fillableNow` and `reason`: `no counterparty asks`, `no counterparty bids`, inventory already at the target, the best price outside `limitPrice`, or the can't-spend message when credits are below 0. That skip does not log a new event every tick. `unfillableOrders` is the same idea for ordinary orders: `id`, `reason`, `lockedCredits`, `lockedGoods`.
 
 Container `reservations` are tonnes locked by an `orderId` or `offerId`. Plants and upkeep skip them. `corp.reservedCredits` sums `creditReservations`: open buys, credit offers, and freight escrow (`kind` `contract`). `corp.goodsReservations` groups the same goods lock.
 
@@ -248,7 +248,7 @@ Orbiting ships draw crew `life_support` and their own parts first, hold first, s
 
 **Output.** `nominalTonnesPerDay` on a running plant is nominal output before population efficiency: `capacity × condition` for a refinery or factory, and `capacity × richness × condition` for a mine. Live output is capacity × max(0.25, condition × efficiency), times richness for a mine. That 0.25 is `population.efficiency.outputFloor`. It is not the city mint. Inputs and free storage can still cut a refinery or factory. Efficiency above 1 is kept. Efficiency is `1 - 0.10 * (1 - electronics) - 0.05 * (1 - biotech)`, clamped to 0.85–1. Missing electronics or biotech does not change condition. An idle plant reports `nominalTonnesPerDay` 0.
 
-**Tax and payroll.** Amenity is the minimum of biotech and electronics fulfillment. Before luxury, the resident mint is multiplied by `0.25 + 0.75 × amenity`. `population.cities.amenityMin` is 0.25. The mint stops at 10000 cr per site. Residents are not billed. Each sim day the city pays the owner `taxPerResidentDay` (2) credits per effective resident, times that amenity scale. A fully supplied city of 1,000 pays 2,000 cr/day. Amenity 0 pays 500. The purse pays in full at or above `taxPurseFloor` (0.25 of the mint cap) and scales to 0 when empty. It never goes negative. One `city_tax` per corporation per sim day.
+**Tax and payroll.** Amenity is the minimum of biotech and electronics fulfillment. Before luxury, the resident mint is multiplied by `0.25 + 0.75 × amenity`. `population.cities.amenityMin` is 0.25. The mint stops at 10000 cr per site. Residents are not billed. Each sim day the city pays the owner `taxPerResidentDay` (2) credits per effective resident, times that amenity scale. A fully supplied city of 1,000 pays 2,000 cr/day. Amenity 0 pays 500. The purse pays in full at or above `taxPurseFloor` (0.25 of the mint cap) and scales to 0 when empty. It never goes negative.
 
 Payroll is `2 * (1 + workerCount / 5000)` credits per person per game-day. `workerCount` is active-facility workers only. Crews pay that rate and do not change it. Residents cover facility workers on that body, and each covered worker pays half. Transit crews are billed at the home body (most local people; a tie uses the earliest body id), else the ship's last body, else the nearest, else Earth. Payroll moves the corporation's credits into that body's purse and does not mint credits.
 
@@ -308,7 +308,6 @@ An open issue starts once and clears as info `<type>_resolved`. `standing_paused
 - `facility_idled` (info, private) — paused. See Pause, idle, and resume a facility.
 - `facility_resumed` (info, private) — restarted.
 - `scrap` (info) — plant removed. Site stays. No refund.
-- `city_tax` (info) — one line per corporation per sim day. See Population.
 - `demand` (info) — shortage or glut started or ended. See Markets.
 - `exchange_inactive` (info) — no site in use. Resting orders cancelled.
 - `corp_founded` (info) — a corporation registered.
