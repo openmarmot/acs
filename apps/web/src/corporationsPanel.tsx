@@ -33,7 +33,7 @@ import {
 } from "./corporations";
 import type { SiteView } from "./control";
 import { formatCredits } from "./control";
-import { bodyLabel } from "./format";
+import { bodyLabel, cultureTone, formatCulture } from "./format";
 import { KindBadge, kindOf } from "./kindBadge";
 import { FullPanel } from "./FullPanel";
 import { displayColor } from "./shipShape";
@@ -459,6 +459,7 @@ export function CorporationsOverview(props: {
         population: dossier.detail.population,
         residentCount: dossier.detail.residentCount,
         payrollPerDay: dossier.detail.payrollPerDay,
+        culture: dossier.detail.culture,
         ships: dossier.detail.shipCount,
         facilities: dossier.detail.facilityCount,
         legacy: dossier.detail.legacy,
@@ -567,7 +568,7 @@ export function CorporationsOverview(props: {
     <FullPanel
       title="Corporations"
       kicker="Comparison"
-        lede={`${rows.length} ${rows.length === 1 ? "corporation" : "corporations"}. Credits, people, city residents, payroll, ships, and facilities are live. Net worth is the latest daily mark, or credits when that mark is still missing.`}
+        lede={`${rows.length} ${rows.length === 1 ? "corporation" : "corporations"}. Credits, people, city residents, payroll, culture, ships, and facilities are live. Net worth is the latest daily mark, or credits when that mark is still missing.`}
       esc={props.esc}
       onClose={props.onClose}
       actions={create}
@@ -617,6 +618,7 @@ export function CorporationsOverview(props: {
                   <SortHeader label="People" title="Population" sort="population" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
                   <SortHeader label="Residents" title="Effective city residents" sort="residents" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
                   <SortHeader label="Payroll" title="Daily payroll" sort="payroll" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
+                  <SortHeader label="Culture" title="Corporation culture, 0–100" sort="culture" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
                   <SortHeader label="Ships" title="Ships" sort="ships" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
                   <SortHeader label="Facilities" title="Facilities" sort="facilities" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
                   <SortHeader label="Warehouses" title="Warehouses" sort="warehouses" query={query} onSort={(sort) => setQuery((current) => nextCorpSort(current, sort))} />
@@ -664,6 +666,7 @@ export function CorporationsOverview(props: {
                       <td className="num">{row.population.toLocaleString()}</td>
                       <td className="num" data-residents={row.residentCount}>{row.residentCount.toLocaleString()}</td>
                       <td className="num" data-payroll={row.payrollPerDay}>{formatCredits(row.payrollPerDay)}</td>
+                      <td className={`num culture ${cultureTone(row.culture)}`} data-culture={row.culture} data-culture-tone={cultureTone(row.culture)}>{formatCulture(row.culture)}</td>
                       <td className="num">{row.ships.toLocaleString()}</td>
                       <td className="num">{row.facilities.toLocaleString()}</td>
                       <td className="num">{row.warehouses.toLocaleString()}</td>
