@@ -57,8 +57,8 @@ test("every catalog body is in exactly one scan group", () => {
       seen.set(id, group.id);
     }
   }
-  assert.equal(seen.size, 34);
-  assert.equal(BODIES.length, 34);
+  assert.equal(seen.size, 36);
+  assert.equal(BODIES.length, 36);
   for (const body of BODIES) {
     assert.equal(bodyGroup(body.id), seen.get(body.id));
     assert.equal(seen.has(body.id), true);
@@ -67,17 +67,19 @@ test("every catalog body is in exactly one scan group", () => {
   assert.equal(bodyGroup("eris"), "kuiper");
   assert.equal(bodyGroup("ceres"), "belt");
   assert.equal(bodyGroup("moon"), "inner");
+  assert.equal(bodyGroup("didymos"), "nea");
+  assert.equal(bodyGroup("dimorphos"), "nea");
   assert.throws(() => bodyGroup("nibiru"), /No solar-system group/);
 });
 
 test("rows order sun-parented bodies by distance and keep moons beside their parent", () => {
   const cards = assembleBodyCards({ bodies: null, markets: null, snapshot: null });
-  assert.equal(cards.length, 34);
+  assert.equal(cards.length, 36);
   const rows = assembleRows(cards, OPEN_BODY_FILTER);
   assert.deepEqual(
     rows.map((row) => row.head.id),
     [
-      "sun", "mercury", "venus", "earth", "bennu", "eros", "mars", "vesta", "ceres", "pallas", "psyche",
+      "sun", "mercury", "venus", "earth", "bennu", "eros", "mars", "didymos", "vesta", "ceres", "pallas", "psyche",
       "jupiter", "hektor", "saturn", "chariklo", "uranus", "neptune", "pluto", "eris",
     ],
   );
@@ -85,14 +87,15 @@ test("rows order sun-parented bodies by distance and keep moons beside their par
   const children = (headId: string) => byKey.get(headId)?.children.map((card) => card.id);
   assert.deepEqual(children("earth"), ["moon", "earth_l5"]);
   assert.deepEqual(children("mars"), ["phobos", "deimos"]);
+  assert.deepEqual(children("didymos"), ["dimorphos"]);
   assert.deepEqual(children("jupiter"), ["io", "europa", "ganymede", "callisto"]);
   assert.deepEqual(children("saturn"), ["enceladus", "rhea", "titan", "iapetus"]);
   assert.deepEqual(children("uranus"), ["titania", "oberon"]);
   assert.deepEqual(children("neptune"), ["triton"]);
   assert.deepEqual(children("sun"), []);
   assert.deepEqual(children("pluto"), []);
-  // 19 heads + 15 children = 34 cards.
-  assert.equal(rows.reduce((sum, row) => sum + (row.headVisible ? 1 : 0) + row.children.length, 0), 34);
+  // 20 heads + 16 children = 36 cards.
+  assert.equal(rows.reduce((sum, row) => sum + (row.headVisible ? 1 : 0) + row.children.length, 0), 36);
 });
 
 test("filtered-out heads leave their moons visible beside the parent's slot", () => {
@@ -100,12 +103,13 @@ test("filtered-out heads leave their moons visible beside the parent's slot", ()
   const rows = assembleRows(cards, filter({ kind: "moon" }));
   assert.deepEqual(
     rows.map((row) => row.key),
-    ["earth", "mars", "jupiter", "saturn", "uranus", "neptune"],
+    ["earth", "mars", "didymos", "jupiter", "saturn", "uranus", "neptune"],
   );
   for (const row of rows) assert.equal(row.headVisible, false);
   const byKey = new Map(rows.map((row) => [row.key, row]));
   assert.deepEqual(byKey.get("earth")?.children.map((card) => card.id), ["moon"]);
   assert.deepEqual(byKey.get("mars")?.children.map((card) => card.id), ["phobos", "deimos"]);
+  assert.deepEqual(byKey.get("didymos")?.children.map((card) => card.id), ["dimorphos"]);
   assert.deepEqual(byKey.get("jupiter")?.children.map((card) => card.id), ["io", "europa", "ganymede", "callisto"]);
   assert.deepEqual(byKey.get("saturn")?.children.map((card) => card.id), ["enceladus", "rhea", "titan", "iapetus"]);
   assert.deepEqual(byKey.get("uranus")?.children.map((card) => card.id), ["titania", "oberon"]);
@@ -129,7 +133,7 @@ test("Sort dropdown reorders rows, keeping moons beside their parent", () => {
   const rows = assembleRows(cards, filter({ sort: "name" }));
   assert.deepEqual(
     rows.map((row) => row.head.id),
-    ["bennu", "ceres", "chariklo", "earth", "eris", "eros", "hektor", "jupiter", "mars", "mercury", "neptune", "pallas", "pluto", "psyche", "saturn", "sun", "uranus", "venus", "vesta"],
+    ["bennu", "ceres", "chariklo", "didymos", "earth", "eris", "eros", "hektor", "jupiter", "mars", "mercury", "neptune", "pallas", "pluto", "psyche", "saturn", "sun", "uranus", "venus", "vesta"],
   );
   // Earth and Jupiter rows keep their moons beside the parent.
   const byKey = new Map(rows.map((row) => [row.key, row]));
@@ -158,7 +162,7 @@ test("search, kind, group, and exchange filters narrow the grid", () => {
   assert.ok(ids(selectBodyCards(cards, filter({ search: "ice" }))).includes("earth"));
   assert.ok(ids(selectBodyCards(cards, filter({ search: "ice" }))).includes("europa"));
   assert.equal(ids(selectBodyCards(cards, filter({ search: "ice" }))).includes("vesta"), false);
-  assert.deepEqual(ids(selectBodyCards(cards, filter({ kind: "asteroid" }))), ["bennu", "eros", "vesta", "pallas", "psyche", "hektor", "chariklo"]);
+  assert.deepEqual(ids(selectBodyCards(cards, filter({ kind: "asteroid" }))), ["bennu", "eros", "didymos", "vesta", "pallas", "psyche", "hektor", "chariklo"]);
   assert.deepEqual(ids(selectBodyCards(cards, filter({ kind: "station" }))), ["earth_l5"]);
   assert.deepEqual(ids(selectBodyCards(cards, filter({ group: "belt" }))), ["ceres", "vesta", "pallas", "psyche"]);
   const exchanges = ids(selectBodyCards(cards, filter({ exchangeOnly: true })));
@@ -171,7 +175,7 @@ test("search, kind, group, and exchange filters narrow the grid", () => {
 
 test("exchange filter stays open until the market list has loaded", () => {
   const cards = assembleBodyCards({ bodies: null, markets: null, snapshot: null });
-  assert.equal(selectBodyCards(cards, filter({ exchangeOnly: true })).length, 34);
+  assert.equal(selectBodyCards(cards, filter({ exchangeOnly: true })).length, 36);
 });
 
 test("stats count deposits, sites, facilities, orbiting ships, and purses", () => {
@@ -208,7 +212,7 @@ test("stats count deposits, sites, facilities, orbiting ships, and purses", () =
     ],
   };
   const cards = assembleBodyCards({ bodies, markets, snapshot });
-  assert.equal(cards.length, 34);
+  assert.equal(cards.length, 36);
   assert.equal(cards.some((card) => card.id === "nibiru"), false);
   const earth = cards.find((card) => card.id === "earth");
   const mars = cards.find((card) => card.id === "mars");

@@ -59,6 +59,8 @@ const SPIN_S: Record<string, number> = {
   moon: 27.322 * 86400,
   bennu: 4.296061 * 3600,
   eros: 5.27 * 3600,
+  didymos: 2.26 * 3600,
+  dimorphos: 11.37 * 3600,
   hektor: 6.924 * 3600,
   chariklo: 7.004 * 3600,
   eris: 25.9 * 3600,
@@ -83,6 +85,8 @@ const loader = new THREE.TextureLoader();
 
 function roughnessFor(body: BodyDef): number {
   if (body.id === "bennu") return 0.96;
+  if (body.id === "didymos") return 0.9;
+  if (body.id === "dimorphos") return 0.88;
   if (body.id === "eris") return 0.42;
   if (body.id === "chariklo") return 0.93;
   if (body.id === "hektor") return 0.94;
@@ -224,6 +228,8 @@ function fbm(x: number, y: number, seed: number): number {
 function palette(id: string): { low: number[]; high: number[]; speckle: boolean; craters: number; rim: string } {
   if (id === "eris") return { low: [148, 160, 174], high: [244, 247, 250], speckle: false, craters: 42, rim: "rgba(255, 255, 255, 0.72)" };
   if (id === "bennu") return { low: [10, 10, 12], high: [62, 60, 56], speckle: true, craters: 40, rim: "rgba(120, 116, 108, 0.22)" };
+  if (id === "didymos") return { low: [78, 74, 68], high: [176, 168, 154], speckle: true, craters: 52, rim: "rgba(214, 206, 190, 0.28)" };
+  if (id === "dimorphos") return { low: [96, 94, 90], high: [198, 194, 186], speckle: true, craters: 28, rim: "rgba(230, 226, 216, 0.26)" };
   if (id === "chariklo") return { low: [14, 16, 18], high: [118, 126, 134], speckle: true, craters: 70, rim: "rgba(198, 210, 220, 0.32)" };
   if (id === "hektor") return { low: [22, 10, 7], high: [118, 52, 30], speckle: false, craters: 84, rim: "rgba(176, 84, 48, 0.3)" };
   if (id === "eros") return { low: [92, 68, 46], high: [198, 162, 118], speckle: false, craters: 96, rim: "rgba(255, 228, 196, 0.2)" };
@@ -258,6 +264,16 @@ export function proceduralTexture(id: string): THREE.CanvasTexture {
         const lat = Math.abs(v - 0.5) * 2;
         t = Math.min(1, t * (0.7 + 0.22 * (1 - lat * 0.45)));
         if (grain > 0.86) t = Math.min(1, t + 0.32);
+      } else if (id === "didymos") {
+        const lat = Math.abs(v - 0.5) * 2;
+        t = Math.min(1, t * (0.62 + 0.18 * (1 - lat)));
+        if (lat < 0.22) t = Math.min(1, t + 0.28 * (1 - lat / 0.22));
+        if (lat > 0.62) t *= 0.72;
+        if (grain > 0.88) t = Math.min(1, t + 0.26);
+      } else if (id === "dimorphos") {
+        t = Math.min(1, t * 0.92 + 0.08);
+        if (grain > 0.87) t = Math.min(1, t + 0.3);
+        if (u > 0.42 && u < 0.62) t *= 0.9;
       } else if (id === "hektor") {
         t *= 0.74 + 0.26 * grain;
       } else if (id === "chariklo") {
@@ -284,7 +300,7 @@ export function proceduralTexture(id: string): THREE.CanvasTexture {
   for (let i = 0; i < craters; i++) {
     const cx = rng(i + 1) * width;
     const cy = rng(i + 40) * height;
-    const r = 2 + rng(i + 80) * (id === "bennu" ? 8 : id === "eris" ? 12 : id === "chariklo" ? 14 : id === "hektor" ? 16 : id === "eros" ? 22 : speckle ? 10 : 18);
+    const r = 2 + rng(i + 80) * (id === "bennu" || id === "didymos" ? 8 : id === "dimorphos" ? 6 : id === "eris" ? 12 : id === "chariklo" ? 14 : id === "hektor" ? 16 : id === "eros" ? 22 : speckle ? 10 : 18);
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fillStyle = id === "eris"
@@ -297,14 +313,16 @@ export function proceduralTexture(id: string): THREE.CanvasTexture {
     ctx.lineWidth = Math.max(1, r * 0.12);
     ctx.stroke();
   }
-  if (id === "bennu") {
-    for (let i = 0; i < 70; i++) {
+  if (id === "bennu" || id === "didymos" || id === "dimorphos") {
+    const count = id === "dimorphos" ? 90 : 70;
+    for (let i = 0; i < count; i++) {
       const cx = rng(i + 200) * width;
       const cy = rng(i + 260) * height;
-      const r = 1.5 + rng(i + 320) * 5;
+      const r = 1.5 + rng(i + 320) * (id === "dimorphos" ? 4 : 5);
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(150, 146, 138, ${0.25 + rng(i + 340) * 0.45})`;
+      const tone = id === "didymos" ? "196, 188, 172" : id === "dimorphos" ? "214, 210, 200" : "150, 146, 138";
+      ctx.fillStyle = `rgba(${tone}, ${0.25 + rng(i + 340) * 0.45})`;
       ctx.fill();
     }
   }
@@ -552,7 +570,7 @@ export function spinBody(node: BodyNode, t: number): void {
     poseStationYaw(node.mesh, Math.sin(turn * Math.PI * 2) * 0.6);
     return;
   }
-  if (node.id === "bennu" || node.id === "eros" || node.id === "hektor" || node.id === "chariklo") {
+  if (node.id === "bennu" || node.id === "eros" || node.id === "hektor" || node.id === "chariklo" || node.id === "didymos" || node.id === "dimorphos") {
     node.mesh.rotation.y = turn * Math.PI * 2;
     return;
   }

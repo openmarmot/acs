@@ -23,7 +23,8 @@ export function lambert(
   if (!(dt > 0) || !(mu > 0)) return null;
   const r1 = norm(r1v);
   const r2 = norm(r2v);
-  if (r1 < 1 || r2 < 1) return null;
+  // Sub-kilometer parking around a compact binary still needs a Lambert arc.
+  if (r1 < 1e-4 || r2 < 1e-4) return null;
 
   const cz = cross(r1v, r2v).z;
   const cosD = clamp(dot(r1v, r2v) / (r1 * r2), -1, 1);
