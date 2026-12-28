@@ -7,7 +7,9 @@ import * as THREE from "three";
  * the same frame as a sphere. Proportions follow published extents: Bennu is a
  * squat spinning top, Eros a 34.4 × 11.2 × 11.2 km shoe, Hektor a contact
  * binary about 403 × 201 km (lobes near 220 and 183 km), Chariklo the Leiva
- * et al. 2017 triaxial ellipsoid 148 × 132 × 102 km.
+ * et al. 2017 triaxial ellipsoid 148 × 132 × 102 km. Didymos is a spinning top
+ * with an equatorial ridge; Dimorphos is a rubble-pile moonlet with one
+ * flattened DART face.
  * A fixed yaw makes the 2026 start show the ridge, the long axis, and the waist.
  */
 
@@ -132,6 +134,31 @@ function charikloRadius(x: number, y: number, z: number): number {
   return Math.max(base * 0.62, base + grain + Math.max(0, ice) - crater);
 }
 
+/** S-type spinning top. Y is the spin pole. Equatorial ridge, slightly faceted. */
+function didymosRadius(x: number, y: number, z: number): number {
+  const lat = Math.asin(Math.max(-1, Math.min(1, y)));
+  const equator = Math.abs(Math.cos(lat));
+  const top = 0.74 + 0.26 * Math.pow(equator, 0.58);
+  const ridge = Math.exp(-(lat * lat) / (0.2 * 0.2)) * 0.078;
+  const tri = ellipsoid(x, y, z, 1.05, 0.9, 1.03);
+  const rubble = (fbm(x * 6.2, y * 6.2, z * 6.2) - 0.5) * 0.038;
+  const facet = (hash(Math.round(x * 7), Math.round(y * 7), Math.round(z * 7)) - 0.5) * 0.028;
+  const stone = hash(Math.round(x * 14), Math.round(y * 14), Math.round(z * 14));
+  const boulder = stone > 0.93 ? 0.03 : 0;
+  const crater = dent(x, y, z, 0.42, 0.55, 0.72, 0.38, 0.05) + dent(x, y, z, -0.7, -0.2, 0.55, 0.32, 0.04);
+  return Math.max(0.42, tri * (top + ridge) + rubble + facet + boulder - crater);
+}
+
+/** Rubble-pile moonlet. The +X face is flattened across most of its width. */
+function dimorphosRadius(x: number, y: number, z: number): number {
+  const base = ellipsoid(x, y, z, 1.12, 0.9, 1.04);
+  const flatten = x > 0.12 ? (x - 0.12) * 0.34 * base : 0;
+  const grain = (fbm(x * 7.4, y * 7.4, z * 7.4) - 0.5) * 0.045 * base;
+  const stone = hash(Math.round(x * 16), Math.round(y * 16), Math.round(z * 16));
+  const boulder = stone > 0.92 ? 0.034 * base : 0;
+  return Math.max(0.38, base - flatten + grain + boulder);
+}
+
 function ringBand(inner: number, outer: number, color: number, opacity: number): THREE.Mesh {
   const mesh = new THREE.Mesh(
     new THREE.RingGeometry(inner, outer, 160, 1),
@@ -212,5 +239,7 @@ export function asteroidGeometry(id: string): THREE.BufferGeometry | null {
   if (id === "eros") return build(erosRadius, openingYaw(5.27, 0.1));
   if (id === "hektor") return build(hektorRadius, openingYaw(6.924, 0.14));
   if (id === "chariklo") return build(charikloRadius, openingYaw(7.004, 0.16));
+  if (id === "didymos") return build(didymosRadius, openingYaw(2.26, 0.06));
+  if (id === "dimorphos") return build(dimorphosRadius, openingYaw(11.37, 0.12));
   return null;
 }

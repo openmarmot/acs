@@ -138,6 +138,15 @@ const GM = {
   /** Yeomans et al. 2000, JPL SBDB. km^3/s^2. */
   eros: 4.463e-4,
   /**
+   * Mass ~5.3e11 kg. G = 6.67430e-20 km^3 kg^-1 s^-2. km^3/s^2.
+   * JPL Horizons lists GM as n.a.
+   */
+  didymos: 3.54e-8,
+  /**
+   * Mass ~4.3e9 kg. G = 6.67430e-20 km^3 kg^-1 s^-2. km^3/s^2.
+   */
+  dimorphos: 2.9e-10,
+  /**
    * Marchis et al. 2014 ApJL system mass 7.914215e18 kg.
    * G = 6.67430e-20 km^3 kg^-1 s^-2. The satellite is a negligible fraction. km^3/s^2.
    */
@@ -201,6 +210,10 @@ const CATALOG: Array<Omit<BodyDef, "description" | "grokipediaUrl">> = [
   // Eris a is the J2000.0 osculating axis, 68.140 AU. A later SBDB epoch quotes about 67.9 AU.
   { id: "bennu", name: "Bennu", kind: "asteroid", parentId: "sun", mu: GM.bennu, radiusKm: 0.24222, color: "#8e98a6", systemView: true, orbit: fixed(MU_SUN, 1.128923 * AU_KM, 0.204652, 6.0255, 2.1785, 65.6719, 35.418) },
   { id: "eros", name: "Eros", kind: "asteroid", parentId: "sun", mu: GM.eros, radiusKm: 8.42, color: "#d2b48c", systemView: true, orbit: fixed(MU_SUN, 1.458339 * AU_KM, 0.222759, 10.8284, 304.4157, 178.6459, 57.6923) },
+  // J2000.0 osculating elements, heliocentric ecliptic, JPL Horizons (epoch 2451545.0).
+  // Didymos radius is the Horizons RAD 0.390 km (SBDB diameter 0.78 km). Dimorphos is the post-DART moonlet.
+  { id: "didymos", name: "Didymos", kind: "asteroid", parentId: "sun", mu: GM.didymos, radiusKm: 0.39, color: "#b7b0a4", systemView: true, orbit: fixed(MU_SUN, 1.642078 * AU_KM, 0.383188, 3.3965, 73.4478, 318.8862, 65.7526) },
+  { id: "dimorphos", name: "Dimorphos", kind: "moon", parentId: "didymos", mu: GM.dimorphos, radiusKm: 0.078, color: "#c8c2b6", systemView: false, orbit: fixed(GM.didymos, 1.15, 0.028, 2.0, 0.0, 0.0, 40.0) },
   { id: "ceres", name: "Ceres", kind: "dwarf", parentId: "sun", mu: GM.ceres, radiusKm: 469.7, color: "#c8c2b4", systemView: true, orbit: fixed(MU_SUN, 2.7658 * AU_KM, 0.0785, 10.593, 80.305, 73.597, 77.372) },
   { id: "vesta", name: "Vesta", kind: "asteroid", parentId: "sun", mu: GM.vesta, radiusKm: 262.7, color: "#d7d2c8", systemView: true, orbit: fixed(MU_SUN, 2.3615 * AU_KM, 0.0887, 7.14, 103.851, 151.199, 20.864) },
   { id: "pallas", name: "Pallas", kind: "asteroid", parentId: "sun", mu: GM.pallas, radiusKm: 256, color: "#b9b3a6", systemView: true, orbit: fixed(MU_SUN, 2.7724 * AU_KM, 0.2302, 34.93, 173.09, 310.05, 78.2) },
@@ -357,7 +370,21 @@ export function parkingRadiusKm(id: string): number {
   if (body.kind === "star") return body.radiusKm + 2_000_000;
   if (body.kind === "planet" && body.radiusKm > 20000) return body.radiusKm * 6;
   const alt = body.radiusKm > 1000 ? 300 : Math.max(15, body.radiusKm * 0.2);
-  return body.radiusKm + alt;
+  let radius = body.radiusKm + alt;
+  // A 15 km floor sits outside a compact binary. Keep parking inside the
+  // innermost child and inside a non-solar parent orbit.
+  for (const child of childBodies(id)) {
+    if (!child.orbit || child.orbit.model !== "fixed") continue;
+    const peri = child.orbit.aKm * (1 - child.orbit.e);
+    const cap = Math.max(body.radiusKm * 1.08, peri * 0.42);
+    if (cap < radius) radius = cap;
+  }
+  if (body.parentId && body.parentId !== "sun" && body.orbit?.model === "fixed") {
+    const peri = body.orbit.aKm * (1 - body.orbit.e);
+    const cap = Math.max(body.radiusKm * 1.08, peri * 0.28);
+    if (cap < radius) radius = cap;
+  }
+  return radius;
 }
 
 /**

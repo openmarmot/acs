@@ -62,6 +62,8 @@ interface GlobeTarget {
 
 function roughnessFor(body: BodyDef): number {
   if (body.id === "bennu") return 0.96;
+  if (body.id === "didymos") return 0.9;
+  if (body.id === "dimorphos") return 0.88;
   if (body.id === "eris") return 0.42;
   if (body.id === "chariklo") return 0.93;
   if (body.id === "hektor") return 0.94;
@@ -213,7 +215,7 @@ class GlobeStage {
     const sunMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, toneMapped: false });
     const sphereGeo = new THREE.SphereGeometry(1, 48, 32);
     this.sphereGeo = sphereGeo;
-    for (const id of ["bennu", "eros", "hektor", "chariklo"]) {
+    for (const id of ["bennu", "eros", "hektor", "chariklo", "didymos", "dimorphos"]) {
       const geo = asteroidGeometry(id);
       if (geo) this.rockGeos.set(id, geo);
     }

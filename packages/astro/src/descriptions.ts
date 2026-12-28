@@ -49,6 +49,10 @@ export const BODY_DESCRIPTIONS = {
   bennu:
     "A carbon-rich near-Earth asteroid about 490 m across, shaped like a spinning top and strewn with boulders. OSIRIS-REx samples point to fragments of a larger parent body from the main belt.",
   eros: "A stony near-Earth asteroid, the first of that kind found, peanut-shaped and about 34 by 13 by 13 km. It stays outside Earth's orbit but can pass within about 22 million km.",
+  didymos:
+    "A fast-spinning S-type binary near-Earth asteroid about 780 m across, shaped like a spinning top with a bright equatorial ridge. Its moonlet Dimorphos was struck by NASA's DART impact and later mapped by ESA's Hera mission.",
+  dimorphos:
+    "Didymos's moonlet, a grey rubble pile about 160 m across that circles the primary in about eleven hours. NASA's DART impact flattened one face, and ESA's Hera mission characterized the reshaped body.",
   ceres:
     "The largest body in the asteroid belt and the only inner dwarf planet, holding about a third of the belt's mass. Giuseppe Piazzi found it in 1801, and the IAU classed it a dwarf planet in 2006.",
   vesta:
@@ -101,6 +105,8 @@ export const GROKIPEDIA_URLS = {
   triton: "https://grokipedia.com/page/Triton_(moon)",
   bennu: "https://grokipedia.com/page/101955_Bennu",
   eros: "https://grokipedia.com/page/433_Eros",
+  didymos: "https://grokipedia.com/page/65803_Didymos",
+  dimorphos: "https://grokipedia.com/page/Dimorphos",
   ceres: "https://grokipedia.com/page/Ceres_(dwarf_planet)",
   vesta: "https://grokipedia.com/page/4_Vesta",
   pallas: "https://grokipedia.com/page/2_Pallas",

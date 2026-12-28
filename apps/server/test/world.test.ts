@@ -205,7 +205,7 @@ describe("acs world", () => {
     const res = await ctx.app.inject({ method: "GET", url: "/api/world/bodies" });
     expect(res.statusCode).toBe(200);
     const rows = res.json() as Array<{ id: string; sunDistanceAu: number; semiMajorAxisAu: number }>;
-    expect(rows).toHaveLength(34);
+    expect(rows).toHaveLength(36);
     const byId = new Map(rows.map((row) => [row.id, row]));
     const t = ctx.sim.simTime;
     const sun = byId.get("sun");
@@ -219,7 +219,7 @@ describe("acs world", () => {
     expect(Math.abs((moon?.sunDistanceAu ?? 0) - (earth?.sunDistanceAu ?? 0))).toBeLessThan(0.01);
     expect(moon?.semiMajorAxisAu).toBeCloseTo(earth?.semiMajorAxisAu ?? 0, 6);
     expect(moon?.semiMajorAxisAu).toBeGreaterThan(0.5);
-    for (const id of ["mercury", "mars", "bennu", "eros", "ceres", "pallas", "psyche", "hektor", "chariklo", "jupiter", "saturn", "uranus", "neptune", "pluto", "eris", "io", "titan"]) {
+    for (const id of ["mercury", "mars", "bennu", "eros", "didymos", "ceres", "pallas", "psyche", "hektor", "chariklo", "jupiter", "saturn", "uranus", "neptune", "pluto", "eris", "io", "titan"]) {
       const row = byId.get(id);
       expect(row?.sunDistanceAu).toBeCloseTo(sunDistanceAu(id, t), 8);
       expect(row?.semiMajorAxisAu).toBeCloseTo(semiMajorAxisAu(id, t), 8);
@@ -7387,6 +7387,112 @@ describe("near-Earth asteroids", () => {
     expect(erosSites.statusCode).toBe(400);
     expect(erosSites.json().error).toBe("site_cap");
     expect(siteCount(ctx, "eros")).toBe(4);
+  });
+});
+
+describe("Didymos and Dimorphos", () => {
+  it("lists the binary pair with deposits, routes, and empty frontier books", async () => {
+    const ctx = await boot();
+    const didymos = getBody("didymos");
+    const dimorphos = getBody("dimorphos");
+    expect(didymos.kind).toBe("asteroid");
+    expect(didymos.parentId).toBe("sun");
+    expect(didymos.systemView).toBe(true);
+    expect(didymos.orbit?.model).toBe("fixed");
+    expect(didymos.radiusKm).toBeCloseTo(0.39, 5);
+    expect(semiMajorAxisAu("didymos", 0)).toBeCloseTo(1.642078, 5);
+    expect(dimorphos.kind).toBe("moon");
+    expect(dimorphos.parentId).toBe("didymos");
+    expect(dimorphos.systemView).toBe(false);
+    expect(dimorphos.radiusKm).toBeCloseTo(0.078, 5);
+    expect(semiMajorAxisAu("dimorphos", 0)).toBeCloseTo(semiMajorAxisAu("didymos", 0), 8);
+    expect(BODIES.map((body) => body.id)).toEqual(expect.arrayContaining(["didymos", "dimorphos"]));
+
+    const listed = (await ctx.app.inject({ method: "GET", url: "/api/world/bodies" })).json() as Array<{
+      id: string;
+      name: string;
+      kind: string;
+      parentId: string | null;
+      sunDistanceAu: number;
+      semiMajorAxisAu: number;
+      deposits: Record<string, number>;
+      facilitySites: { cap: number; occupied: number; mineCaps: Record<string, number | null> };
+    }>;
+    expect(listed).toHaveLength(BODIES.length);
+    const didymosRow = listed.find((body) => body.id === "didymos");
+    const dimorphosRow = listed.find((body) => body.id === "dimorphos");
+    expect(didymosRow).toMatchObject({
+      name: "Didymos",
+      kind: "asteroid",
+      parentId: "sun",
+      deposits: { metal_ore: 0.7, rare_minerals: 0.22 },
+    });
+    expect(dimorphosRow).toMatchObject({
+      name: "Dimorphos",
+      kind: "moon",
+      parentId: "didymos",
+      deposits: { metal_ore: 0.45 },
+    });
+    expect(didymosRow?.sunDistanceAu).toBeCloseTo(sunDistanceAu("didymos", ctx.sim.simTime), 6);
+    expect(dimorphosRow?.sunDistanceAu).toBeCloseTo(sunDistanceAu("dimorphos", ctx.sim.simTime), 6);
+    expect(didymosRow?.semiMajorAxisAu).toBeCloseTo(1.642078, 4);
+    expect(didymosRow?.facilitySites).toMatchObject({
+      cap: 2,
+      occupied: 0,
+      mineCaps: { metal_ore: 1, rare_minerals: 1, water_ice: null, organics: null, helium_3: null },
+    });
+    expect(dimorphosRow?.facilitySites).toMatchObject({
+      cap: 1,
+      occupied: 0,
+      mineCaps: { metal_ore: 1, rare_minerals: null, water_ice: null, organics: null, helium_3: null },
+    });
+
+    const rules = worldRules();
+    const caps = (rules.facilitySites as { caps: Array<Record<string, unknown>> }).caps;
+    expect(caps.find((row) => row.bodyId === "didymos")).toEqual({
+      bodyId: "didymos",
+      sites: 2,
+      waterMines: null,
+      metalMines: 1,
+      rareMines: 1,
+      organicsMines: null,
+      helium3Mines: null,
+    });
+    expect(caps.find((row) => row.bodyId === "dimorphos")).toEqual({
+      bodyId: "dimorphos",
+      sites: 1,
+      waterMines: null,
+      metalMines: 1,
+      rareMines: null,
+      organicsMines: null,
+      helium3Mines: null,
+    });
+
+    for (const [from, to] of [
+      ["earth", "didymos"],
+      ["didymos", "earth"],
+      ["earth", "dimorphos"],
+      ["dimorphos", "earth"],
+      ["didymos", "dimorphos"],
+      ["dimorphos", "didymos"],
+    ] as const) {
+      const plan = await ctx.app.inject({ method: "GET", url: `/api/routes/plan?from=${from}&to=${to}` });
+      expect(plan.statusCode, plan.body).toBe(200);
+      const options = plan.json().options as Array<{ deltaV: number; departAt: number; arriveAt: number }>;
+      expect(options.length).toBeGreaterThan(0);
+      for (const option of options) {
+        expect(Number.isFinite(option.deltaV)).toBe(true);
+        expect(option.deltaV).toBeGreaterThan(0);
+        expect(option.arriveAt).toBeGreaterThan(option.departAt);
+      }
+    }
+
+    for (const bodyId of ["didymos", "dimorphos"]) {
+      expect((ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM facilities WHERE body_id = ?").get(bodyId) as { n: number }).n).toBe(0);
+      expect((ctx.sim.db.prepare("SELECT COUNT(*) AS n FROM warehouses WHERE body_id = ?").get(bodyId) as { n: number }).n).toBe(0);
+      expect((ctx.sim.db.prepare("SELECT COALESCE(SUM(tons), 0) AS n FROM body_stock WHERE body_id = ?").get(bodyId) as { n: number }).n).toBe(0);
+      expect((ctx.sim.db.prepare("SELECT credits FROM body_purses WHERE body_id = ?").get(bodyId) as { credits: number }).credits).toBe(0);
+    }
   });
 });
 

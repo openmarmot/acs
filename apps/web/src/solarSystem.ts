@@ -10,7 +10,7 @@ export const BODY_GROUPS = [
   {
     id: "nea",
     label: "Near-Earth",
-    ids: ["bennu", "eros"],
+    ids: ["bennu", "eros", "didymos", "dimorphos"],
   },
   {
     id: "belt",
@@ -120,6 +120,8 @@ const SIDEREAL_S: Record<string, number> = {
   moon: 27.322 * 86400,
   bennu: 4.296061 * 3600,
   eros: 5.27 * 3600,
+  didymos: 2.26 * 3600,
+  dimorphos: 11.37 * 3600,
   hektor: 6.924 * 3600,
   chariklo: 7.004 * 3600,
   /** Roe et al. 2008 / JPL Horizons. The light curve is incomplete. */

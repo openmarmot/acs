@@ -79,6 +79,8 @@ The one- or two-sentence notes on each body, stored on `BODIES` in `packages/ast
 | Triton | [Triton (moon)](https://grokipedia.com/page/Triton_(moon)) |
 | Bennu | [101955 Bennu](https://grokipedia.com/page/101955_Bennu) |
 | Eros | [433 Eros](https://grokipedia.com/page/433_Eros) |
+| Didymos | [65803 Didymos](https://grokipedia.com/page/65803_Didymos) |
+| Dimorphos | [Dimorphos](https://grokipedia.com/page/Dimorphos) |
 | Ceres | [Ceres (dwarf planet)](https://grokipedia.com/page/Ceres_(dwarf_planet)) |
 | Vesta | [4 Vesta](https://grokipedia.com/page/4_Vesta) |
 | Pallas | [2 Pallas](https://grokipedia.com/page/2_Pallas) |
@@ -90,4 +92,4 @@ The one- or two-sentence notes on each body, stored on `BODIES` in `packages/ast
 
 ## No published global map
 
-Pallas, Psyche, Titania, and Oberon have no complete equirectangular map in this set. They use a procedural rocky texture generated in the browser (noise and craters). Psyche's palette is metallic; Titania and Oberon are icy gray. These are not photographs.
+Pallas, Psyche, Titania, Oberon, Didymos, and Dimorphos have no complete equirectangular map in this set. They use a procedural rocky texture generated in the browser (noise and craters). Psyche's palette is metallic; Titania and Oberon are icy gray. These are not photographs.

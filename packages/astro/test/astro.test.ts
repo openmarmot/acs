@@ -13,6 +13,7 @@ import {
   dot,
   escapeDeltaV,
   norm,
+  orbitalPeriodS,
   parkingRadiusKm,
   planRoutes,
   propagate,
@@ -59,7 +60,7 @@ describe("kepler", () => {
   });
 
   it("keeps every sun-orbiting body between periapsis and apoapsis", () => {
-    for (const id of ["mercury", "venus", "jupiter", "saturn", "uranus", "neptune", "bennu", "eros", "ceres", "vesta", "pallas", "psyche", "hektor", "chariklo", "pluto", "eris"]) {
+    for (const id of ["mercury", "venus", "jupiter", "saturn", "uranus", "neptune", "bennu", "eros", "didymos", "ceres", "vesta", "pallas", "psyche", "hektor", "chariklo", "pluto", "eris"]) {
       const st = bodyState(id, 0);
       expect(norm(st.r)).toBeGreaterThan(1e5);
       expect(Number.isFinite(st.v.x)).toBe(true);
@@ -98,10 +99,15 @@ describe("heliocentric distance", () => {
     expect(semiMajorAxisAu("io", 0)).toBeCloseTo(semiMajorAxisAu("jupiter", 0), 8);
     expect(semiMajorAxisAu("bennu", 0)).toBeCloseTo(1.128923, 5);
     expect(semiMajorAxisAu("eros", 0)).toBeCloseTo(1.458339, 5);
+    expect(semiMajorAxisAu("didymos", 0)).toBeCloseTo(1.642078, 5);
+    expect(semiMajorAxisAu("dimorphos", 0)).toBeCloseTo(semiMajorAxisAu("didymos", 0), 8);
     expect(sunDistanceAu("bennu", 0)).toBeGreaterThan(0.89);
     expect(sunDistanceAu("bennu", 0)).toBeLessThan(1.37);
     expect(sunDistanceAu("eros", 0)).toBeGreaterThan(1.13);
     expect(sunDistanceAu("eros", 0)).toBeLessThan(1.79);
+    expect(sunDistanceAu("didymos", 0)).toBeGreaterThan(1.01);
+    expect(sunDistanceAu("didymos", 0)).toBeLessThan(2.28);
+    expect(Math.abs(sunDistanceAu("dimorphos", 0) - sunDistanceAu("didymos", 0))).toBeLessThan(0.001);
     expect(semiMajorAxisAu("hektor", 0)).toBeCloseTo(5.209383, 5);
     expect(sunDistanceAu("hektor", 0)).toBeGreaterThan(5.08);
     expect(sunDistanceAu("hektor", 0)).toBeLessThan(5.34);
@@ -210,6 +216,28 @@ describe("planRoutes", () => {
     const options = planRoutes("io", "europa", 0);
     expect(options[0]!.frameId).toBe("jupiter");
     expect(options[0]!.deltaV).toBeLessThan(20);
+  });
+
+  it("plans transfers to Didymos, Dimorphos, and between the binary pair", () => {
+    const pairs: Array<[string, string, string]> = [
+      ["earth", "didymos", "sun"],
+      ["didymos", "earth", "sun"],
+      ["earth", "dimorphos", "sun"],
+      ["dimorphos", "earth", "sun"],
+      ["didymos", "dimorphos", "didymos"],
+      ["dimorphos", "didymos", "didymos"],
+    ];
+    for (const [from, to, frame] of pairs) {
+      const options = planRoutes(from, to, 0);
+      expect(options.length).toBeGreaterThan(0);
+      expect(options[0]!.frameId).toBe(frame);
+      for (const option of options) {
+        expect(Number.isFinite(option.deltaV)).toBe(true);
+        expect(option.deltaV).toBeGreaterThan(0);
+        expect(option.deltaV).toBeLessThan(80);
+        expect(option.arriveAt).toBeGreaterThan(option.departAt);
+      }
+    }
   });
 });
 
@@ -355,5 +383,39 @@ describe("Earth-Moon L5", () => {
         }
       }
     }
+  });
+});
+
+describe("Didymos binary", () => {
+  it("places Dimorphos on a compact post-DART orbit around Didymos", () => {
+    const didymos = getBody("didymos");
+    const dimorphos = getBody("dimorphos");
+    expect(didymos.kind).toBe("asteroid");
+    expect(didymos.parentId).toBe("sun");
+    expect(didymos.systemView).toBe(true);
+    expect(didymos.radiusKm).toBeCloseTo(0.39, 5);
+    expect(didymos.mu).toBeCloseTo(3.54e-8, 12);
+    expect(dimorphos.kind).toBe("moon");
+    expect(dimorphos.parentId).toBe("didymos");
+    expect(dimorphos.systemView).toBe(false);
+    expect(dimorphos.radiusKm).toBeCloseTo(0.078, 5);
+    expect(dimorphos.mu).toBeCloseTo(2.9e-10, 14);
+    expect(dimorphos.orbit?.model).toBe("fixed");
+    if (dimorphos.orbit?.model !== "fixed") return;
+    expect(dimorphos.orbit.aKm).toBeCloseTo(1.15, 5);
+    expect(dimorphos.orbit.mu).toBeCloseTo(didymos.mu, 12);
+
+    const rel = relativeState("dimorphos", 0);
+    const sep = norm(rel.r);
+    expect(sep).toBeGreaterThan(1.1);
+    expect(sep).toBeLessThan(1.2);
+    const periodH = orbitalPeriodS("dimorphos") / 3600;
+    expect(periodH).toBeGreaterThan(11.2);
+    expect(periodH).toBeLessThan(11.6);
+
+    expect(parkingRadiusKm("didymos")).toBeLessThan(sep);
+    expect(parkingRadiusKm("dimorphos")).toBeLessThan(sep - didymos.radiusKm);
+    expect(parkingRadiusKm("bennu")).toBeCloseTo(getBody("bennu").radiusKm + 15, 8);
+    expect(parkingRadiusKm("phobos")).toBeCloseTo(getBody("phobos").radiusKm + 15, 8);
   });
 });
