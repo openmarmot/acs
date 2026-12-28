@@ -4,7 +4,7 @@ import type { CorpDetail, CorpEvent, CorpLocation } from "./corporation.tsx";
 
 export type CorpRole = "legacy" | "player" | "ai";
 
-export const CORP_SORTS = ["name", "tag", "credits", "netWorth", "population", "residents", "payroll", "ships", "facilities", "warehouses", "activity"] as const;
+export const CORP_SORTS = ["name", "tag", "credits", "netWorth", "population", "residents", "payroll", "culture", "ships", "facilities", "warehouses", "activity"] as const;
 
 export type CorpSort = (typeof CORP_SORTS)[number];
 
@@ -31,6 +31,7 @@ export interface CorpBoardRow {
   population: number;
   residentCount: number;
   payrollPerDay: number;
+  culture: number;
   ships: number;
   facilities: number;
   legacy: boolean;
@@ -79,6 +80,7 @@ export interface ComparisonRow {
   population: number;
   residentCount: number;
   payrollPerDay: number;
+  culture: number;
   ships: number;
   facilities: number;
   warehouses: number;
@@ -132,7 +134,7 @@ export interface BodyHoldings {
 
 export const IN_TRANSIT_BODY = "in_transit";
 
-const NUMERIC_SORTS = new Set<CorpSort>(["credits", "netWorth", "population", "residents", "payroll", "ships", "facilities", "warehouses", "activity"]);
+const NUMERIC_SORTS = new Set<CorpSort>(["credits", "netWorth", "population", "residents", "payroll", "culture", "ships", "facilities", "warehouses", "activity"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -150,6 +152,12 @@ function countOf(value: unknown): number {
   const n = num(value);
   if (n == null || n < 0) return 0;
   return n;
+}
+
+function cultureOf(value: unknown): number {
+  const n = num(value);
+  if (n == null) return 50;
+  return Math.min(100, Math.max(0, n));
 }
 
 /**
@@ -327,6 +335,7 @@ export function parseCorpDetail(body: unknown): CorpDetail | null {
     payrollPerDay: num(body.payrollPerDay) ?? 0,
     payrollPerPersonDay: num(body.payrollPerPersonDay) ?? 0,
     cityTaxPerDay: num(body.cityTaxPerDay) ?? 0,
+    culture: cultureOf(body.culture),
     payrollBodies: payrollBodies(body.payrollBodies),
     shipCount: countOf(body.shipCount),
     facilityCount: countOf(body.facilityCount),
@@ -397,6 +406,7 @@ export function buildComparison(input: {
       population: corp.population,
       residentCount: corp.residentCount ?? 0,
       payrollPerDay: corp.payrollPerDay ?? 0,
+      culture: cultureOf(corp.culture),
       ships: corp.ships,
       facilities: corp.facilities,
       warehouses: input.warehouses.get(corp.id) ?? 0,
@@ -442,6 +452,8 @@ function compareRows(a: ComparisonRow, b: ComparisonRow, sort: CorpSort, dir: nu
       return cmpNum(a.residentCount, b.residentCount, dir) || identity(a, b);
     case "payroll":
       return cmpNum(a.payrollPerDay, b.payrollPerDay, dir) || identity(a, b);
+    case "culture":
+      return cmpNum(a.culture, b.culture, dir) || identity(a, b);
     case "ships":
       return cmpNum(a.ships, b.ships, dir) || identity(a, b);
     case "facilities":

@@ -13,10 +13,49 @@ export function bodyLabel(id: string): string {
   }
 }
 
+/** Culture stays in 0–100. Missing or non-finite values read as the default 50. */
+export const CULTURE_DEFAULT = 50;
+export const CULTURE_LOW = 35;
+export const CULTURE_HIGH = 75;
+
 /** Whole-number percent for a facility condition in 0–1. */
 export function conditionPercent(condition: number): number {
   if (!Number.isFinite(condition)) return 0;
   return Math.round(Math.min(1, Math.max(0, condition)) * 100);
+}
+
+export function clampCulture(value: number): number {
+  if (!Number.isFinite(value)) return CULTURE_DEFAULT;
+  return Math.min(100, Math.max(0, value));
+}
+
+/** Culture score as `50` or `68.4`. */
+export function formatCulture(score: number): string {
+  const rounded = Math.round(clampCulture(score) * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+/** Low below 35, high at 75 and above. Matches the culture_low warning band. */
+export function cultureTone(score: number): "low" | "high" | "mid" {
+  const value = clampCulture(score);
+  if (value < CULTURE_LOW) return "low";
+  if (value >= CULTURE_HIGH) return "high";
+  return "mid";
+}
+
+/**
+ * Payroll multiplier from culture.
+ * 100 → 0.80, 50 → 1.00, 0 → 1.40. Piecewise linear.
+ */
+export function culturePayrollScale(culture: number): number {
+  const score = clampCulture(culture);
+  if (score >= 50) return 1 - ((score - 50) / 50) * 0.2;
+  return 1 + ((50 - score) / 50) * 0.4;
+}
+
+export function formatCulturePayroll(scale: number): string {
+  if (!Number.isFinite(scale)) return "1.00× payroll";
+  return `${scale.toFixed(2)}× payroll`;
 }
 
 /** Full plants read as good. 50% and up, short of full, read as worn. Below 50% reads as poor. */

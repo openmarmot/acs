@@ -24,6 +24,7 @@ import {
   type CorpBoardRow,
   type CorpTrade,
 } from "../src/corporations.ts";
+import { clampCulture, culturePayrollScale, cultureTone, formatCulture, formatCulturePayroll } from "../src/format.ts";
 
 function corp(partial: Partial<CorpBoardRow> & Pick<CorpBoardRow, "id" | "name">): CorpBoardRow {
   return {
@@ -31,6 +32,7 @@ function corp(partial: Partial<CorpBoardRow> & Pick<CorpBoardRow, "id" | "name">
     population: 0,
     residentCount: 0,
     payrollPerDay: 0,
+    culture: 50,
     ships: 0,
     facilities: 0,
     legacy: false,
@@ -135,6 +137,7 @@ test("detail and event payloads drop broken rows and still return the corporatio
   assert.equal(detail?.locations[1]?.bodyId, null);
   assert.equal(detail?.residentCount, 0);
   assert.equal(detail?.payrollPerDay, 0);
+  assert.equal(detail?.culture, 50);
   assert.equal(detail?.backstory, "");
 
   const settled = parseCorpDetail({
@@ -146,14 +149,19 @@ test("detail and event payloads drop broken rows and still return the corporatio
     residents: [{ bodyId: "earth", count: 4000 }, { bodyId: "nope" }],
     payrollPerDay: 16072.2384,
     payrollPerPersonDay: 3.7256,
+    culture: 68.4,
     payrollBodies: [{ bodyId: "earth", people: 4314, perDay: 16072.2384 }],
     locations: [],
   });
   assert.equal(settled?.residents.length, 1);
   assert.equal(settled?.residents[0]?.count, 4000);
   assert.equal(settled?.payrollPerDay, 16072.2384);
+  assert.equal(settled?.culture, 68.4);
   assert.equal(settled?.payrollBodies[0]?.people, 4314);
   assert.equal(settled?.backstory, "");
+  assert.equal(parseCorpDetail({ id: "corp_a", name: "Alpha", culture: 140, locations: [] })?.culture, 100);
+  assert.equal(parseCorpDetail({ id: "corp_a", name: "Alpha", culture: -4, locations: [] })?.culture, 0);
+  assert.equal(parseCorpDetail({ id: "corp_a", name: "Alpha", culture: "nope", locations: [] })?.culture, 50);
 
   const voiced = parseCorpDetail({
     id: "corp_terra",
@@ -194,9 +202,9 @@ test("comparison rows take the latest mark, count warehouses, and filter by name
   ]);
   const rows = buildComparison({
     corps: [
-      corp({ id: "corp_a", name: "Alpha Yard", credits: 50, population: 4, ships: 1, facilities: 2, legacy: true, lastActiveMs: 1_000, color: "#112233" }),
-      corp({ id: "corp_b", name: "Beta Haul", credits: 80, population: 1, ships: 3, facilities: 0, lastActiveMs: 9_000 }),
-      corp({ id: "corp_c", name: "Cinder", credits: 10, population: 0, ships: 0, facilities: 1, lastActiveMs: null }),
+      corp({ id: "corp_a", name: "Alpha Yard", credits: 50, population: 4, culture: 82, ships: 1, facilities: 2, legacy: true, lastActiveMs: 1_000, color: "#112233" }),
+      corp({ id: "corp_b", name: "Beta Haul", credits: 80, population: 1, culture: 50, ships: 3, facilities: 0, lastActiveMs: 9_000 }),
+      corp({ id: "corp_c", name: "Cinder", credits: 10, population: 0, culture: 28.4, ships: 0, facilities: 1, lastActiveMs: null }),
     ],
     history: history ?? [],
     warehouses: countOwned([{ ownerId: "corp_a" }, { ownerId: "corp_a" }, { ownerId: "" }, { ownerId: "corp_c" }]),
@@ -209,6 +217,9 @@ test("comparison rows take the latest mark, count warehouses, and filter by name
   assert.equal(alpha?.marked, true);
   assert.deepEqual(alpha?.spark, [15, 32]);
   assert.equal(alpha?.warehouses, 2);
+  assert.equal(alpha?.culture, 82);
+  assert.equal(beta?.culture, 50);
+  assert.equal(cinder?.culture, 28.4);
   assert.deepEqual(alpha?.roles, ["legacy"]);
   assert.equal(beta?.you, true);
   assert.deepEqual(beta?.roles, ["player"]);
@@ -275,6 +286,41 @@ test("comparison rows take the latest mark, count warehouses, and filter by name
     selectCorps(rows, worth).map((row) => row.id),
     ["corp_b", "corp_a", "corp_c"],
   );
+  const byCulture = nextCorpSort(query(), "culture");
+  assert.equal(byCulture.sort, "culture");
+  assert.equal(byCulture.direction, "desc");
+  assert.deepEqual(
+    selectCorps(rows, byCulture).map((row) => row.id),
+    ["corp_a", "corp_b", "corp_c"],
+  );
+  assert.deepEqual(
+    selectCorps(rows, query({ sort: "culture", direction: "asc" })).map((row) => row.id),
+    ["corp_c", "corp_b", "corp_a"],
+  );
+});
+
+test("culture formats as a 0–100 score and maps onto payroll scale and tone", () => {
+  assert.equal(clampCulture(Number.NaN), 50);
+  assert.equal(clampCulture(140), 100);
+  assert.equal(clampCulture(-2), 0);
+  assert.equal(formatCulture(50), "50");
+  assert.equal(formatCulture(68.4), "68.4");
+  assert.equal(formatCulture(68.44), "68.4");
+  assert.equal(formatCulture(100), "100");
+  assert.equal(formatCulture(0), "0");
+  assert.equal(cultureTone(34.9), "low");
+  assert.equal(cultureTone(35), "mid");
+  assert.equal(cultureTone(74.9), "mid");
+  assert.equal(cultureTone(75), "high");
+  assert.equal(culturePayrollScale(100), 0.8);
+  assert.equal(culturePayrollScale(50), 1);
+  assert.equal(culturePayrollScale(0), 1.4);
+  assert.equal(culturePayrollScale(75), 0.9);
+  assert.equal(culturePayrollScale(25), 1.2);
+  assert.equal(formatCulturePayroll(culturePayrollScale(50)), "1.00× payroll");
+  assert.equal(formatCulturePayroll(culturePayrollScale(100)), "0.80× payroll");
+  assert.equal(formatCulturePayroll(culturePayrollScale(0)), "1.40× payroll");
+  assert.equal(formatCulturePayroll(culturePayrollScale(68.4)), "0.93× payroll");
 });
 
 test("trade share splits corp-to-corp prints and interactions keep each direction", () => {

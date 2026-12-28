@@ -5,7 +5,7 @@ import type { AssetRef } from "./asset";
 import { DealDesk } from "./deals";
 import { formatCredits, type SiteView } from "./control";
 import { ConditionMark } from "./condition";
-import { bodyLabel, flightBlurb, formatGoods, formatTons, formatWhen, luxuryLine, statusLabel } from "./format";
+import { bodyLabel, clampCulture, culturePayrollScale, cultureTone, flightBlurb, formatCulture, formatCulturePayroll, formatGoods, formatTons, formatWhen, luxuryLine, statusLabel } from "./format";
 import { KindBadge, kindOf } from "./kindBadge";
 import { displayColor } from "./shipShape";
 
@@ -103,6 +103,7 @@ export interface CorpDetail {
   payrollPerDay: number;
   payrollPerPersonDay: number;
   cityTaxPerDay: number;
+  culture: number;
   payrollBodies: CorpPayrollBody[];
   backstory: string;
   shipCount: number;
@@ -129,6 +130,7 @@ interface LeaderCorp {
   legacy: boolean;
   lastActiveMs: number | null;
   color?: string;
+  culture?: number;
 }
 
 function ShipBlock(props: { ship: CorpShip; onSelect: (ship: CorpShip) => void; onFrame?: (ship: CorpShip) => void }) {
@@ -350,6 +352,9 @@ export function CorpPanel(props: {
   const payrollPerDay = props.detail?.payrollPerDay ?? 0;
   const payrollPerPersonDay = props.detail?.payrollPerPersonDay ?? 0;
   const cityTaxPerDay = props.detail?.cityTaxPerDay ?? 0;
+  const culture = clampCulture(props.detail?.culture ?? corp.culture ?? 50);
+  const cultureBand = cultureTone(culture);
+  const payrollScale = culturePayrollScale(culture);
   const payrollBodies = props.detail?.payrollBodies ?? [];
   const shipCount = props.detail?.shipCount ?? corp.ships;
   const facilityCount = props.detail?.facilityCount ?? corp.facilities;
@@ -425,6 +430,13 @@ export function CorpPanel(props: {
           <b>{Math.round(credits).toLocaleString()}</b> credits · population {population.toLocaleString()} · {counted(shipCount, "ship", "ships")} · {counted(facilityCount, "facility", "facilities")}
           {props.detail ? ` · ${counted(warehouseCount, "warehouse", "warehouses")}` : ""}
           {corp.legacy && !props.roles ? " · legacy agency" : ""}
+          {" · "}
+          culture{" "}
+          <b className={`culture ${cultureBand}`} data-culture={culture} data-culture-tone={cultureBand}>
+            {formatCulture(culture)}
+          </b>{" "}
+          / 100
+          <span className="muted"> · {formatCulturePayroll(payrollScale)}</span>
         </p>
         {props.detail && (
           <p className="stats" data-residents={residentCount} data-payroll={payrollPerDay} data-city-tax={cityTaxPerDay}>
